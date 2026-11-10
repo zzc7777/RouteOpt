@@ -9,6 +9,8 @@
 #include "route_opt_macro.hpp"
 #include <chrono>
 #include <limits>
+#include <deque>
+#include <stdexcept>
 
 namespace RouteOpt::Application::DVRP::PricingDetail {
     using Clock = std::chrono::steady_clock;
@@ -27,12 +29,20 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         ~Timer() { total += std::chrono::duration<double>(Clock::now()-began).count(); }
     };
     struct PreparedStage {
-        StageProblem stage;
+        std::shared_ptr<const StageData> shared;
+        const StageProblem& stage;
+        const std::map<int,int>& index;
+        const std::vector<std::vector<double>>& distances;
         BranchContext context;
-        std::map<int,int> index;
-        std::vector<std::vector<double>> distances; // Customers 1..n, return n+1. Row 0 unused.
-        explicit PreparedStage(const StageProblem& source, const BranchContext& context = {});
-        int n() const { return static_cast<int>(stage.customers.size()); }
+        explicit PreparedStage(const StageProblem& source,const BranchContext& branches = {})
+            :PreparedStage(std::make_shared<const StageData>(source),branches) {}
+        PreparedStage(std::shared_ptr<const StageData> source,const BranchContext& branches)
+            :shared(std::move(source)),stage(shared ? shared->stage : throw std::invalid_argument("null stage data")),index(shared->index),distances(shared->distances),
+             context(normalizeBranches(stage,branches)) {
+            if(!shared->resourcesPrepared)throw std::invalid_argument("pricing requires prepared resources");
+            if(stage.customers.size()>=MAX_NUM_CUSTOMERS)throw std::invalid_argument("customer bitset capacity exceeded");
+        }
+        int n() const { return shared->n(); }
     };
     struct Label {
         int vertex{};
@@ -41,6 +51,29 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         std::size_t predecessor{NO_LABEL};
         bool active{true}, extended{false};
     };
+    struct Bucket {
+        std::vector<std::size_t> labels, pending;
+        std::size_t cursor{};
+        double minimumRc{INF}, prefixMinimumRc{INF};
+    };
+    struct BucketTopology { std::vector<int> bucketArcs; };
+    struct BucketGraph {
+        int customers{};
+        std::size_t adjacencyEntries{}, successorEntries{}, dependencyEntries{};
+        std::vector<double> lower;
+        std::vector<BucketTopology> buckets; // bin-major, customer index is 1-based.
+        std::vector<std::vector<std::vector<int>>> order;
+        std::vector<std::vector<int>> componentRank;
+        std::size_t bin(double time) const;
+        BucketTopology& at(int i, std::size_t b) { return buckets.at(b*customers+i-1); }
+        const BucketTopology& at(int i, std::size_t b) const { return buckets.at(b*customers+i-1); }
+    };
+    struct SearchWorkspace {
+        std::vector<Label> labels;
+        std::vector<Bucket> buckets;
+        std::vector<std::vector<std::size_t>> vertexLabels;
+        std::deque<std::size_t> pending;
+    };
     struct Work {
         const PreparedStage& data;
         const StartSpec& start;
@@ -48,10 +81,14 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         const Budget& budget;
         PricingStatistics& stats;
         double weight{};
-        std::vector<double> sourceDistances;
-        std::vector<Label> labels;
+        const std::vector<double>& sourceDistances;
+        SearchWorkspace ownedWorkspace;
+        SearchWorkspace& workspace;
+        std::vector<Label>& labels;
         std::size_t bestLabel{NO_LABEL};
         double bestRc{INF}, bestCost{};
+        struct FinishedLabel { std::size_t id; double cost, rc; };
+        std::vector<FinishedLabel> negativeLabels;
         // Compiled per-start rules. RF external truth is constant (-1=true,-2=false).
         struct RfRule { int first, second; bool together; };
         std::vector<RfRule> rfRules;
@@ -60,33 +97,20 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         std::vector<std::pair<int,int>> forbiddenArcs;
         bool rfAllowed(const routeOptLong& visited, bool finishing) const;
         bool arcAllowed(int from, int to) const;
-        Work(const PreparedStage&, const StartSpec&, const RmpDuals&, const Budget&, PricingStatistics&);
+        Work(const PreparedStage&, const StartSpec&, const RmpDuals&, const Budget&, PricingStatistics&, SearchWorkspace* memory=nullptr);
+        Bucket& bucket(int i,std::size_t b) {return workspace.buckets.at(b*data.n()+i-1);}
         double arc(int from, int to) const;
         std::optional<Label> extend(std::size_t parent, int customer);
         bool dominates(const Label& a, const Label& b);
         std::size_t retain(Label label);
         std::optional<std::size_t> insert(std::vector<std::size_t>& atVertex, Label label);
         void complete(std::size_t id);
+        PricedRoute recover(std::size_t id,double cost,double rc) const;
+        std::vector<PricedRoute> candidates(const StartPricingResult&) const;
         StartPricingResult result() const;
-    };
-    struct Bucket {
-        std::vector<int> bucketArcs;
-        std::vector<std::size_t> labels, pending;
-        std::size_t cursor{};
-        double minimumRc{INF}, prefixMinimumRc{INF};
-    };
-    struct BucketGraph {
-        int customers{};
-        std::vector<double> lower;
-        std::vector<Bucket> buckets; // bin-major, customer index is 1-based.
-        std::vector<std::vector<std::vector<int>>> order;
-        std::vector<std::vector<int>> componentRank;
-        std::size_t bin(double time) const;
-        Bucket& at(int i, std::size_t b) { return buckets.at(b*customers+i-1); }
-        const Bucket& at(int i, std::size_t b) const { return buckets.at(b*customers+i-1); }
     };
     BucketGraph buildBucketGraph(Work& work);
     void runPlain(Work& work);
-    void runBucket(Work& work);
+    void runBucket(Work& work,const BucketGraph& graph);
 }
 #endif

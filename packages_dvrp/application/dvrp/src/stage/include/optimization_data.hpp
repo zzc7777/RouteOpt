@@ -1,0 +1,64 @@
+/* Shared optimization value contracts. RouteOpt GPL-3.0. */
+#ifndef ROUTEOPT_DVRP_OPTIMIZATION_DATA_HPP
+#define ROUTEOPT_DVRP_OPTIMIZATION_DATA_HPP
+#include "stage_data.hpp"
+#include "branching.hpp"
+#include <map>
+#include <optional>
+#include <utility>
+namespace RouteOpt::Application::DVRP {
+    enum class RmpPhase { Feasibility, Cost };
+    enum class RmpLpStatus { OptimalRmp, TimeLimit, Error };
+    enum class RmpRowKind { Customer, ExternalStart };
+
+    struct RmpRow {
+        RmpRowKind kind{};
+        int key{}; // Customer ID or external start key, in separate namespaces.
+        int lpRow{};
+    };
+    struct RmpColumn {
+        std::size_t id{}; // Model-local real-column ID; NOT stage RouteId or solver column index.
+        StageRoute route;
+        double cost{};
+        int lpColumn{};
+    };
+    struct RmpDuals {
+        std::size_t stageId{}, modelRevision{};
+        RmpPhase phase{RmpPhase::Feasibility};
+        std::map<int, double> customers, externalStarts;
+        BranchContext context;
+    };
+    struct RmpLpResult {
+        std::size_t stageId{}, modelRevision{};
+        RmpPhase phase{RmpPhase::Feasibility};
+        RmpLpStatus status{RmpLpStatus::Error};
+        std::optional<int> rawStatus;
+        std::optional<double> objective, artificialSum, routeCost, totalPlannedCost;
+        std::vector<double> lambda, reducedCosts; // Indexed by stable real column ID.
+        std::vector<double> artificial; // Indexed by LP row.
+        std::optional<RmpDuals> duals;
+        double solveSeconds{};
+        std::string message;
+        BranchContext context;
+    };
+    struct RmpOptions { double timeLimitSeconds{60.0}; }; // Per LP, not a BP time budget.
+
+    struct RmpSnapshotColumn {
+        int lpColumn{};
+        std::optional<std::size_t> routeId; // Empty means artificial.
+        double objective{}, lower{}, upper{};
+        std::vector<std::pair<int, double>> coefficients;
+    };
+    struct RmpModelSnapshot {
+        std::size_t stageId{}, modelRevision{};
+        RmpPhase phase{RmpPhase::Feasibility};
+        bool continuousLp{};
+        std::vector<RmpRow> rows;
+        std::vector<double> rhs;
+        std::vector<char> senses;
+        std::vector<RmpSnapshotColumn> columns;
+        BranchContext context;
+    };
+
+}
+#endif

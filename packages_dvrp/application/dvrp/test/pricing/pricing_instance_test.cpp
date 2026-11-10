@@ -1,6 +1,7 @@
 // Bounded real-instance PRICING experiment, not a stage solver or a CG loop.
 // No exhaustive enumerator, future customer disclosure, or known upper bound.
 #include "pricing_controller.hpp"
+#include "rmp_controller.hpp"
 #include "dynamic_controller.hpp"
 #include "read_data_controller.hpp"
 #include <algorithm>

@@ -4,7 +4,7 @@
  * DVRP: start-specific resources, independent sink, no ng/cuts, stable indices.
  * Stage validation mirrors the independent production RMP boundary. */
 #include "pricing_internal.hpp"
-#include "dynamic_controller.hpp"
+#include <iterator>
 #include <algorithm>
 #include <cmath>
 #include <set>
@@ -29,45 +29,11 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         if(std::chrono::duration<double>(Clock::now()-began).count()>=options.timeLimitSeconds)
             throw Interrupted{PricingStatus::TimeLimit,"pricing time limit (all starts)"};
     }
-    PreparedStage::PreparedStage(const StageProblem& source,const BranchContext& branches)
-        :stage(source),context(normalizeBranches(source,branches)) {
-        const auto& s=stage;
-        require(s.customers.size()<MAX_NUM_CUSTOMERS,"customer bitset capacity exceeded");
-        finite(s.currentTime,"currentTime");finite(s.fixedCostAfterTau,"fixedCostAfterTau");
-        finite(s.returnDepot.deadline,"deadline");location(s.returnDepot.location);
-        require(s.currentTime>=0 && s.fixedCostAfterTau>=0 && s.returnDepot.deadline>=0,"negative time/cost/deadline");
-        const auto& o=s.originStart;
-        location(o.location);finite(o.startTime,"startTime");finite(o.remainingCapacity,"capacity");
-        require(o.kind==StartKind::Origin && o.startKey==0 && o.locationCustomerId==0,"invalid origin");
-        require(o.startTime==s.currentTime,"origin time differs from stage time");
-        require(o.remainingCapacity>0 && std::floor(o.remainingCapacity)==o.remainingCapacity,"invalid origin capacity");
-        require(o.location.x==s.returnDepot.location.x && o.location.y==s.returnDepot.location.y,"return location differs from origin");
-        for(const auto& c:s.customers) {
-            const int next=static_cast<int>(index.size())+1;
-            require(c.id>0 && index.emplace(c.id,next).second,"invalid/duplicate customer ID");
-            location(c.location);finite(c.demand,"demand");finite(c.readyTime,"readyTime");
-            finite(c.dueDate,"dueDate");finite(c.serviceTime,"serviceTime");
-            require(c.demand>=0 && c.demand<=o.remainingCapacity && std::floor(c.demand)==c.demand,"invalid demand");
-            require(c.readyTime<=c.dueDate && c.serviceTime>=0,"invalid time window/service");
-        }
-        std::set<int> keys;
-        for(const auto& k:s.externalStarts) {
-            location(k.location);finite(k.startTime,"external time");finite(k.remainingCapacity,"remaining capacity");
-            require(k.kind==StartKind::External && k.startKey>0 && keys.insert(k.startKey).second,"invalid/duplicate external key");
-            require(k.locationCustomerId>0 && !index.contains(k.locationCustomerId),"invalid external anchor");
-            require(k.startTime>=s.currentTime,"external time precedes stage");
-            require(k.remainingCapacity>=0 && k.remainingCapacity<=o.remainingCapacity
-                && std::floor(k.remainingCapacity)==k.remainingCapacity,"invalid remaining capacity");
-        }
-        distances.assign(n()+2,std::vector<double>(n()+2));
-        for(int i=1;i<=n();++i) {
-            for(int j=1;j<=n();++j)
-                distances[i][j]=checked(routeOptDistance(s.customers[i-1].location,s.customers[j-1].location));
-            distances[i][n()+1]=checked(routeOptDistance(s.customers[i-1].location,s.returnDepot.location));
-        }
-    }
-    Work::Work(const PreparedStage& p,const StartSpec& k,const RmpDuals& d,const Budget& b,PricingStatistics& st)
-        :data(p),start(k),duals(d),budget(b),stats(st),weight(d.phase==RmpPhase::Cost?1.:0.) {
+    Work::Work(const PreparedStage& p,const StartSpec& k,const RmpDuals& d,const Budget& b,PricingStatistics& st,SearchWorkspace* memory)
+        :data(p),start(k),duals(d),budget(b),stats(st),weight(d.phase==RmpPhase::Cost?1.:0.),
+         sourceDistances(p.shared->sourceDistances.at(k.startKey)),
+         workspace(memory?*memory:ownedWorkspace),labels(workspace.labels) {
+        labels.clear();
         forcedNext.assign(data.n()+2,-1); forcedPrevious.assign(data.n()+2,-1);
         auto rfIndex=[&](RfElement e) {
             if(e.kind==RfElementKind::ExternalStart)return e.key==start.startKey?-1:-2;
@@ -98,12 +64,6 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                 if(to<=data.n())force(forcedPrevious[to],from);
             }
         }
-        sourceDistances.resize(data.n()+2);
-        for(int j=1;j<=data.n();++j) {
-            budget.check();
-            sourceDistances[j]=checked(routeOptDistance(start.location,data.stage.customers[j-1].location));
-        }
-        sourceDistances.back()=checked(routeOptDistance(start.location,data.stage.returnDepot.location));
         Label source;source.time=k.startTime;
         source.rc=k.kind==StartKind::External ? -d.externalStarts.at(k.startKey):0;
         retain(source);
@@ -176,12 +136,19 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         if(checked(l.time+length)>data.stage.returnDepot.deadline+TOLERANCE)return;
         const double rc=checked(l.rc+weight*length),cost=checked(l.cost+length);
         if(rc<bestRc) { bestRc=rc;bestCost=cost;bestLabel=id; }
+        if(rc<RC_TOLERANCE && budget.options.maxNegativeRoutesPerStart>1) {
+            const auto less=[](const FinishedLabel& a,const FinishedLabel& b) {
+                return a.rc<b.rc || (a.rc==b.rc && a.id<b.id);
+            };
+            FinishedLabel next{id,cost,rc};
+            if(negativeLabels.size()<budget.options.maxNegativeRoutesPerStart)negativeLabels.push_back(next);
+            else {auto worst=std::max_element(negativeLabels.begin(),negativeLabels.end(),less);
+                  if(less(next,*worst))*worst=next;}
+        }
     }
-    StartPricingResult Work::result() const {
-        StartPricingResult result;result.startKey=start.startKey;
-        if(bestLabel==NO_LABEL)return result;
+    PricedRoute Work::recover(std::size_t terminal,double expectedCost,double expectedRc) const {
         PricedRoute witness;witness.route.startKey=start.startKey;
-        for(auto id=bestLabel;labels.at(id).vertex!=0;id=labels.at(id).predecessor) {
+        for(auto id=terminal;labels.at(id).vertex!=0;id=labels.at(id).predecessor) {
             budget.check();
             witness.route.customerSequence.push_back(data.stage.customers.at(labels[id].vertex-1).id);
         }
@@ -205,10 +172,36 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         require(checked(time+last)<=data.stage.returnDepot.deadline+TOLERANCE,"invalid recovered return");
         double rc=checked(weight*cost-dualSum);
         if(start.kind==StartKind::External)rc=checked(rc-duals.externalStarts.at(start.startKey));
-        require(near(cost,bestCost) && near(rc,bestRc),"recovered cost/rc mismatch");
+        require(near(cost,expectedCost) && near(rc,expectedRc),"recovered cost/rc mismatch");
         witness.cost=cost;witness.reducedCost=rc;
-        result.hasFeasibleRoute=true;result.minimumReducedCost=rc;result.bestRoute=std::move(witness);
+        return witness;
+    }
+    StartPricingResult Work::result() const {
+        StartPricingResult result;result.startKey=start.startKey;
+        if(bestLabel==NO_LABEL)return result;
+        auto witness=recover(bestLabel,bestCost,bestRc);
+        result.hasFeasibleRoute=true;result.minimumReducedCost=witness.reducedCost;result.bestRoute=std::move(witness);
         return result;
+    }
+    std::vector<PricedRoute> Work::candidates(const StartPricingResult& answer) const {
+        std::vector<PricedRoute> out;
+        if(!answer.minimumReducedCost || *answer.minimumReducedCost>=RC_TOLERANCE)return out;
+        out.push_back(*answer.bestRoute); // Always retain the minimum witness, including ties.
+        std::vector<PricedRoute> others;
+        for(const auto& label:negativeLabels)if(label.id!=bestLabel) {
+            auto r=recover(label.id,label.cost,label.rc);
+            if(r.reducedCost<RC_TOLERANCE)others.push_back(std::move(r));
+        }
+        const auto less=[](const PricedRoute& a,const PricedRoute& b) {
+            return a.reducedCost<b.reducedCost || (a.reducedCost==b.reducedCost && a.route.customerSequence<b.route.customerSequence);
+        };
+        std::sort(others.begin(),others.end(),less);
+        std::set<std::vector<int>> seen{answer.bestRoute->route.customerSequence};
+        for(auto& r:others) {
+            if(out.size()>=budget.options.maxNegativeRoutesPerStart)break;
+            if(seen.insert(r.route.customerSequence).second)out.push_back(std::move(r));
+        }
+        std::sort(out.begin(),out.end(),less);return out;
     }
 }
 
@@ -216,11 +209,19 @@ namespace RouteOpt::Application::DVRP {
     using namespace PricingDetail;
     struct DVRP_PricingController::Impl {
         PreparedStage data;
-        Impl(const StageProblem& s,const BranchContext& c):data(s,c){}
+        SearchWorkspace workspace;
+        std::optional<BucketGraph> graph;
+        std::size_t graphBucketCount{};
+        Impl(std::shared_ptr<const StageData> s,const BranchContext& c):data(std::move(s),c){}
     };
     DVRP_PricingController::DVRP_PricingController(const StageProblem& s):DVRP_PricingController(s,BranchContext{}){}
     DVRP_PricingController::DVRP_PricingController(const StageProblem& s,const BranchContext& c)
-        :impl_(std::make_unique<Impl>(s,c)){}
+        :DVRP_PricingController(std::make_shared<const StageData>(s),c){}
+    DVRP_PricingController::DVRP_PricingController(std::shared_ptr<const StageData> s,const BranchContext& c)
+        :impl_(std::make_unique<Impl>(std::move(s),c)){}
+    void DVRP_PricingController::bindContext(const BranchContext& c) {
+        impl_->data.context=normalizeBranches(impl_->data.stage,c);
+    }
     DVRP_PricingController::~DVRP_PricingController()=default;
     PricingResult DVRP_PricingController::price(const RmpDuals& d,const PricingOptions& o) const {
         const auto began=Clock::now();
@@ -231,6 +232,7 @@ namespace RouteOpt::Application::DVRP {
             require(o.backend==PricingBackend::PlainLabeling || o.backend==PricingBackend::BucketGraph,"unknown pricing backend");
             require(std::isfinite(o.timeLimitSeconds) && o.timeLimitSeconds>=0,"invalid time limit");
             require(o.backend!=PricingBackend::BucketGraph || o.bucketCount>0,"bucketCount must be positive");
+            require(o.maxNegativeRoutesPerStart>0,"negative route batch size must be positive");
             require(d.phase==RmpPhase::Feasibility || d.phase==RmpPhase::Cost,"invalid RMP phase");
             const auto& data=impl_->data;const auto& s=data.stage;
             require(d.stageId==s.stageId,"dual stage mismatch");
@@ -240,11 +242,28 @@ namespace RouteOpt::Application::DVRP {
             for(const auto& k:s.externalStarts)require(d.externalStarts.contains(k.startKey)&&std::isfinite(d.externalStarts.at(k.startKey)),"missing/nonfinite external dual");
             Budget budget{began,o};budget.check();
             auto solveStart=[&](const StartSpec& start) {
-                Work w(data,start,d,budget,r.statistics);
-                if(o.backend==PricingBackend::PlainLabeling)runPlain(w);else runBucket(w);
+                Work w(data,start,d,budget,r.statistics,&impl_->workspace);
+                if(o.backend==PricingBackend::PlainLabeling)runPlain(w);
+                else {
+                    const BucketGraph* graph=nullptr;std::optional<BucketGraph> fresh;
+                    if(o.cacheBucketGraph && impl_->graph && impl_->graphBucketCount==o.bucketCount) {
+                        const auto& g=*impl_->graph;
+                        if(g.buckets.size()>o.maxGraphNodes || g.adjacencyEntries>o.maxGraphArcs)
+                            throw Interrupted{PricingStatus::ResourceLimit,"cached graph exceeds current budget"};
+                        ++r.statistics.graphCacheHits;
+                        r.statistics.bucketNodes+=g.buckets.size();r.statistics.bucketArcs+=g.successorEntries;
+                        r.statistics.dependencyArcs+=g.dependencyEntries;graph=&g;
+                    } else {
+                        fresh=buildBucketGraph(w);++r.statistics.graphBuilds;
+                        if(o.cacheBucketGraph) {
+                            impl_->graph=std::move(fresh);impl_->graphBucketCount=o.bucketCount;graph=&*impl_->graph;
+                        } else graph=&*fresh;
+                    }
+                    budget.check();runBucket(w,*graph);
+                }
                 auto answer=w.result();
-                if(answer.minimumReducedCost && *answer.minimumReducedCost<RC_TOLERANCE)
-                    r.candidates.push_back(*answer.bestRoute);
+                auto candidates=w.candidates(answer);
+                r.candidates.insert(r.candidates.end(),std::make_move_iterator(candidates.begin()),std::make_move_iterator(candidates.end()));
                 r.starts.push_back(std::move(answer));
             };
             solveStart(s.originStart);

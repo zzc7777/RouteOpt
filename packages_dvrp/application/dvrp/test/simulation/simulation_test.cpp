@@ -35,8 +35,10 @@ void completed(const SimulationResult& result, std::size_t customers) {
     check(result.solves.size() == result.stages.size(), "lost BP summary");
 }
 void events() {
-    for (auto strategy : strategies) for (auto backend : backends) {
+    for (auto strategy : strategies) for (auto backend : backends) for(int mask=0;mask<8;++mask) {
         BpOptions options(strategy, backend); DynamicController original(three(),100,"three_events");
+        options.inheritParentRoutes=(mask&1)!=0;options.nodeCg.pricing.cacheBucketGraph=(mask&2)!=0;
+        options.nodeCg.pricing.maxNegativeRoutesPerStart=(mask&4)?16:1;
         std::ostringstream log;
         auto result = DVRP_SimulationController{}.run(original, options, &log);
         completed(result, 3); close(result.finalState.cumulativeActualDistance, 28, "hand cost");

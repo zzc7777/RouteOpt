@@ -1,7 +1,7 @@
 /* DVRP branching over elementary route columns. RouteOpt, GPL-3.0. */
 #ifndef ROUTEOPT_DVRP_BRANCHING_HPP
 #define ROUTEOPT_DVRP_BRANCHING_HPP
-#include "dynamic_data.hpp"
+#include "stage_data.hpp"
 #include <compare>
 #include <optional>
 #include <variant>

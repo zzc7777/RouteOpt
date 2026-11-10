@@ -83,7 +83,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             for(int i=1;i<=g.customers;++i)for(int j=1;j<=g.customers;++j) {
                 w.budget.check();if(i==j)continue;
                 // Like RouteOpt initialization: keep all customer successors before arc fixing.
-                reserveEntries(1);g.at(i,b).bucketArcs.push_back(j);++w.stats.bucketArcs;
+                reserveEntries(1);g.at(i,b).bucketArcs.push_back(j);++w.stats.bucketArcs;++g.successorEntries;
                 const auto& c=w.data.stage.customers[j-1];
                 const double next=std::max(g.lower[b]+w.arc(i,j),c.readyTime)+c.serviceTime;
                 if(!std::isfinite(next))throw std::runtime_error("nonfinite optimistic bucket propagation");
@@ -91,7 +91,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                     // Lower-bound propagation is monotone: all actual same-bin extensions
                     // are represented. Extra edges only make SCCs bigger, never lose routes.
                     reserveEntries(2);graph[i].push_back(j);transpose[j].push_back(i);
-                    w.stats.dependencyArcs+=2;
+                    w.stats.dependencyArcs+=2;g.dependencyEntries+=2;
                 }
             }
             g.order[b]=topologicalComponents(graph,transpose,w.budget);
@@ -99,6 +99,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             for(int k=0;k<static_cast<int>(g.order[b].size());++k)
                 for(int i:g.order[b][k])g.componentRank[b][i]=k;
         }
+        g.adjacencyEntries=entries;
         return g;
     }
 }

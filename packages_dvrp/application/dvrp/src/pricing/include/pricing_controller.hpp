@@ -3,7 +3,7 @@
 #ifndef ROUTEOPT_DVRP_PRICING_CONTROLLER_HPP
 #define ROUTEOPT_DVRP_PRICING_CONTROLLER_HPP
 
-#include "rmp_controller.hpp" // Value types only; no solver headers or solver linkage.
+#include "optimization_data.hpp"
 #include <memory>
 
 namespace RouteOpt::Application::DVRP {
@@ -13,6 +13,8 @@ namespace RouteOpt::Application::DVRP {
         PricingBackend backend{PricingBackend::PlainLabeling};
         double timeLimitSeconds{60}; // ALL starts together, including graph construction.
         std::size_t maxLabels{200000}; // Retained records per start, including dead predecessors.
+        std::size_t maxNegativeRoutesPerStart{1};
+        bool cacheBucketGraph{true};
         std::size_t bucketCount{25};
         std::size_t maxGraphNodes{100000};
         std::size_t maxGraphArcs{5000000}; // Successor + dependency/transpose adjacency entries.
@@ -31,6 +33,7 @@ namespace RouteOpt::Application::DVRP {
         std::size_t generatedLabels{}, extendedLabels{}, dominanceChecks{}, boundSkips{};
         std::size_t peakRetainedLabels{}, bucketNodes{}, bucketArcs{}, dependencyArcs{};
         std::size_t sccPasses{}, crossBinExtensions{}, crossBinDominated{};
+        std::size_t graphBuilds{}, graphCacheHits{};
         double graphBuildSeconds{}, searchSeconds{};
     };
     struct PricingResult {
@@ -50,6 +53,8 @@ namespace RouteOpt::Application::DVRP {
     public:
         explicit DVRP_PricingController(const StageProblem& stage); // Invalid stage throws.
         DVRP_PricingController(const StageProblem& stage, const BranchContext& context);
+        DVRP_PricingController(std::shared_ptr<const StageData> stage, const BranchContext& context = {});
+        void bindContext(const BranchContext& context); // Serial session; resets node-specific rules.
         ~DVRP_PricingController();
         DVRP_PricingController(const DVRP_PricingController&) = delete;
         DVRP_PricingController& operator=(const DVRP_PricingController&) = delete;

@@ -1,0 +1,37 @@
+/* Stage-local ownership, RouteOpt DVRP GPL-3.0. No CPLEX headers. */
+#ifndef ROUTEOPT_DVRP_NODE_STATE_HPP
+#define ROUTEOPT_DVRP_NODE_STATE_HPP
+#include "rmp_controller.hpp"
+#include "pricing_controller.hpp"
+#include <stdexcept>
+namespace RouteOpt::Application::DVRP {
+using RouteId=std::size_t; // Stage catalog identity, NOT RmpColumn.id or LP column.
+struct NodeState {
+    BranchContext context;
+    std::vector<RouteId> seedRoutes;
+};
+struct RouteCatalogLimit : std::runtime_error { RouteCatalogLimit():std::runtime_error("stage route catalog limit"){} };
+class StageSolveSession {
+public:
+    explicit StageSolveSession(const StageProblem&,std::size_t maxRoutes=100000);
+    StageSolveSession(const StageSolveSession&)=delete;
+    StageSolveSession& operator=(const StageSolveSession&)=delete;
+    const std::shared_ptr<const StageData>& data() const {return data_;}
+    DVRP_PricingController& pricing() {return pricing_;}
+    std::unique_ptr<DVRP_RmpController> makeRmp(const BranchContext&,RmpOptions);
+    std::vector<RouteId> remember(const std::vector<RmpColumn>&);
+    std::vector<StageRoute> seeds(const NodeState&) const;
+    std::size_t routeCount() const {return routes_.size();}
+    double preparationSeconds() const {return preparationSeconds_;}
+    std::shared_ptr<const SolverResourceStatistics> resources() const {return environment_->statistics();}
+private:
+    double preparationSeconds_{};
+    std::shared_ptr<const StageData> data_;
+    std::shared_ptr<RmpEnvironment> environment_;
+    DVRP_PricingController pricing_;
+    std::size_t maxRoutes_;
+    std::vector<StageRoute> routes_;
+    std::map<std::pair<int,std::vector<int>>,RouteId> ids_;
+};
+}
+#endif

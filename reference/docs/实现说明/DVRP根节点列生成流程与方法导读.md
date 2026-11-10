@@ -2,7 +2,7 @@
 
 > 状态：已完成（对应当前根CG源码）
 >
-> 最后更新：2026-10-26
+> 最后更新：2026-11-10
 >
 > 能力、命令、验证和限制统一见[模块说明](DVRP根节点列生成模块.md)。本文解释实际代码，不是下一阶段计划。
 
@@ -13,7 +13,8 @@
 ```text
 调用者给 StageProblem + RootCgOptions
   → DVRP_RootCgController::solve
-      → DVRP_RmpController：建模、LP、dual、加列
+      → StageSolveSession / 共用 solveNode 循环
+      → DVRP_RmpController：独占建模、LP、dual、加列
       → DVRP_PricingController：普通/桶图标签，逐起点最小rc
       → RootCgDetail：检查结果、计算数值界、判断能否结束
   ← RootCgResult
@@ -21,7 +22,7 @@
 
 公开入口只有 `solve`；`RootCgOptions/Result/Snapshot/Iteration/Bound` 都是数据对象，不负责执行算法。`RootCgDetail` 是同一cpp中的内部小函数，不是新类或可替换solver框架。
 
-源代码入口：[声明](../../../packages_dvrp/application/dvrp/src/column_generation/include/root_cg_controller.hpp)、[循环及内部方法](../../../packages_dvrp/application/dvrp/src/column_generation/src/root_cg_controller.cpp)。当前由测试调用，`main.cpp` 没接入求解。
+源代码入口：[声明](../../../packages_dvrp/application/dvrp/src/column_generation/include/root_cg_controller.hpp)、[循环及内部方法](../../../packages_dvrp/application/dvrp/src/column_generation/src/root_cg_controller.cpp)。现由BP节点求解及测试调用；独立`dvrp_solve`已接动态求解，旧`main.cpp`仍只读取。
 
 ## 2. 接收阶段：`solve(stage, options)`
 
@@ -29,7 +30,7 @@
 
 例如：客户5、8，原始起点0，车辆42的外部起点位于客户3、时间10、剩余容量2。根控制器原样交给RMP和pricing。连续LP行号、标签顶点号仍在各自模块内部转换；42不是客户下标，客户3也不会被重新覆盖。
 
-方法开始就记录总时钟，检查选项，然后创建本次调用独占的两个控制器。它们各自保存阶段副本；不缓存上一个事件的模型。默认调用 `rmp.addInitialRoutes()`，关闭该选项则从纯人工变量启动，主要用于核对可行性定价。
+方法开始记录总时钟并检查选项。根独立调用创建临时StageSolveSession，BP节点调用使用已有阶段会话；StageData只准备一次，RMP模型仍独占。详见[基础架构导读](DVRP基础架构流程与方法导读.md)。不缓存上一个事件的模型。默认调用 `rmp.addInitialRoutes()`，关闭该选项则从纯人工变量启动，主要用于核对可行性定价。
 
 ## 3. 求当前LP：`rmp.solveLp(seconds)`
 
@@ -60,7 +61,7 @@ Phase-I的目标是人工变量总量，不是距离。
 
 根控制器把当前dual和剩余预算传给已选择的后端。普通标签和桶图标签不会在中途自动切换。每次调用仍逐个处理原始起点和全部外部起点，共用本轮时限。
 
-返回内容有两类：每个起点的最小rc及可行路线见证；每个起点至多一条达到 `rc<-1e-5` 的候选。无可行路线的起点用空最小值，不伪造0。
+返回内容有两类：每个起点的最小rc及可行路线见证；每个起点至多K条达到 `rc<-1e-5` 的候选（底层默认1、BP默认16），必须包含最小rc见证。无可行路线的起点用空最小值，不伪造0。
 
 `classifyPricingStatus()` 先处理未完成状态；根循环不消费其部分候选。完整结果才进入 `validatePricingResult()`：
 
@@ -121,4 +122,4 @@ Phase-I的目标是人工变量总量，不是距离。
 - `context/duplicate/status` 直接测试正式循环共用的内部校验函数，属于确定性故障策略测试，不冒充真实solver故障。
 - `limits/lifecycle/size` 通过真实入口检查预算、旧快照、阶段隔离及超过对照器5客户限制的情况。
 
-下游共同BP树把闭合LP快照交给分支候选模块，再用 `solve(stage, context, options)` 求左右子节点。该重载重新建立带限制的RMP/pricing，共用本文循环，不增加分支行；见[分支方法导读](DVRP双策略分支流程与方法导读.md)及[BP树导读](DVRP共同BP搜索树与整数恢复流程与方法导读.md)。自动搜索树和整数恢复已实现，动态接回仍未接入。
+下游共同BP树把闭合LP快照交给分支候选模块，再用 `NodeSolver.solve(session, nodeState, options)` 求子节点。该入口共享阶段数据/pricing存储，过滤父列后独立建RMP，共用本文循环，不增加分支行；见[分支方法导读](DVRP双策略分支流程与方法导读.md)及[BP树导读](DVRP共同BP搜索树与整数恢复流程与方法导读.md)。自动搜索树、整数恢复和独立动态CLI均已接通。

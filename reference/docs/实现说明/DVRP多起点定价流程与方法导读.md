@@ -2,7 +2,7 @@
 
 > 状态：已完成（对应当前双版本定价源码）
 >
-> 最后更新：2026-10-25
+> 最后更新：2026-11-10
 >
 > 能力、构建命令和验证记录见[模块说明](DVRP多起点定价模块.md)，稳定接口见[设计](../设计/M1-标准BP-DVRP/03-多起点定价文件与接口.md)。本文只讲实际执行，不把测试控制循环称为完整 BP。
 
@@ -11,7 +11,7 @@
 Pricing 不决定“整支车队怎么跑”，而是回答：**给定本阶段和这轮 dual，从各起点出发，还有没有值得加入主问题的可行路线？**
 
 ~~~text
-测试 columnGeneration(stage, backend)
+共用节点CG solveNode（测试columnGeneration仍作独立接线回归）
   ├─ RMP.solveLp()：给出当前 LP 的 dual
   ├─ Pricing.price(duals, options)：给出各起点最小 rc 及负列
   ├─ RMP.addRoutes()：复核候选后加入 LP
@@ -24,13 +24,13 @@ StageProblem、RmpDuals、StageRoute 是数据；DVRP_PricingController 才是�
 
 ## 2. 一次性准备阶段：构造函数
 
-实际方法：[DVRP_PricingController(stage) → PreparedStage](../../../packages_dvrp/application/dvrp/src/pricing/src/pricing_controller.cpp)。
+实际方法：[DVRP_PricingController(stage) → StageData/PreparedStage](../../../packages_dvrp/application/dvrp/src/pricing/src/pricing_controller.cpp)。
 
 输入是动态层已构造的 StageProblem。先复制，再检查客户、起点、时间、容量和返回点是否合法；例如外部起点所代表的承诺客户不能仍出现在本阶段待服务集合中。
 
 然后建立内部连续编号。假如原客户为5、8，内部变成1、2；当前搜索源是0，独立返回点是3。外部车辆 key=42 仍是42，它不是第42号数组节点。
 
-客户之间及客户到返回点的距离一次计算，各起点共享；从具体起点出发的距离随后单独计算。构造结束只获得可查询的静态输入，尚无路线、标签或 LP 解。
+客户之间、客户到返回点以及各起点的出发距离由StageData一次计算；生产BP会话在节点间共享这些只读数组。构造结束只获得可查询的静态输入，尚无路线、标签或 LP 解。
 
 ## 3. 开始一轮：price()
 
@@ -44,7 +44,7 @@ StageProblem、RmpDuals、StageRoute 是数据；DVRP_PricingController 才是�
 
 负 dual 合法，不会因为是负数被拒绝。modelRevision 被带回结果，是否仍对应最新 RMP 由调用方检查；pricing 自己不持有 RMP，不能自动知道它是否刚被加列。
 
-随后先求原始起点，再按阶段顺序求每个外部起点。所有起点共用本轮时限；任何一个未完成，都不能声称整轮无负列。每轮重建工作区，上一轮 dual 的标签和成本界不会残留。
+随后先求原始起点，再按阶段顺序求每个外部起点。所有起点共用本轮时限；任何一个未完成，都不能声称整轮无负列。每轮重置逻辑工作区并复用已分配容量，上一轮dual的标签和成本界不会残留；保守桶拓扑可缓存，详见[基础架构导读](DVRP基础架构流程与方法导读.md)。
 
 ## 4. 建立一个起点的搜索：Work()
 
@@ -154,7 +154,7 @@ Phase-I 的 distance_weight=0，Phase-II=1。即使权重为0，旅行仍消耗�
 
 搜索结束后，从最优标签沿 predecessor 回到源，反转序列，并把连续编号映射回原客户 ID。再独立重算时间、容量、真实成本和 rc，确认没有重复客户且与标签结果一致。
 
-每个起点返回最小 rc 及一条见证路线；只有低于负列阈值才进入 candidates。没有可行路线时返回空最小值。不同访问顺序可能并列最优，不要求两版选择同一个序列。
+每个起点返回最小 rc 及一条见证路线；`candidates()`另返回最多K条已发现负路线，必含最小见证，去重后按rc、客户序列排序。底层K默认1，BP默认16；达到K不提前终止搜索。没有可行路线时返回空最小值。不同访问顺序可能并列最优，不要求两版选择同一个序列。
 
 price() 收集所有起点的结果并设置 Complete。异常或预算中断时清空整轮见证和候选，避免上层把不完整搜索当作证明。
 

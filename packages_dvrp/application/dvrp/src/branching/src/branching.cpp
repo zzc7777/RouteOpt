@@ -2,7 +2,7 @@
  * RF co-coverage and start-specific directed arcs; no Solver ownership.
  * Equivalence of allowed-column filtering is proved in design05, section 5. */
 #include "branching.hpp"
-#include "rmp_controller.hpp"
+#include "optimization_data.hpp"
 #include "route_opt_macro.hpp"
 #include <algorithm>
 #include <cmath>

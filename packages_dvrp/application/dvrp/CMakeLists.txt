@@ -9,6 +9,7 @@ if (NOT CMAKE_BUILD_TYPE)
 endif ()
 
 include(CTest)
+include_directories("${CMAKE_CURRENT_SOURCE_DIR}/src/stage/include")
 
 option(DVRP_BUILD_REFERENCE_SOLVER "Build the small complete-route CPLEX LP/MIP test tool" OFF)
 option(DVRP_BUILD_RMP_TESTS "Build the multi-start RMP tests (CPLEX)" OFF)
@@ -39,7 +40,8 @@ set(DVRP_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/read_data/include")
 set(ROUTEOPT_CONFIG_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../common/config")
 set(DVRP_READER_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/read_data/src/read_data.cpp")
 set(DVRP_DYNAMIC_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/dynamic/include")
-set(DVRP_DYNAMIC_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/dynamic/src/dynamic_controller.cpp")
+set(DVRP_DYNAMIC_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/dynamic/src/dynamic_controller.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/stage/src/stage_data.cpp")
 
 add_executable(dvrp
     src/main.cpp
@@ -64,6 +66,8 @@ target_include_directories(dvrp_read_data_test PRIVATE
 )
 
 if (BUILD_TESTING)
+    add_executable(dvrp_stage_data_test test/stage/stage_data_test.cpp src/stage/src/stage_data.cpp)
+    add_test(NAME dvrp_stage_data COMMAND dvrp_stage_data_test)
     add_executable(dvrp_dynamic_test test/dynamic_test.cpp ${DVRP_DYNAMIC_SOURCE} ${DVRP_READER_SOURCE})
     target_include_directories(dvrp_dynamic_test PRIVATE
         ${DVRP_DYNAMIC_INCLUDE_DIR} ${DVRP_INCLUDE_DIR} ${ROUTEOPT_CONFIG_INCLUDE_DIR})
@@ -121,7 +125,7 @@ if (DVRP_BUILD_PRICING_TESTS)
     if (MSVC)
         target_compile_options(dvrp_pricing_test PRIVATE /utf-8)
     endif ()
-    foreach (case hand resources nonmetric empty zero random validation limits lifecycle size graph dominance boundary dense)
+    foreach (case hand resources nonmetric empty zero random validation limits lifecycle size graph dominance boundary dense cache_batch)
         add_test(NAME dvrp_pricing_${case} COMMAND dvrp_pricing_test ${case})
         set_tests_properties(dvrp_pricing_${case} PROPERTIES TIMEOUT 120)
     endforeach ()
@@ -231,7 +235,7 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
         set(DVRP_SIMULATION_SOURCES
             ${DVRP_SIMULATION_DIR}/src/simulation_controller.cpp
             ${DVRP_BP_DIR}/src/bp_controller.cpp ${DVRP_BP_DIR}/src/integer_recovery.cpp
-            src/column_generation/src/root_cg_controller.cpp src/node/src/rmp_controller.cpp
+            src/column_generation/src/root_cg_controller.cpp src/node/src/node_state.cpp src/node/src/rmp_controller.cpp
             ${DVRP_PRICING_SOURCES} ${DVRP_DYNAMIC_SOURCE} ${DVRP_SOLVER_DIR}/src/solver_cplex.cpp)
         set(DVRP_SIMULATION_INCLUDES ${DVRP_SIMULATION_DIR}/include ${DVRP_BP_DIR}/include
             ${DVRP_BBT_INCLUDE_DIR} src/column_generation/include src/node/include ${DVRP_PRICING_DIR}/include)
@@ -261,13 +265,27 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
         add_executable(dvrp_bp_solver_test test/branch_and_price/bp_solver_test.cpp
             ${DVRP_READER_SOURCE}
             ${DVRP_BP_DIR}/src/bp_controller.cpp ${DVRP_BP_DIR}/src/integer_recovery.cpp
-            src/column_generation/src/root_cg_controller.cpp src/node/src/rmp_controller.cpp
+            src/column_generation/src/root_cg_controller.cpp src/node/src/node_state.cpp src/node/src/rmp_controller.cpp
             ${DVRP_PRICING_SOURCES} ${DVRP_DYNAMIC_SOURCE}
             ${DVRP_REFERENCE_DIR}/stage_route_enumerator.cpp ${DVRP_REFERENCE_DIR}/stage_reference_solver.cpp
             ${DVRP_SOLVER_DIR}/src/solver_cplex.cpp)
         target_include_directories(dvrp_bp_solver_test PRIVATE ${DVRP_BP_DIR}/include ${DVRP_BBT_INCLUDE_DIR}
             src/column_generation/include src/node/include ${DVRP_PRICING_DIR}/include ${DVRP_INCLUDE_DIR})
         configure_dvrp_solver_test(dvrp_bp_solver_test)
+        get_target_property(_bp_sources dvrp_bp_solver_test SOURCES)
+        list(REMOVE_ITEM _bp_sources test/branch_and_price/bp_solver_test.cpp)
+        get_target_property(_bp_includes dvrp_bp_solver_test INCLUDE_DIRECTORIES)
+        add_executable(dvrp_node_session_test test/node/node_session_test.cpp ${_bp_sources})
+        target_include_directories(dvrp_node_session_test PRIVATE ${_bp_includes})
+        configure_dvrp_solver_test(dvrp_node_session_test)
+        add_test(NAME dvrp_node_session COMMAND dvrp_node_session_test)
+        add_executable(dvrp_refactor_test test/refactor/refactor_consistency_test.cpp ${_bp_sources})
+        target_include_directories(dvrp_refactor_test PRIVATE ${_bp_includes})
+        configure_dvrp_solver_test(dvrp_refactor_test)
+        foreach(case random fixtures)
+            add_test(NAME dvrp_refactor_${case} COMMAND dvrp_refactor_test ${case})
+            set_tests_properties(dvrp_refactor_${case} PROPERTIES TIMEOUT 900)
+        endforeach()
         foreach (case fractional external empty infeasible random limits lifecycle invalid deep size)
             add_test(NAME dvrp_bp_solver_${case} COMMAND dvrp_bp_solver_test ${case})
             set_tests_properties(dvrp_bp_solver_${case} PROPERTIES TIMEOUT 300)
@@ -278,7 +296,7 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
     endif ()
     if (DVRP_BUILD_BRANCHING_CG_TESTS)
         add_executable(dvrp_branching_cg_test test/branching/branching_cg_test.cpp
-            src/column_generation/src/root_cg_controller.cpp src/node/src/rmp_controller.cpp
+            src/column_generation/src/root_cg_controller.cpp src/node/src/node_state.cpp src/node/src/rmp_controller.cpp
             ${DVRP_PRICING_SOURCES} ${DVRP_DYNAMIC_SOURCE}
             ${DVRP_REFERENCE_DIR}/stage_route_enumerator.cpp
             ${DVRP_SOLVER_DIR}/src/solver_cplex.cpp)
@@ -305,7 +323,7 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
     endif ()
     if (DVRP_BUILD_ROOT_CG_TESTS)
         add_executable(dvrp_root_cg_test test/root_cg/root_cg_test.cpp
-            src/column_generation/src/root_cg_controller.cpp src/node/src/rmp_controller.cpp
+            src/column_generation/src/root_cg_controller.cpp src/node/src/node_state.cpp src/node/src/rmp_controller.cpp
             ${DVRP_PRICING_SOURCES} ${DVRP_DYNAMIC_SOURCE}
             ${DVRP_REFERENCE_DIR}/stage_route_enumerator.cpp
             ${DVRP_REFERENCE_DIR}/stage_reference_solver.cpp

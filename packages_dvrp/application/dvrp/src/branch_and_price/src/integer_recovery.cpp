@@ -2,7 +2,6 @@
  * src/node/src/rmp_controller.cpp and src/dynamic/src/dynamic_controller.cpp.
  * No solver, pricing search, test enumeration or mutable dynamic state. */
 #include "bp_controller.hpp"
-#include "dynamic_controller.hpp"
 #include "route_opt_macro.hpp"
 #include <algorithm>
 #include <cmath>

@@ -7,8 +7,9 @@
 namespace RouteOpt::Application::DVRP::PricingDetail {
     void runPlain(Work& w) {
         Timer timer(w.stats.searchSeconds);
-        std::vector<std::vector<std::size_t>> atVertex(w.data.n()+1);
-        std::deque<std::size_t> pending{0};
+        auto& atVertex=w.workspace.vertexLabels;atVertex.resize(w.data.n()+1);
+        for(auto& ids:atVertex)ids.clear();
+        auto& pending=w.workspace.pending;pending.clear();pending.push_back(0);
         while(!pending.empty()) {
             w.budget.check();
             const auto id=pending.front();pending.pop_front();

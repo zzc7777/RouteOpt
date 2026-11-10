@@ -1,4 +1,5 @@
 #include "pricing_controller.hpp"
+#include "rmp_controller.hpp"
 #include "stage_reference.hpp"
 #include <algorithm>
 #include <cmath>

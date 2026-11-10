@@ -4,6 +4,8 @@
 #define ROUTEOPT_DVRP_ROOT_CG_CONTROLLER_HPP
 
 #include "pricing_controller.hpp"
+#include "rmp_controller.hpp"
+#include "node_state.hpp"
 
 namespace RouteOpt::Application::DVRP {
     enum class RootCgStatus {
@@ -53,9 +55,15 @@ namespace RouteOpt::Application::DVRP {
         RootCgStatus status{RootCgStatus::Error};
         std::optional<RootCgSnapshot> snapshot;
         std::vector<RootCgIteration> iterations;
+        std::vector<RouteId> inheritableRoutes;
+        std::size_t inheritedColumns{};
         double seconds{};
         std::string message;
         BranchContext context;
+    };
+    class DVRP_NodeSolver {
+    public:
+        RootCgResult solve(StageSolveSession&,const NodeState&,const RootCgOptions&) const;
     };
     class DVRP_RootCgController {
     public:

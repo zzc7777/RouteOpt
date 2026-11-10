@@ -8,10 +8,12 @@ namespace RouteOpt::Application::DVRP {
 enum class BpStatus { Optimal, Infeasible, TimeLimit, NodeLimit, ResourceLimit,
                       IterationLimit, NumericalUnresolved, Error };
 struct BpOptions {
-    BpOptions(BranchStrategy strategy, PricingBackend backend) : strategy(strategy), nodeCg(backend) {}
+    BpOptions(BranchStrategy strategy, PricingBackend backend) : strategy(strategy), nodeCg(backend) { nodeCg.pricing.maxNegativeRoutesPerStart=16; }
     BranchStrategy strategy;
     RootCgOptions nodeCg;
     double timeLimitSeconds{60};
+    bool inheritParentRoutes{true};
+    std::size_t maxCatalogRoutes{100000};
     std::size_t maxNodes{10000}; // Started node CG calls; bound-only pruning does not count.
 };
 struct IntegerWitness {
@@ -49,6 +51,10 @@ struct BpResult {
     std::size_t nodesCreated{}, nodesSolved{}, nodesSplit{}, nodesPruned{}, nodesInfeasible{}, remainingNodes{};
     std::size_t pricingCalls{};
     PricingStatistics pricingStatistics;
+    SolverResourceStatistics solverResources;
+    std::size_t inheritedColumns{}, catalogRoutes{}, stagePreparations{};
+    std::size_t cgIterations{}, addedColumns{};
+    double lpSeconds{}, preparationSeconds{};
     std::vector<BpNodeRecord> nodes;
     std::optional<BranchContext> stoppedNode;
     double seconds{};

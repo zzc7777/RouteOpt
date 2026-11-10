@@ -6,7 +6,6 @@
  * Unlike the original single Big-M column, each equality has a Phase-I variable.
  */
 #include "rmp_controller.hpp"
-#include "dynamic_controller.hpp"
 #include "solver.hpp"
 #include "route_opt_macro.hpp"
 #include <algorithm>
@@ -41,15 +40,29 @@ namespace RouteOpt::Application::DVRP {
         // Solver itself owns raw handles and is copyable; keep ownership here instead.
         struct ModelOwner {
             Solver solver{};
+            bool ownsEnvironment{true};
+            std::shared_ptr<SolverResourceStatistics> statistics;
             ModelOwner() { solver.env = nullptr; solver.model = nullptr; }
             ModelOwner(const ModelOwner&) = delete;
             ModelOwner& operator=(const ModelOwner&) = delete;
             ~ModelOwner() {
-                if (solver.model) solver.freeModel();
-                if (solver.env) solver.freeEnv();
+                if (solver.model) { solver.freeModel(); if(statistics)++statistics->modelsDestroyed; }
+                if (solver.env && ownsEnvironment) { solver.freeEnv(); if(statistics)++statistics->environmentsDestroyed; }
             }
         };
     }
+
+    struct RmpEnvironment::Impl {
+        ModelOwner owner;
+        Impl() {
+            owner.statistics=std::make_shared<SolverResourceStatistics>();
+            checked(owner.solver.loadEnv(nullptr),"load CPLEX environment/license");
+            ++owner.statistics->environmentsCreated;
+        }
+    };
+    RmpEnvironment::RmpEnvironment():impl_(std::make_unique<Impl>()){}
+    RmpEnvironment::~RmpEnvironment()=default;
+    std::shared_ptr<const SolverResourceStatistics> RmpEnvironment::statistics() const {return impl_->owner.statistics;}
 
     namespace RmpDetail {
         // Internal policy, shared by solveLp and deterministic status tests.
@@ -63,7 +76,9 @@ namespace RouteOpt::Application::DVRP {
     }
 
     struct DVRP_RmpController::Impl {
-        StageProblem stage;
+        std::shared_ptr<const StageData> data;
+        const StageProblem& stage;
+        std::shared_ptr<RmpEnvironment> environment;
         BranchContext context;
         RmpOptions options;
         ModelOwner owner;
@@ -77,16 +92,22 @@ namespace RouteOpt::Application::DVRP {
         bool usable{true};
         std::optional<RmpLpResult> last;
 
-        Impl(const StageProblem& source, const BranchContext& branches, RmpOptions opts)
-            : stage(source), context(normalizeBranches(source,branches)), options(opts) {
+        Impl(std::shared_ptr<const StageData> source, const BranchContext& branches, RmpOptions opts,
+             std::shared_ptr<RmpEnvironment> env)
+            : data(std::move(source)), stage(data ? data->stage : throw std::invalid_argument("null stage data")), environment(std::move(env)),
+              context(normalizeBranches(stage,branches)), options(opts) {
             validateStage();
             auto& solver = owner.solver;
-            checked(solver.loadEnv(nullptr),"load CPLEX environment/license");
+            if(!environment)environment=std::make_shared<RmpEnvironment>();
+            owner.ownsEnvironment=false;
+            owner.statistics=environment->impl_->owner.statistics;
+            solver.env=environment->impl_->owner.solver.env;
             checked(solver.setEnvOutputFlag(0,true),"set output flag");
             checked(solver.setEnvThreads(1,true),"set threads");
             checked(solver.setEnvFeasibilityTol(TOLERANCE,true),"set feasibility tolerance");
             checked(solver.setEnvTimeLimit(options.timeLimitSeconds),"set LP time limit");
             checked(solver.newModel("dvrp_rmp",0,nullptr,nullptr,nullptr,nullptr,nullptr),"new model");
+            ++owner.statistics->modelsCreated;
             checked(solver.setModelSense(SOLVER_MIN_SENSE),"minimize");
             const int nr = count(rows.size());
             if (nr) {
@@ -105,34 +126,13 @@ namespace RouteOpt::Application::DVRP {
             finite(options.timeLimitSeconds,"timeLimitSeconds");
             input(options.timeLimitSeconds >= 0,"timeLimitSeconds must be nonnegative");
             count(stage.customers.size()+stage.externalStarts.size());
-            finite(stage.currentTime,"currentTime"); finite(stage.fixedCostAfterTau,"fixedCostAfterTau");
-            finite(stage.returnDepot.deadline,"return deadline"); location(stage.returnDepot.location);
-            input(stage.currentTime >= 0 && stage.fixedCostAfterTau >= 0 && stage.returnDepot.deadline >= 0,"negative time/cost/deadline");
-            const auto& origin = stage.originStart;
-            location(origin.location); finite(origin.startTime,"origin startTime"); finite(origin.remainingCapacity,"capacity");
-            input(origin.kind == StartKind::Origin && origin.startKey == 0 && origin.locationCustomerId == 0,"invalid origin identity");
-            input(origin.startTime == stage.currentTime,"origin startTime must equal currentTime");
-            input(origin.remainingCapacity > 0 && std::floor(origin.remainingCapacity) == origin.remainingCapacity,"invalid origin capacity");
-            input(origin.location.x == stage.returnDepot.location.x && origin.location.y == stage.returnDepot.location.y,"origin and return physical locations differ");
-            for (const auto& c : stage.customers) {
-                const int row = count(rows.size());
-                input(c.id > 0 && customerRows.emplace(c.id,row).second,"duplicate/nonpositive customer ID");
+            for(const auto& c:stage.customers) {
+                const int row=count(rows.size());customerRows.emplace(c.id,row);
                 rows.push_back({RmpRowKind::Customer,c.id,row});
-                location(c.location); finite(c.demand,"demand"); finite(c.readyTime,"readyTime");
-                finite(c.dueDate,"dueDate"); finite(c.serviceTime,"serviceTime");
-                input(c.demand >= 0 && c.demand <= origin.remainingCapacity && std::floor(c.demand) == c.demand,"invalid demand");
-                input(c.readyTime <= c.dueDate && c.serviceTime >= 0,"invalid time window/service");
             }
-            for (const auto& start : stage.externalStarts) {
-                const int row = count(rows.size());
-                input(start.kind == StartKind::External && start.startKey > 0
-                      && externalRows.emplace(start.startKey,row).second,"invalid/duplicate external startKey");
-                rows.push_back({RmpRowKind::ExternalStart,start.startKey,row});
-                location(start.location); finite(start.startTime,"external startTime"); finite(start.remainingCapacity,"remainingCapacity");
-                input(start.locationCustomerId > 0 && !customerRows.contains(start.locationCustomerId),"external anchor is not a remaining customer");
-                input(start.startTime >= stage.currentTime,"external startTime precedes currentTime");
-                input(start.remainingCapacity >= 0 && start.remainingCapacity <= origin.remainingCapacity
-                      && std::floor(start.remainingCapacity) == start.remainingCapacity,"invalid external remainingCapacity");
+            for(const auto& k:stage.externalStarts) {
+                const int row=count(rows.size());externalRows.emplace(k.startKey,row);
+                rows.push_back({RmpRowKind::ExternalStart,k.startKey,row});
             }
         }
         void requireUsable() const {
@@ -158,21 +158,29 @@ namespace RouteOpt::Application::DVRP {
             std::set<int> visited;
             double load = 0, time = start.startTime, cost = 0;
             Location position = start.location;
+            int previousIndex=0;
+            auto arc=[&](int to,Location destination) {
+                if(!data->resourcesPrepared)return routeOptDistance(position,destination);
+                return previousIndex==0 ? data->sourceDistances.at(start.startKey).at(to)
+                                        : data->distances.at(previousIndex).at(to);
+            };
             bool feasible = true;
             for (int id : route.customerSequence) {
                 const auto it = customerRows.find(id);
                 input(it != customerRows.end(),"unknown customer ID="+std::to_string(id));
                 input(visited.insert(id).second,"repeated customer ID="+std::to_string(id));
                 const auto& c = stage.customers[it->second];
-                const double length = routeOptDistance(position,c.location);
+                const int local=it->second+1;
+                const double length = arc(local,c.location);
                 load += c.demand; cost += length;
                 const double begin = std::max(time+length,c.readyTime);
                 time = begin+c.serviceTime;
                 finite(load,"route load"); finite(cost,"route cost"); finite(time,"service completion");
                 if (load > start.remainingCapacity+TOLERANCE || begin > c.dueDate+TOLERANCE) feasible = false;
                 position = c.location;
+                previousIndex=local;
             }
-            const double length = routeOptDistance(position,stage.returnDepot.location);
+            const double length = arc(data->n()+1,stage.returnDepot.location);
             cost += length; time += length;
             finite(cost,"route cost"); finite(time,"return arrival");
             if (time > stage.returnDepot.deadline+TOLERANCE) feasible = false;
@@ -236,7 +244,10 @@ namespace RouteOpt::Application::DVRP {
     DVRP_RmpController::DVRP_RmpController(const StageProblem& stage, RmpOptions options)
         : DVRP_RmpController(stage,BranchContext{},options) {}
     DVRP_RmpController::DVRP_RmpController(const StageProblem& stage, const BranchContext& context, RmpOptions options)
-        : impl_(std::make_unique<Impl>(stage,context,options)) {}
+        : DVRP_RmpController(std::make_shared<const StageData>(stage,false),context,options,{}) {}
+    DVRP_RmpController::DVRP_RmpController(std::shared_ptr<const StageData> stage,const BranchContext& context,
+                                         RmpOptions options,std::shared_ptr<RmpEnvironment> env)
+        : impl_(std::make_unique<Impl>(std::move(stage),context,options,std::move(env))) {}
     DVRP_RmpController::~DVRP_RmpController() = default;
 
     const std::vector<RmpColumn>& DVRP_RmpController::columns() const { impl_->requireUsable(); return impl_->columns; }

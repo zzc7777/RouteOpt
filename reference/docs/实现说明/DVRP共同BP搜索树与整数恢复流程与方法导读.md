@@ -2,7 +2,7 @@
 
 > 状态：已完成（单阶段BP方法导读）
 >
-> 最后更新：2026-10-26
+> 最后更新：2026-11-10
 >
 > 能力范围、命令和验证证据集中在[模块说明](DVRP共同BP搜索树与整数恢复模块.md)。这里按一次真实调用解释代码，不要求逐行阅读C++。
 
@@ -11,10 +11,10 @@
 | 对象 | 可以怎样理解 | 不负责什么 |
 | --- | --- | --- |
 | `StageProblem` | 当前阶段的一份只读题目：客户、各起点时间/剩余容量、返回点、固定成本 | 不管理分支，也不是标签 |
-| `BBTController<BranchContext>` | 待办队列：哪些子问题还没解决，每个有怎样的分支限制和下界 | 不认识路线，不调用CPLEX |
+| `BBTController<NodeState>` | 待办队列：哪些子问题还没解决，每个有怎样的分支限制和下界 | 不认识路线，不调用CPLEX |
 | `DVRP_BpController` | 总调度者：调用节点CG，决定分支、剪枝、接受整数解或停止 | 不推进真实车辆，不累计动态实际距离 |
 
-生产入口在 [bp_controller.cpp](../../../packages_dvrp/application/dvrp/src/branch_and_price/src/bp_controller.cpp)。原来的 `DVRP_RootCgController` 负责“求一个节点LP”；新增BP负责“反复安排多个节点直到得到阶段整数结果”。没有复制四套求解器。
+生产入口在 [bp_controller.cpp](../../../packages_dvrp/application/dvrp/src/branch_and_price/src/bp_controller.cpp)。`DVRP_NodeSolver` 负责“求一个节点LP”；BP负责“反复安排多个节点直到得到阶段整数结果”。旧根入口创建临时会话并委托同一循环。没有复制四套求解器。
 
 ## 2. 进入solve：创建本阶段自己的树
 
@@ -34,7 +34,7 @@
 
 ## 4. 求节点LP：还是之前的两阶段列生成
 
-实际调用是 `DVRP_RootCgController{}.solve(stage, node.payload, options)`。传入的payload就是完整累计 `BranchContext`，子节点会重新建自己的RMP和pricing。
+实际调用是 `DVRP_NodeSolver{}.solve(session, node.payload, options)`。payload为NodeState，包含完整累计BranchContext及父路线ID。子节点独立建RMP，过滤父列后重新做两阶段CG；pricing由阶段会话复用，切换限制并清空搜索逻辑状态。详见[基础架构导读](DVRP基础架构流程与方法导读.md)。
 
 内部仍然是：人工变量Phase-I找可行LP → 固定人工量为零 → Phase-II最小化路线成本 → LP/dual/pricing/加列循环。细节见[节点CG导读](DVRP根节点列生成流程与方法导读.md)。
 

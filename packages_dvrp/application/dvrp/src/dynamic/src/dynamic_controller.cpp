@@ -34,18 +34,6 @@ namespace RouteOpt::Application::DVRP {
         }
     }
 
-    double routeOptDistance(Location from, Location to) {
-        // Adapted from packages/application/cvrp/src/initial/src/initial_controller.cpp,
-        // Copyright (c) 2025 Zhengzhong (Ricky) You, RouteOpt, GPL-3.0.
-        constexpr double distanceTolerance = 1e-6; // original VRPTW_DISTANCE_TOLERANCE
-        const double dx = from.x - to.x;
-        const double dy = from.y - to.y;
-        const double euclidean = std::sqrt(static_cast<float>(dx * dx + dy * dy));
-        const double distance = std::floor(10 * (euclidean + distanceTolerance)) / 10;
-        requireFinite(distance, "arc distance");
-        return distance;
-    }
-
     DynamicController::DynamicController(const std::vector<std::vector<double>>& infoVertex,
                                          double capacity, std::string instanceName)
         : capacity_(capacity), instanceName_(std::move(instanceName)) {

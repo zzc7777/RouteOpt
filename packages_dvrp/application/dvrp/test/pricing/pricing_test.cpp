@@ -268,11 +268,59 @@ namespace {
                 <<" total_seconds="<<r.seconds<<'\n';
         }
     }
+    void cacheBatch() {
+        auto s=sample();auto d=duals(s);DVRP_PricingController pricing(s);
+        PricingOptions options;options.backend=PricingBackend::BucketGraph;
+        auto first=pricing.price(d,options);check(first.status==PricingStatus::Complete,"first graph");
+        check(first.statistics.graphBuilds==1,"expected one shared topology");
+        auto same=[&](const PricingResult& a,const PricingResult& b) {
+            check(a.status==PricingStatus::Complete && b.status==PricingStatus::Complete,"pricing incomplete");
+            check(a.starts.size()==b.starts.size(),"start count");
+            for(std::size_t i=0;i<a.starts.size();++i){check(a.starts[i].hasFeasibleRoute==b.starts[i].hasFeasibleRoute,"route existence");
+                if(a.starts[i].minimumReducedCost)close(*a.starts[i].minimumReducedCost,*b.starts[i].minimumReducedCost,"minimum changed");}
+        };
+        auto hit=pricing.price(d,options);same(first,hit);
+        check(hit.statistics.graphBuilds==0 && hit.statistics.graphCacheHits==s.externalStarts.size()+1,"cache not used");
+        options.maxGraphNodes=0;auto interrupted=pricing.price(d,options);
+        check(interrupted.status==PricingStatus::ResourceLimit && interrupted.candidates.empty() && interrupted.starts.empty(),"cached budget ignored");
+        options.maxGraphNodes=100000;options.maxGraphArcs=0;interrupted=pricing.price(d,options);
+        check(interrupted.status==PricingStatus::ResourceLimit,"cached arc budget ignored");options.maxGraphArcs=5000000;
+        options.bucketCount=3;auto rebuilt=pricing.price(d,options);same(first,rebuilt);check(rebuilt.statistics.graphBuilds==1,"bucket config not invalidated");
+        options.bucketCount=4;options.maxGraphArcs=1;
+        check(pricing.price(d,options).status==PricingStatus::ResourceLimit,"partial build budget");
+        options.maxGraphArcs=5000000;auto retry=pricing.price(d,options);same(first,retry);
+        check(retry.statistics.graphBuilds==1,"partial topology published");
+        options.bucketCount=3;bool sawMultiple=false;
+        options.maxLabels=0;interrupted=pricing.price(d,options);check(interrupted.status==PricingStatus::ResourceLimit && interrupted.starts.empty(),"label interruption");options.maxLabels=200000;
+        for(auto phase:{RmpPhase::Feasibility,RmpPhase::Cost})for(auto backend:{PricingBackend::PlainLabeling,PricingBackend::BucketGraph}){
+            d.phase=phase;options.backend=backend;
+            for(auto& [id,y]:d.customers)y=30;for(auto& [id,y]:d.externalStarts)y=7;
+            options.maxNegativeRoutesPerStart=1;auto single=pricing.price(d,options);
+            // compare() checks the minimum against an independently enumerated route universe.
+            auto oracle=compare(s,d,backend,3);same(single,oracle);
+            options.maxNegativeRoutesPerStart=16;auto batch=pricing.price(d,options);same(single,batch);
+            std::set<std::pair<int,std::vector<int>>> unique;std::map<int,int> counts;
+            const auto all=enumerateStage(s);
+            for(const auto& c:batch.candidates){check(unique.emplace(c.route.startKey,c.route.customerSequence).second,"duplicate batch route");
+                check(++counts[c.route.startKey]<=16,"batch overflow");
+                sawMultiple|=counts[c.route.startKey]>1;
+                auto it=std::find_if(all.routes().begin(),all.routes().end(),[&](const auto& r){return r.route.startKey==c.route.startKey&&r.route.customerSequence==c.route.customerSequence;});
+                check(it!=all.routes().end(),"batch route infeasible");double rc=phase==RmpPhase::Cost?it->cost:0;
+                for(int id:c.route.customerSequence)rc-=d.customers.at(id);if(c.route.startKey)rc-=d.externalStarts.at(c.route.startKey);
+                close(rc,c.reducedCost,"batch rc");check(rc<RouteOpt::RC_TOLERANCE,"nonnegative batch route");
+            }
+            for(const auto& c:single.candidates)check(unique.contains({c.route.startKey,c.route.customerSequence}),"lost best witness");
+            options.cacheBucketGraph=false;auto fresh=pricing.price(d,options);same(batch,fresh);options.cacheBucketGraph=true;
+            if(backend==PricingBackend::PlainLabeling)check(batch.statistics.graphBuilds==0 && batch.statistics.graphCacheHits==0,"plain graph allocation");
+        }
+        check(sawMultiple,"batch option never returned multiple routes");
+        options.maxNegativeRoutesPerStart=0;check(pricing.price(d,options).status==PricingStatus::Error,"zero batch accepted");
+    }
 }
 int main(int argc,char** argv) {
     const std::map<std::string,std::function<void()>> tests={{"hand",hand},{"resources",resources},{"nonmetric",nonmetric},
         {"empty",empty},{"zero",zero},{"random",randomCases},{"validation",validation},{"limits",limits},
-        {"lifecycle",lifecycle},{"size",size},{"graph",graph},{"dominance",dominance},{"boundary",boundary},{"dense",dense}};
+        {"lifecycle",lifecycle},{"size",size},{"graph",graph},{"dominance",dominance},{"boundary",boundary},{"dense",dense},{"cache_batch",cacheBatch}};
     try {
         if(argc==2)tests.at(argv[1])();else for(const auto& [name,f]:tests)f();
         std::cout<<"pricing tests passed\n";return 0;

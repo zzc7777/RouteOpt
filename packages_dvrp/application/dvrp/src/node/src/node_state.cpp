@@ -1,0 +1,46 @@
+/* Stage-local route catalog and solver ownership. RouteOpt DVRP GPL-3.0. */
+#include "node_state.hpp"
+#include <set>
+#include <chrono>
+namespace RouteOpt::Application::DVRP {
+StageSolveSession::StageSolveSession(const StageProblem& s,std::size_t limit)
+    :data_([&]{const auto began=std::chrono::steady_clock::now();
+        auto data=std::make_shared<const StageData>(s);
+        preparationSeconds_=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();
+        return data;}()),environment_(std::make_shared<RmpEnvironment>()),
+     pricing_(data_),maxRoutes_(limit){}
+std::unique_ptr<DVRP_RmpController> StageSolveSession::makeRmp(const BranchContext& c,RmpOptions o) {
+    return std::make_unique<DVRP_RmpController>(data_,c,o,environment_);
+}
+std::vector<RouteId> StageSolveSession::remember(const std::vector<RmpColumn>& columns) {
+    using Key=std::pair<int,std::vector<int>>;
+    std::set<Key> missing;
+    for(const auto& c:columns) {
+        Key key{c.route.startKey,c.route.customerSequence};
+        if(!ids_.contains(key))missing.insert(std::move(key));
+    }
+    if(missing.size()>maxRoutes_-routes_.size())throw RouteCatalogLimit{};
+    routes_.reserve(routes_.size()+missing.size());
+    std::vector<RouteId> result;result.reserve(columns.size());
+    for(const auto& c:columns) {
+        Key key{c.route.startKey,c.route.customerSequence};
+        auto it=ids_.find(key);
+        if(it==ids_.end()) {
+            const RouteId id=routes_.size();routes_.push_back(c.route);
+            try{it=ids_.emplace(std::move(key),id).first;}
+            catch(...){routes_.pop_back();throw;}
+        }
+        result.push_back(it->second);
+    }
+    return result;
+}
+std::vector<StageRoute> StageSolveSession::seeds(const NodeState& node) const {
+    const auto context=normalizeBranches(data_->stage,node.context);
+    std::vector<StageRoute> out;
+    for(RouteId id:node.seedRoutes) {
+        const auto& route=routes_.at(id);
+        if(routeAllowed(route,context))out.push_back(route);
+    }
+    return out;
+}
+}

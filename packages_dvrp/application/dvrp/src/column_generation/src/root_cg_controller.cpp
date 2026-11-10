@@ -3,7 +3,6 @@
  * packages/application/cvrp/src/main/src/cg.cpp. No cuts, ng, or tree state.
  * The independent test oracle is NOT a dependency of this production file. */
 #include "root_cg_controller.hpp"
-#include "dynamic_controller.hpp"
 #include "route_opt_macro.hpp"
 #include <algorithm>
 #include <chrono>
@@ -109,7 +108,8 @@ namespace RouteOpt::Application::DVRP {
             require(p.status==PricingStatus::Complete,"incomplete pricing cannot supply a certificate");
             require(p.stageId==lp.stageId && p.modelRevision==lp.modelRevision && p.phase==lp.phase
                     && p.backend==backend && p.context==lp.context,"pricing context/backend mismatch");
-            std::set<int> expected{0}, actual, candidateKeys;
+            std::set<int> expected{0}, actual, witnessed;
+            std::set<std::pair<int,std::vector<int>>> candidateRoutes;
             for (const auto& k:s.externalStarts) expected.insert(k.startKey);
             std::map<int,const PricedRoute*> negative;
             for (const auto& k:p.starts) {
@@ -125,15 +125,18 @@ namespace RouteOpt::Application::DVRP {
             }
             require(actual==expected,"not all starts were priced");
             for (const auto& r:p.candidates) {
-                require(candidateKeys.insert(r.route.startKey).second && negative.contains(r.route.startKey),
+                require(candidateRoutes.emplace(r.route.startKey,r.route.customerSequence).second && negative.contains(r.route.startKey),
                         "unexpected/duplicate pricing candidate");
                 const auto& best=*negative.at(r.route.startKey);
-                require(sameRoute(r.route,best.route) && r.cost==best.cost
-                        && r.reducedCost==best.reducedCost && r.reducedCost<RC_TOLERANCE,
-                        "candidate does not match negative minimum witness");
+                require(r.reducedCost<RC_TOLERANCE && (r.reducedCost>=best.reducedCost || near(r.reducedCost,best.reducedCost)),
+                        "candidate inconsistent with negative minimum");
+                if(sameRoute(r.route,best.route)) {
+                    require(r.cost==best.cost && r.reducedCost==best.reducedCost,"candidate minimum witness mismatch");
+                    witnessed.insert(r.route.startKey);
+                }
                 validateWitness(s,*lp.duals,r);
             }
-            require(candidateKeys.size()==negative.size(),"negative minimum without candidate");
+            require(witnessed.size()==negative.size(),"negative minimum without candidate");
         }
 
         RootCgBound computeBound(const StageProblem& s, const RmpLpResult& lp, const PricingResult& p) {
@@ -187,10 +190,8 @@ namespace RouteOpt::Application::DVRP {
         }
     }
 
-    RootCgResult DVRP_RootCgController::solve(const StageProblem& s, const RootCgOptions& o) const {
-        return solve(s,BranchContext{},o);
-    }
-    RootCgResult DVRP_RootCgController::solve(const StageProblem& s, const BranchContext& context, const RootCgOptions& o) const {
+    static RootCgResult solveNode(const StageProblem& s,const BranchContext& context,const RootCgOptions& o,
+                                  StageSolveSession* shared,const NodeState* node) {
         const auto began=Clock::now();
         RootCgResult result; result.stageId=s.stageId; result.backend=o.pricing.backend;
         auto elapsed=[&]{return std::chrono::duration<double>(Clock::now()-began).count();};
@@ -207,9 +208,13 @@ namespace RouteOpt::Application::DVRP {
                     "unknown pricing backend");
             require(o.pricing.backend!=PricingBackend::BucketGraph || o.pricing.bucketCount>0,"bucketCount must be positive");
             remaining();
-            DVRP_RmpController rmp(s,result.context,o.rmp); remaining();
-            DVRP_PricingController pricing(s,result.context); remaining();
+            std::unique_ptr<StageSolveSession> local;
+            if(!shared){local=std::make_unique<StageSolveSession>(s);shared=local.get();} remaining();
+            auto model=shared->makeRmp(result.context,o.rmp);auto& rmp=*model; remaining();
+            auto& pricing=shared->pricing();pricing.bindContext(result.context);remaining();
+            if(node){rmp.addRoutes(shared->seeds(*node));result.inheritedColumns=rmp.columns().size();remaining();}
             if (o.addInitialRoutes) { rmp.addInitialRoutes(); remaining(); }
+            result.inheritableRoutes=shared->remember(rmp.columns());
             for (;;) {
                 remaining();
                 if (result.iterations.size()>=o.maxIterations)
@@ -254,6 +259,7 @@ namespace RouteOpt::Application::DVRP {
                     require(ids.size()==p.candidates.size(),"added column ID count mismatch");
                     for (std::size_t i=0;i<ids.size();++i)
                         require(near(rmp.columns().at(ids[i]).cost,p.candidates[i].cost),"RMP/pricing column cost mismatch");
+                    result.inheritableRoutes=shared->remember(rmp.columns());
                     log.action="add columns"; log.elapsedSeconds=elapsed(); remaining(); continue;
                 }
                 auto bound=RootCgDetail::computeBound(s,lp,p);
@@ -265,6 +271,7 @@ namespace RouteOpt::Application::DVRP {
                 log.action=result.message; log.elapsedSeconds=elapsed(); remaining(); break;
             }
         } catch (const Stop& e) { result.status=e.status; result.message=e.message; }
+        catch (const RouteCatalogLimit& e) { result.status=RootCgStatus::ResourceLimit; result.message=e.what(); }
         catch (const NumericalFailure& e) { result.status=RootCgStatus::NumericalUnresolved; result.message=e.what(); }
         catch (const std::bad_alloc&) { result.status=RootCgStatus::ResourceLimit; result.message="root CG allocation failed"; }
         catch (const std::exception& e) { result.status=RootCgStatus::Error; result.message=e.what(); }
@@ -280,4 +287,14 @@ namespace RouteOpt::Application::DVRP {
         }
         return result;
     }
+    RootCgResult DVRP_RootCgController::solve(const StageProblem& s,const RootCgOptions& o) const {
+        return solve(s,BranchContext{},o);
+    }
+    RootCgResult DVRP_RootCgController::solve(const StageProblem& s,const BranchContext& c,const RootCgOptions& o) const {
+        return solveNode(s,c,o,nullptr,nullptr);
+    }
+    RootCgResult DVRP_NodeSolver::solve(StageSolveSession& session,const NodeState& node,const RootCgOptions& o) const {
+        return solveNode(session.data()->stage,node.context,o,&session,&node);
+    }
+
 }

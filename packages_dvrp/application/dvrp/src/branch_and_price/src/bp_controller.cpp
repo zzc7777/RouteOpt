@@ -13,7 +13,7 @@
 namespace RouteOpt::Application::DVRP {
 namespace {
 using Clock=std::chrono::steady_clock;
-using Tree=RouteOpt::Branching::DVRPBBT::BBTController<BranchContext>;
+using Tree=RouteOpt::Branching::DVRPBBT::BBTController<NodeState>;
 struct Stop { BpStatus status; std::string why; };
 void require(bool b,const char* why) { if(!b)throw std::invalid_argument(std::string("BP: ")+why); }
 double finite(double x) { if(!std::isfinite(x))throw Stop{BpStatus::NumericalUnresolved,"nonfinite BP arithmetic"};return x; }
@@ -39,6 +39,7 @@ void accumulate(PricingStatistics& a,const PricingStatistics& b) {
     a.peakRetainedLabels=std::max(a.peakRetainedLabels,b.peakRetainedLabels);
     add(a.bucketNodes,b.bucketNodes); add(a.bucketArcs,b.bucketArcs); add(a.dependencyArcs,b.dependencyArcs);
     add(a.sccPasses,b.sccPasses); add(a.crossBinExtensions,b.crossBinExtensions); add(a.crossBinDominated,b.crossBinDominated);
+    add(a.graphBuilds,b.graphBuilds);add(a.graphCacheHits,b.graphCacheHits);
     a.graphBuildSeconds=finite(a.graphBuildSeconds+b.graphBuildSeconds); a.searchSeconds=finite(a.searchSeconds+b.searchSeconds);
 }
 bool sameVariable(BranchDecision a,BranchDecision b) {
@@ -59,6 +60,8 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
     result.stageId=s.stageId; result.strategy=o.strategy; result.backend=o.nodeCg.pricing.backend;
     result.absoluteGapTolerance=o.nodeCg.absoluteGapTolerance; result.relativeGapTolerance=o.nodeCg.relativeGapTolerance;
     std::optional<Tree> tree;
+    std::unique_ptr<StageSolveSession> session;
+    std::shared_ptr<const SolverResourceStatistics> resources;
     auto elapsed=[&]{return std::chrono::duration<double>(Clock::now()-began).count();};
     auto remaining=[&] {
         double left=o.timeLimitSeconds-elapsed();
@@ -83,7 +86,10 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
         require(o.strategy==BranchStrategy::RyanFoster||o.strategy==BranchStrategy::StartDirectedArc,"choose RF or start-specific directed arcs");
         require(result.backend==PricingBackend::PlainLabeling||result.backend==PricingBackend::BucketGraph,"unknown pricing backend");
         require(result.backend!=PricingBackend::BucketGraph||o.nodeCg.pricing.bucketCount>0,"bucketCount must be positive");
-        tree.emplace(); tree->addRoot(BranchContext{0,o.strategy,{}},0); result.nodesCreated=1;
+        tree.emplace(); tree->addRoot(NodeState{BranchContext{0,o.strategy,{}},{}},0); result.nodesCreated=1;
+        remaining();session=std::make_unique<StageSolveSession>(s,o.maxCatalogRoutes);
+        resources=session->resources();result.stagePreparations=1;
+        result.preparationSeconds=session->preparationSeconds();
         for(;;) {
             remaining(); updateBounds();
             if(result.absoluteGap&&*result.absoluteGap<=tolerance(*result.upperBound,o)) {
@@ -94,8 +100,8 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
                 result.message=result.incumbent?"tree exhausted, but certified global gap is not closed":"all integer partitions proved infeasible"; break;
             }
             const auto& node=tree->startNext();
-            require(node.id==node.payload.nodeId,"tree/context node identity mismatch");
-            auto& log=result.nodes.emplace_back(); log.context=node.payload; log.parentId=node.parentId;
+            require(node.id==node.payload.context.nodeId,"tree/context node identity mismatch");
+            auto& log=result.nodes.emplace_back(); log.context=node.payload.context; log.parentId=node.parentId;
             log.depth=node.depth; log.inheritedLowerBound=node.lowerBound;
             const auto nodeBegan=Clock::now();
             auto logTime=[&]{log.seconds=std::chrono::duration<double>(Clock::now()-nodeBegan).count();};
@@ -106,12 +112,16 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
             if(result.nodesSolved>=o.maxNodes)throw Stop{BpStatus::NodeLimit,"maximum node CG calls reached"};
             auto options=o.nodeCg; options.timeLimitSeconds=std::min(options.timeLimitSeconds,remaining());
             ++result.nodesSolved;
-            auto cg=DVRP_RootCgController{}.solve(s,node.payload,options);
+            auto cg=DVRP_NodeSolver{}.solve(*session,node.payload,options);
+            add(result.inheritedColumns,cg.inheritedColumns);
             log.cgStatus=cg.status; log.iterations=std::move(cg.iterations); logTime();
-            for(const auto& it:log.iterations)if(it.pricingStatistics) {
-                add(result.pricingCalls,1); accumulate(result.pricingStatistics,*it.pricingStatistics);
+            for(const auto& it:log.iterations) {
+                add(result.cgIterations,1);add(result.addedColumns,it.addedColumns);result.lpSeconds+=it.lpSeconds;
+                if(it.pricingStatistics) {
+                    add(result.pricingCalls,1); accumulate(result.pricingStatistics,*it.pricingStatistics);
+                }
             }
-            require(cg.stageId==s.stageId&&cg.context==node.payload&&cg.backend==result.backend,"node CG identity mismatch");
+            require(cg.stageId==s.stageId&&cg.context==node.payload.context&&cg.backend==result.backend,"node CG identity mismatch");
             remaining();
             if(cg.status==RootCgStatus::LpInfeasible) {
                 infeasibilityCertificate(s,cg); log.action="prune proven Phase-I infeasibility";
@@ -144,12 +154,13 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
             if(selection.status==BranchSelectionStatus::NoFractionalCandidate)
                 throw Stop{BpStatus::NumericalUnresolved,"no fractional candidate, but integer witness/bound does not close node"};
             require(selection.selected.has_value(),"missing selected branch");
-            for(const auto& old:node.payload.decisions)
+            for(const auto& old:node.payload.context.decisions)
                 require(!sameVariable(old,selection.selected->decision),"branching again on an already fixed variable");
             const auto [leftId,rightId]=tree->nextChildIds();
-            auto children=makeChildren(s,node.payload,selection,leftId,rightId);
+            auto children=makeChildren(s,node.payload.context,selection,leftId,rightId);
             log.candidate=selection.selected; remaining();
-            tree->replaceActive(std::move(children.first),std::move(children.second));
+            tree->replaceActive(NodeState{std::move(children.first),o.inheritParentRoutes?cg.inheritableRoutes:std::vector<RouteId>{}},
+                                NodeState{std::move(children.second),o.inheritParentRoutes?cg.inheritableRoutes:std::vector<RouteId>{}});
             add(result.nodesCreated,2); ++result.nodesSplit; log.action="branch into two restricted CG nodes"; logTime();
         }
     } catch(const Stop& e) { result.status=e.status; result.message=e.why; }
@@ -159,7 +170,7 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
         if(tree) {
             result.remainingNodes=tree->pendingCount()+(tree->active()?1:0);
             if(tree->active()) {
-                result.stoppedNode=tree->active()->payload;
+                result.stoppedNode=tree->active()->payload.context;
                 if(!result.nodes.empty())result.nodes.back().action=result.message;
             }
         }
@@ -167,6 +178,9 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
     } catch(const Stop& e) { result.status=e.status; result.message=e.why; result.lowerBound.reset(); result.absoluteGap.reset(); result.relativeGap.reset(); result.totalLowerBound.reset(); }
     catch(const std::bad_alloc&) { result.status=BpStatus::ResourceLimit; }
     tree.reset(); // Include destruction of remaining queued payloads in the total budget.
+    if(session)result.catalogRoutes=session->routeCount();
+    session.reset();
+    if(resources)result.solverResources=*resources;
     result.seconds=elapsed();
     if(std::isfinite(o.timeLimitSeconds)&&o.timeLimitSeconds>=0&&result.seconds>=o.timeLimitSeconds
         &&(result.status==BpStatus::Optimal||result.status==BpStatus::Infeasible)) {

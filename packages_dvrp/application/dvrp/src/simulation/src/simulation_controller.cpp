@@ -108,6 +108,10 @@ void solveLog(std::ostream* log, const BpResult& b, bool accepted) {
         << " dependency_arcs=" << p.dependencyArcs << " scc_passes=" << p.sccPasses
         << " cross_bin_extensions=" << p.crossBinExtensions << " cross_bin_dominated=" << p.crossBinDominated
         << " graph_seconds=" << p.graphBuildSeconds << " search_seconds=" << p.searchSeconds
+        << " graph_builds=" << p.graphBuilds << " cache_hits=" << p.graphCacheHits
+        << " inherited_columns=" << b.inheritedColumns << " catalog_routes=" << b.catalogRoutes
+        << " cg_iterations=" << b.cgIterations << " added_columns=" << b.addedColumns
+        << " lp_seconds=" << b.lpSeconds << " preparation_seconds=" << b.preparationSeconds
         << " seconds=" << b.seconds << " message=" << quoted(b.message) << '\n';
     if (b.incumbent) for (const auto& r : b.incumbent->routes) {
         out << "ROUTE stage=" << b.stageId << " start=" << r.startKey << " executed=" << (accepted ? "true" : "false")
