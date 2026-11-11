@@ -8,7 +8,8 @@
 
 namespace RouteOpt::Application::DVRP {
     enum class PricingBackend { PlainLabeling, BucketGraph };
-    enum class PricingStatus { Complete, TimeLimit, ResourceLimit, Error };
+    enum class PricingLevel { Light, Heavy, Exact };
+    enum class PricingStatus { Complete, TimeLimit, ResourceLimit, Error, HeuristicFinished, HeuristicLimit };
     struct PricingOptions {
         PricingBackend backend{PricingBackend::PlainLabeling};
         double timeLimitSeconds{60}; // ALL starts together, including graph construction.
@@ -18,6 +19,9 @@ namespace RouteOpt::Application::DVRP {
         std::size_t bucketCount{25};
         std::size_t maxGraphNodes{100000};
         std::size_t maxGraphArcs{5000000}; // Successor + dependency/transpose adjacency entries.
+        PricingLevel level{PricingLevel::Exact};
+        double heuristicTimeLimitSeconds{0.25}; // Soft elapsed-call quota checked during search; recovery uses hard deadline.
+        std::size_t heuristicMaxLabels{5000}; // Per start. Exact ignores both soft quotas.
     };
     struct PricedRoute {
         StageRoute route;
@@ -41,13 +45,15 @@ namespace RouteOpt::Application::DVRP {
         RmpPhase phase{RmpPhase::Feasibility};
         PricingBackend backend{PricingBackend::PlainLabeling};
         PricingStatus status{PricingStatus::Error};
-        // Empty on interruption/error: no partial minima or no-negative-column certificate.
+        // starts is ONLY exact evidence; always empty for heuristic levels.
+        // Hard interruption/error clears both vectors. A soft HeuristicLimit may keep checked candidates.
         std::vector<StartPricingResult> starts;
         std::vector<PricedRoute> candidates;
         PricingStatistics statistics;
         double seconds{};
         std::string message;
         BranchContext context;
+        PricingLevel level{PricingLevel::Exact}; // Only Complete + Exact may carry starts/minima.
     };
     class DVRP_PricingController {
     public:

@@ -12,7 +12,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         bool checkIfDominated(Work& w,const BucketGraph& g,std::size_t id,int i,std::size_t b) {
             const auto& label=w.labels[id];
             for(std::size_t k=b;k>0;) {
-                --k;w.budget.check();const auto& earlier=w.bucket(i,k);
+                --k;w.budget.checkSearch();const auto& earlier=w.bucket(i,k);
                 if(earlier.prefixMinimumRc>label.rc){++w.stats.boundSkips;break;}
                 for(auto other:earlier.labels) {
                     if(w.labels[other].rc>label.rc){++w.stats.boundSkips;break;}
@@ -25,7 +25,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             auto& bucket=w.bucket(i,b);auto& ids=bucket.labels;
             ids.erase(std::remove_if(ids.begin(),ids.end(),[&](auto id){return !w.labels[id].active;}),ids.end());
             std::sort(ids.begin(),ids.end(),[&](auto a,auto c){
-                w.budget.check();
+                w.budget.checkSearch();
                 return w.labels[a].rc==w.labels[c].rc ? a<c:w.labels[a].rc<w.labels[c].rc;
             });
             bucket.minimumRc=ids.empty()?INF:w.labels[ids.front()].rc;
@@ -35,10 +35,10 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
     void runBucket(Work& w,const BucketGraph& graph) {
         auto& buckets=w.workspace.buckets;buckets.resize(graph.buckets.size());
         for(auto& bucket:buckets) {
-            w.budget.check();bucket.labels.clear();bucket.pending.clear();bucket.cursor=0;
+            w.budget.checkSearch();bucket.labels.clear();bucket.pending.clear();bucket.cursor=0;
             bucket.minimumRc=bucket.prefixMinimumRc=INF;
         }
-        Timer timer(w.stats.searchSeconds);w.budget.check();
+        Timer timer(w.stats.searchSeconds);w.budget.checkSearch();
         w.complete(0);w.labels[0].extended=true;++w.stats.extendedLabels;
         auto insert=[&](Label next) {
             const auto b=graph.bin(next.time);const int j=next.vertex;
@@ -56,7 +56,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                     for(int i:comp) {
                         auto& bucket=w.bucket(i,b);
                         while(bucket.cursor<bucket.pending.size()) {
-                            w.budget.check();more=true;
+                            w.budget.checkSearch();more=true;
                             const auto id=bucket.pending[bucket.cursor++];
                             if(!w.labels[id].active || w.labels[id].extended)continue;
                             if(checkIfDominated(w,graph,id,i,b)) {
@@ -76,7 +76,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                 }while(more); // New labels may have entered a previously scanned vertex.
             }
             for(int i=1;i<=w.data.n();++i)sortLabelsInBinByRC(w,graph,i,b);
-            w.budget.check();
+            w.budget.checkSearch();
         }
     }
 }

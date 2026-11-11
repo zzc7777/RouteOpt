@@ -62,7 +62,10 @@ void runLog(std::ostream* log, const BpOptions& o) {
         << " max_labels_per_start=" << p.maxLabels << " bucket_count=" << p.bucketCount
         << " max_graph_nodes=" << p.maxGraphNodes << " max_graph_arcs=" << p.maxGraphArcs
         << " abs_gap_tolerance=" << o.nodeCg.absoluteGapTolerance << " rel_gap_tolerance=" << o.nodeCg.relativeGapTolerance
-        << " initial_routes=" << (o.nodeCg.addInitialRoutes ? "true" : "false") << "\n";
+        << " initial_routes=" << (o.nodeCg.addInitialRoutes ? "true" : "false")
+        << " heuristic_pricing=" << (o.nodeCg.useHeuristicPricing ? "true" : "false")
+        << " light_seconds=" << o.nodeCg.lightTimeLimitSeconds << " heavy_seconds=" << o.nodeCg.heavyTimeLimitSeconds
+        << " light_labels=" << o.nodeCg.lightMaxLabels << " heavy_labels=" << o.nodeCg.heavyMaxLabels << "\n";
     emit(log,out);
 }
 void stageLog(std::ostream* log, const StageProblem& s, std::optional<double> next) {
@@ -103,6 +106,8 @@ void solveLog(std::ostream* log, const BpResult& b, bool accepted) {
         << " nodes_created=" << b.nodesCreated << " nodes_solved=" << b.nodesSolved << " nodes_split=" << b.nodesSplit
         << " nodes_pruned=" << b.nodesPruned << " nodes_infeasible=" << b.nodesInfeasible << " remaining_nodes=" << b.remainingNodes
         << " pricing_calls=" << b.pricingCalls << " labels=" << p.generatedLabels << " extended_labels=" << p.extendedLabels
+        << " light_calls=" << b.lightPricingCalls << " heavy_calls=" << b.heavyPricingCalls << " exact_calls=" << b.exactPricingCalls
+        << " light_seconds=" << b.lightPricingSeconds << " heavy_seconds=" << b.heavyPricingSeconds << " exact_seconds=" << b.exactPricingSeconds
         << " peak_labels=" << p.peakRetainedLabels << " dominance_checks=" << p.dominanceChecks
         << " bound_skips=" << p.boundSkips << " bucket_nodes=" << p.bucketNodes << " bucket_arcs=" << p.bucketArcs
         << " dependency_arcs=" << p.dependencyArcs << " scc_passes=" << p.sccPasses

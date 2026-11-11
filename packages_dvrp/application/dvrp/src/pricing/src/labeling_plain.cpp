@@ -11,7 +11,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         for(auto& ids:atVertex)ids.clear();
         auto& pending=w.workspace.pending;pending.clear();pending.push_back(0);
         while(!pending.empty()) {
-            w.budget.check();
+            w.budget.checkSearch();
             const auto id=pending.front();pending.pop_front();
             if(!w.labels[id].active || w.labels[id].extended)continue;
             w.labels[id].extended=true;++w.stats.extendedLabels;

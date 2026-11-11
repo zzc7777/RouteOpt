@@ -19,6 +19,7 @@ using namespace RouteOpt::Application::DVRP;
 using namespace RouteOpt::Application::DVRP::Testing;
 using namespace RouteOpt;
 namespace {
+    bool useLayered=false;
     constexpr PricingBackend backends[]={PricingBackend::PlainLabeling,PricingBackend::BucketGraph};
     RfElement C(int i){return {RfElementKind::Customer,i};}
     RfElement K(int i){return {RfElementKind::ExternalStart,i};}
@@ -104,7 +105,7 @@ namespace {
     }
     RootCgResult compare(const StageProblem& s,const BranchContext& c,PricingBackend b,bool initial=true) {
         const auto all=enumerateStage(s);const auto expected=fullModel(all,c,false);
-        RootCgOptions o(b);o.addInitialRoutes=initial;
+        RootCgOptions o(b);o.addInitialRoutes=initial;o.useHeuristicPricing=useLayered;
         const auto result=DVRP_RootCgController{}.solve(s,c,o);
         check(result.context==normalizeBranches(s,c),"result context");
         check(result.snapshot&&result.snapshot->bound,result.message);
@@ -270,7 +271,8 @@ namespace {
 int main(int argc,char** argv) {
     try {
         check(argc==2,"one case required");const std::string c=argv[1];
-        if(c=="rf")rfCases();else if(c=="arc")arcCases();else if(c=="external")external();else if(c=="conflict")conflict();
+        if(c=="layered"){useLayered=true;rfCases();arcCases();external();conflict();random();empty();}
+        else if(c=="rf")rfCases();else if(c=="arc")arcCases();else if(c=="external")external();else if(c=="conflict")conflict();
         else if(c=="random")random();else if(c=="partition")partition();else if(c=="context")context();else if(c=="rmp")rmp();
         else if(c=="limits")limits();else if(c=="empty")empty();else throw std::runtime_error("unknown case");
         std::cout<<"PASS "<<c<<'\n';return 0;

@@ -29,6 +29,13 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         if(std::chrono::duration<double>(Clock::now()-began).count()>=options.timeLimitSeconds)
             throw Interrupted{PricingStatus::TimeLimit,"pricing time limit (all starts)"};
     }
+    void Budget::checkSearch() const {
+        const double elapsed=std::chrono::duration<double>(Clock::now()-began).count();
+        if(elapsed>=options.timeLimitSeconds)
+            throw Interrupted{PricingStatus::TimeLimit,"pricing time limit (all starts)"};
+        if(options.level!=PricingLevel::Exact && elapsed>=options.heuristicTimeLimitSeconds)
+            throw HeuristicQuotaReached{};
+    }
     Work::Work(const PreparedStage& p,const StartSpec& k,const RmpDuals& d,const Budget& b,PricingStatistics& st,SearchWorkspace* memory)
         :data(p),start(k),duals(d),budget(b),stats(st),weight(d.phase==RmpPhase::Cost?1.:0.),
          sourceDistances(p.shared->sourceDistances.at(k.startKey)),
@@ -86,7 +93,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         return std::find(forbiddenArcs.begin(),forbiddenArcs.end(),std::pair{from,to})==forbiddenArcs.end();
     }
     std::optional<Label> Work::extend(std::size_t parent,int j) {
-        budget.check();
+        budget.checkSearch();
         const auto& previous=labels.at(parent);
         if(previous.visited.test(j))return {};
         if(!arcAllowed(previous.vertex,j))return {};
@@ -106,15 +113,23 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         return next;
     }
     bool Work::dominates(const Label& a,const Label& b) {
-        budget.check();++stats.dominanceChecks;
-        // Conservative comparison: never discard a slightly better label via epsilon.
-        return a.vertex==b.vertex && a.time<=b.time && a.load<=b.load && a.rc<=b.rc
-            && (a.visited & ~b.visited).none() && (a.visited & rfMask)==(b.visited & rfMask);
+        budget.checkSearch();++stats.dominanceChecks;
+        // Preserve the baseline's cheap resource tests BEFORE bitset operations.
+        if(budget.options.level==PricingLevel::Exact)
+            return a.vertex==b.vertex && a.time<=b.time && a.load<=b.load && a.rc<=b.rc
+                && (a.visited & ~b.visited).none() && (a.visited & rfMask)==(b.visited & rfMask);
+        // RouteOpt dominance.hpp: LIGHT omits resources/memory, HEAVY omits memory.
+        // DVRP keeps RF obligations identical at ALL levels. Expansion stays elementary.
+        if(a.vertex!=b.vertex || a.rc>b.rc)return false;
+        if(budget.options.level==PricingLevel::Heavy && (a.time>b.time || a.load>b.load))return false;
+        return (a.visited & rfMask)==(b.visited & rfMask);
     }
     std::size_t Work::retain(Label l) {
-        budget.check();
+        budget.checkSearch();
         if(labels.size()>=budget.options.maxLabels)
             throw Interrupted{PricingStatus::ResourceLimit,"retained label budget exceeded"};
+        if(budget.options.level!=PricingLevel::Exact && labels.size()>=budget.options.heuristicMaxLabels)
+            throw HeuristicQuotaReached{};
         const auto id=labels.size();
         labels.push_back(std::move(l));++stats.generatedLabels;
         stats.peakRetainedLabels=std::max(stats.peakRetainedLabels,labels.size());
@@ -128,7 +143,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         const auto id=retain(std::move(next));list.push_back(id);return id;
     }
     void Work::complete(std::size_t id) {
-        budget.check();
+        budget.checkSearch();
         const auto& l=labels.at(id);
         if(l.vertex==0 && start.kind==StartKind::Origin)return;
         if(!rfAllowed(l.visited,true) || !arcAllowed(l.vertex,data.n()+1))return;
@@ -226,13 +241,16 @@ namespace RouteOpt::Application::DVRP {
     PricingResult DVRP_PricingController::price(const RmpDuals& d,const PricingOptions& o) const {
         const auto began=Clock::now();
         PricingResult r;r.stageId=impl_->data.stage.stageId;r.modelRevision=d.modelRevision;r.phase=d.phase;r.backend=o.backend;
-        r.context=impl_->data.context;
+        r.context=impl_->data.context;r.level=o.level;
         try {
             auto require=[](bool ok,const char* why){if(!ok)throw std::invalid_argument(why);};
             require(o.backend==PricingBackend::PlainLabeling || o.backend==PricingBackend::BucketGraph,"unknown pricing backend");
             require(std::isfinite(o.timeLimitSeconds) && o.timeLimitSeconds>=0,"invalid time limit");
             require(o.backend!=PricingBackend::BucketGraph || o.bucketCount>0,"bucketCount must be positive");
             require(o.maxNegativeRoutesPerStart>0,"negative route batch size must be positive");
+            require(o.level==PricingLevel::Exact || o.level==PricingLevel::Light || o.level==PricingLevel::Heavy,"unknown pricing level");
+            if(o.level!=PricingLevel::Exact)
+                require(std::isfinite(o.heuristicTimeLimitSeconds)&&o.heuristicTimeLimitSeconds>=0,"invalid heuristic time quota");
             require(d.phase==RmpPhase::Feasibility || d.phase==RmpPhase::Cost,"invalid RMP phase");
             const auto& data=impl_->data;const auto& s=data.stage;
             require(d.stageId==s.stageId,"dual stage mismatch");
@@ -241,8 +259,10 @@ namespace RouteOpt::Application::DVRP {
             for(const auto& c:s.customers)require(d.customers.contains(c.id)&&std::isfinite(d.customers.at(c.id)),"missing/nonfinite customer dual");
             for(const auto& k:s.externalStarts)require(d.externalStarts.contains(k.startKey)&&std::isfinite(d.externalStarts.at(k.startKey)),"missing/nonfinite external dual");
             Budget budget{began,o};budget.check();
+            bool quotaReached=false;
             auto solveStart=[&](const StartSpec& start) {
                 Work w(data,start,d,budget,r.statistics,&impl_->workspace);
+                try {
                 if(o.backend==PricingBackend::PlainLabeling)runPlain(w);
                 else {
                     const BucketGraph* graph=nullptr;std::optional<BucketGraph> fresh;
@@ -261,18 +281,23 @@ namespace RouteOpt::Application::DVRP {
                     }
                     budget.check();runBucket(w,*graph);
                 }
+                } catch(const HeuristicQuotaReached&) { quotaReached=true; }
+                // Recovery obeys the hard deadline, NOT an exhausted soft search quota.
                 auto answer=w.result();
                 auto candidates=w.candidates(answer);
                 r.candidates.insert(r.candidates.end(),std::make_move_iterator(candidates.begin()),std::make_move_iterator(candidates.end()));
-                r.starts.push_back(std::move(answer));
+                if(o.level==PricingLevel::Exact)r.starts.push_back(std::move(answer));
             };
             solveStart(s.originStart);
             for(const auto& start:s.externalStarts)solveStart(start);
-            budget.check();r.status=PricingStatus::Complete;r.message="all starts completely priced";
-        }catch(const Interrupted& e){r.status=e.status;r.message=e.message;}
+            budget.check();
+            if(o.level==PricingLevel::Exact){r.status=PricingStatus::Complete;r.message="all starts completely priced";}
+            else {r.status=quotaReached?PricingStatus::HeuristicLimit:PricingStatus::HeuristicFinished;r.message="heuristic candidates only; no pricing certificate";}
+        }catch(const HeuristicQuotaReached&){r.status=PricingStatus::HeuristicLimit;r.message="heuristic search quota; no pricing certificate";}
+        catch(const Interrupted& e){r.status=e.status;r.message=e.message;}
         catch(const std::bad_alloc&){r.status=PricingStatus::ResourceLimit;r.message="pricing allocation failed";}
         catch(const std::exception& e){r.status=PricingStatus::Error;r.message=e.what();}
-        if(r.status!=PricingStatus::Complete){r.starts.clear();r.candidates.clear();}
+        if(r.status!=PricingStatus::Complete && r.status!=PricingStatus::HeuristicFinished && r.status!=PricingStatus::HeuristicLimit){r.starts.clear();r.candidates.clear();}
         r.seconds=std::chrono::duration<double>(Clock::now()-began).count();
         return r;
     }

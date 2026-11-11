@@ -105,7 +105,7 @@ namespace RouteOpt::Application::DVRP {
         void validatePricingResult(const StageProblem& s, const RmpLpResult& lp,
                                    const PricingResult& p, PricingBackend backend) {
             validateLp(s,lp);
-            require(p.status==PricingStatus::Complete,"incomplete pricing cannot supply a certificate");
+            require(p.status==PricingStatus::Complete && p.level==PricingLevel::Exact,"incomplete/heuristic pricing cannot supply a certificate");
             require(p.stageId==lp.stageId && p.modelRevision==lp.modelRevision && p.phase==lp.phase
                     && p.backend==backend && p.context==lp.context,"pricing context/backend mismatch");
             std::set<int> expected{0}, actual, witnessed;
@@ -139,6 +139,17 @@ namespace RouteOpt::Application::DVRP {
             require(witnessed.size()==negative.size(),"negative minimum without candidate");
         }
 
+        void validateHeuristicResult(const StageProblem& s,const RmpLpResult& lp,const PricingResult& p,PricingBackend backend) {
+            validateLp(s,lp);
+            require((p.level==PricingLevel::Light||p.level==PricingLevel::Heavy) && p.starts.empty(),"heuristic published exact evidence");
+            require(p.status==PricingStatus::HeuristicFinished||p.status==PricingStatus::HeuristicLimit,"invalid heuristic status");
+            require(p.stageId==lp.stageId&&p.modelRevision==lp.modelRevision&&p.phase==lp.phase&&p.context==lp.context&&p.backend==backend,"heuristic context mismatch");
+            std::set<std::pair<int,std::vector<int>>> seen;
+            for(const auto& c:p.candidates){
+                require(c.reducedCost<RC_TOLERANCE && seen.emplace(c.route.startKey,c.route.customerSequence).second,"invalid/duplicate heuristic column");
+                validateWitness(s,*lp.duals,c);
+            }
+        }
         RootCgBound computeBound(const StageProblem& s, const RmpLpResult& lp, const PricingResult& p) {
             validatePricingResult(s,lp,p,p.backend);
             RootCgBound b; b.stageId=s.stageId; b.modelRevision=lp.modelRevision; b.phase=lp.phase;
@@ -204,6 +215,8 @@ namespace RouteOpt::Application::DVRP {
             result.context=normalizeBranches(s,context);
             nonnegative(o.timeLimitSeconds); nonnegative(o.rmp.timeLimitSeconds); nonnegative(o.pricing.timeLimitSeconds);
             nonnegative(o.absoluteGapTolerance); nonnegative(o.relativeGapTolerance);
+            require(o.pricing.level==PricingLevel::Exact,"CG exact fallback must use Exact pricing options");
+            if(o.useHeuristicPricing){nonnegative(o.lightTimeLimitSeconds);nonnegative(o.heavyTimeLimitSeconds);}
             require(o.pricing.backend==PricingBackend::PlainLabeling || o.pricing.backend==PricingBackend::BucketGraph,
                     "unknown pricing backend");
             require(o.pricing.backend!=PricingBackend::BucketGraph || o.pricing.bucketCount>0,"bucketCount must be positive");
@@ -215,6 +228,8 @@ namespace RouteOpt::Application::DVRP {
             if(node){rmp.addRoutes(shared->seeds(*node));result.inheritedColumns=rmp.columns().size();remaining();}
             if (o.addInitialRoutes) { rmp.addInitialRoutes(); remaining(); }
             result.inheritableRoutes=shared->remember(rmp.columns());
+            auto level=o.useHeuristicPricing?PricingLevel::Light:PricingLevel::Exact;
+            auto advance=[&] {level=level==PricingLevel::Light?PricingLevel::Heavy:PricingLevel::Exact;};
             for (;;) {
                 remaining();
                 if (result.iterations.size()>=o.maxIterations)
@@ -238,14 +253,29 @@ namespace RouteOpt::Application::DVRP {
                     throw Stop{lp.status==RmpLpStatus::TimeLimit?RootCgStatus::TimeLimit:RootCgStatus::Error,lp.message};
                 if (lp.phase==RmpPhase::Feasibility && *lp.artificialSum<=TOLERANCE) {
                     log.action="enter cost phase"; rmp.enterCostPhase();
+                    level=o.useHeuristicPricing?PricingLevel::Light:PricingLevel::Exact;
                     log.elapsedSeconds=elapsed(); remaining(); continue;
                 }
                 auto po=o.pricing; po.timeLimitSeconds=std::min(po.timeLimitSeconds,remaining());
+                po.level=level;log.pricingLevel=level;
+                if(level!=PricingLevel::Exact){po.heuristicTimeLimitSeconds=level==PricingLevel::Light?o.lightTimeLimitSeconds:o.heavyTimeLimitSeconds;
+                    po.heuristicMaxLabels=level==PricingLevel::Light?o.lightMaxLabels:o.heavyMaxLabels;}
                 log.pricingTimeLimit=po.timeLimitSeconds;
                 const auto p=pricing.price(*lp.duals,po);
                 log.pricingStatus=p.status; log.pricingSeconds=p.seconds;
                 log.pricingStatistics=p.statistics;
                 remaining();
+                if(level!=PricingLevel::Exact && (p.status==PricingStatus::HeuristicFinished||p.status==PricingStatus::HeuristicLimit)) {
+                    RootCgDetail::validateHeuristicResult(s,lp,p,o.pricing.backend);
+                    std::vector<StageRoute> routes;for(const auto& c:p.candidates)routes.push_back(c.route);
+                    const auto ids=rmp.addRoutes(routes);
+                    log.columnsAfter=rmp.columns().size();log.addedColumns=log.columnsAfter-log.columnsBefore;
+                    for(std::size_t i=0;i<ids.size();++i)require(near(rmp.columns().at(ids[i]).cost,p.candidates[i].cost),"heuristic column cost mismatch");
+                    result.inheritableRoutes=shared->remember(rmp.columns());
+                    if(log.addedColumns==0 || p.status==PricingStatus::HeuristicLimit){advance();log.action="advance pricing level (no proof)";}
+                    else log.action="add heuristic columns (no proof)";
+                    log.elapsedSeconds=elapsed();remaining();continue;
+                }
                 if (const auto stop=RootCgDetail::classifyPricingStatus(p.status)) throw Stop{*stop,p.message};
                 RootCgDetail::validatePricingResult(s,lp,p,o.pricing.backend);
                 for (const auto& k:p.starts) log.minimumReducedCosts.emplace(k.startKey,k.minimumReducedCost);

@@ -17,10 +17,12 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
     inline constexpr std::size_t NO_LABEL = std::numeric_limits<std::size_t>::max();
     inline constexpr double INF = std::numeric_limits<double>::infinity();
     struct Interrupted { PricingStatus status; const char* message; };
+    struct HeuristicQuotaReached {};
     struct Budget {
         Clock::time_point began;
         const PricingOptions& options;
         void check() const;
+        void checkSearch() const;
     };
     struct Timer {
         Clock::time_point began{Clock::now()};

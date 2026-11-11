@@ -20,6 +20,9 @@ namespace RouteOpt::Application::DVRP {
         PricingOptions pricing;
         bool addInitialRoutes{true};
         double absoluteGapTolerance{1e-6}, relativeGapTolerance{1e-8};
+        bool useHeuristicPricing{false}; // BP opts in; standalone root/exact oracle API stays unchanged.
+        double lightTimeLimitSeconds{0.25}, heavyTimeLimitSeconds{1};
+        std::size_t lightMaxLabels{5000}, heavyMaxLabels{20000};
     };
     struct RootCgBound {
         std::size_t stageId{}, modelRevision{}, rowCount{};
@@ -48,6 +51,7 @@ namespace RouteOpt::Application::DVRP {
         std::string action;
         std::size_t nodeId{};
         std::optional<PricingStatistics> pricingStatistics; // Empty when pricing was not called.
+        PricingLevel pricingLevel{PricingLevel::Exact};
     };
     struct RootCgResult {
         std::size_t stageId{};

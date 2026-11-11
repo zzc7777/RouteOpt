@@ -8,7 +8,7 @@ namespace RouteOpt::Application::DVRP {
 enum class BpStatus { Optimal, Infeasible, TimeLimit, NodeLimit, ResourceLimit,
                       IterationLimit, NumericalUnresolved, Error };
 struct BpOptions {
-    BpOptions(BranchStrategy strategy, PricingBackend backend) : strategy(strategy), nodeCg(backend) { nodeCg.pricing.maxNegativeRoutesPerStart=16; }
+    BpOptions(BranchStrategy strategy, PricingBackend backend) : strategy(strategy), nodeCg(backend) { nodeCg.pricing.maxNegativeRoutesPerStart=16; nodeCg.useHeuristicPricing=true; }
     BranchStrategy strategy;
     RootCgOptions nodeCg;
     double timeLimitSeconds{60};
@@ -50,6 +50,8 @@ struct BpResult {
     double absoluteGapTolerance{1e-6}, relativeGapTolerance{1e-8};
     std::size_t nodesCreated{}, nodesSolved{}, nodesSplit{}, nodesPruned{}, nodesInfeasible{}, remainingNodes{};
     std::size_t pricingCalls{};
+    std::size_t lightPricingCalls{},heavyPricingCalls{},exactPricingCalls{};
+    double lightPricingSeconds{},heavyPricingSeconds{},exactPricingSeconds{};
     PricingStatistics pricingStatistics;
     SolverResourceStatistics solverResources;
     std::size_t inheritedColumns{}, catalogRoutes{}, stagePreparations{};

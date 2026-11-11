@@ -119,6 +119,9 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
                 add(result.cgIterations,1);add(result.addedColumns,it.addedColumns);result.lpSeconds+=it.lpSeconds;
                 if(it.pricingStatistics) {
                     add(result.pricingCalls,1); accumulate(result.pricingStatistics,*it.pricingStatistics);
+                    if(it.pricingLevel==PricingLevel::Light){++result.lightPricingCalls;result.lightPricingSeconds+=it.pricingSeconds;}
+                    else if(it.pricingLevel==PricingLevel::Heavy){++result.heavyPricingCalls;result.heavyPricingSeconds+=it.pricingSeconds;}
+                    else {++result.exactPricingCalls;result.exactPricingSeconds+=it.pricingSeconds;}
                 }
             }
             require(cg.stageId==s.stageId&&cg.context==node.payload.context&&cg.backend==result.backend,"node CG identity mismatch");

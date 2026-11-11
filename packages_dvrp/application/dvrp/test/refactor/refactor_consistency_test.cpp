@@ -83,8 +83,9 @@ void fixtures(){auto s=base();s.customers={{3,{10,0},1,0,90,0},{8,{10,0},1,0,90,
 }
 // Observational harness compiled against either production version. No oracle supplies columns.
 int performance(int argc,char** argv){
-    const bool scale=argc>1&&std::string(argv[1])=="performance-scale";
-    check(argc==6||(scale&&argc==7),"performance[-scale] file seconds rf|arc plain|bucket [scale-only label limit]");
+    const bool layered=argc>1&&std::string(argv[1])=="performance-layered";
+    const bool scale=argc>1&&(std::string(argv[1])=="performance-scale"||layered);
+    check((!layered&&(argc==6||(scale&&argc==7)))||(layered&&argc==7),"performance[-scale|-layered] file seconds rf|arc plain|bucket [label limit|on/off]");
     StageProblem s=base();s.originStart.remainingCapacity=0;
     if(std::string(argv[2])=="external20") {
         s.originStart.remainingCapacity=1;
@@ -105,13 +106,16 @@ int performance(int argc,char** argv){
     const auto strategy=std::string(argv[4])=="rf"?BranchStrategy::RyanFoster:BranchStrategy::StartDirectedArc;
     const auto backend=std::string(argv[5])=="plain"?PricingBackend::PlainLabeling:PricingBackend::BucketGraph;
     BpOptions options(strategy,backend);options.timeLimitSeconds=std::stod(argv[3]);
+#ifndef DVRP_FROZEN_BASELINE
+    if(layered){check(std::string(argv[6])=="on"||std::string(argv[6])=="off","on/off required");options.nodeCg.useHeuristicPricing=std::string(argv[6])=="on";}
+#endif
     if(scale) {
         // Scale experiments explicitly align nested time limits; production defaults
         // and the previous performance protocol remain unchanged.
         options.nodeCg.timeLimitSeconds=options.timeLimitSeconds;
         options.nodeCg.pricing.timeLimitSeconds=options.timeLimitSeconds;
         options.nodeCg.rmp.timeLimitSeconds=options.timeLimitSeconds;
-        if(argc==7) {
+        if(argc==7&&!layered) {
             std::size_t consumed=0;
             const auto limit=std::stoull(argv[6],&consumed);
             check(consumed==std::string(argv[6]).size()&&limit>0&&limit<=1000000,
@@ -131,6 +135,8 @@ int performance(int argc,char** argv){
         <<" lp_seconds="<<lpSeconds<<" cg_iterations="<<iterations<<" added_columns="<<added;
 #ifndef DVRP_FROZEN_BASELINE
     std::cout<<" graph_builds="<<p.graphBuilds<<" cache_hits="<<p.graphCacheHits<<" inherited_columns="<<r.inheritedColumns;
+    std::cout<<" light_calls="<<r.lightPricingCalls<<" heavy_calls="<<r.heavyPricingCalls<<" exact_calls="<<r.exactPricingCalls
+             <<" light_seconds="<<r.lightPricingSeconds<<" heavy_seconds="<<r.heavyPricingSeconds<<" exact_seconds="<<r.exactPricingSeconds;
 #else
     // Old API does not expose graph invocation count; don't invent measurements.
     std::cout<<" graph_builds=null cache_hits=0 inherited_columns=0";
@@ -142,7 +148,7 @@ int performance(int argc,char** argv){
     return r.status==BpStatus::Optimal?0:4;
 }
 }
-int main(int argc,char** argv){try{if(argc>1&&(std::string(argv[1])=="performance"||std::string(argv[1])=="performance-scale"))return performance(argc,argv);check(argc==2,"case required");std::string name=argv[1];
+int main(int argc,char** argv){try{if(argc>1&&(std::string(argv[1])=="performance"||std::string(argv[1])=="performance-scale"||std::string(argv[1])=="performance-layered"))return performance(argc,argv);check(argc==2,"case required");std::string name=argv[1];
     if(name=="random")randomCases();else if(name=="fixtures")fixtures();else throw std::runtime_error("unknown case");
     std::cout<<"verified BP solves="<<solves<<'\n';return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
