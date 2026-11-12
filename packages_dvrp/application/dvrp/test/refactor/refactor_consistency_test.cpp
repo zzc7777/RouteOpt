@@ -94,6 +94,10 @@ int performance(int argc,char** argv){
     } else {
         std::ifstream file(argv[2]);check(bool(file),"cannot open performance input");std::string line;
         while(std::getline(file,line)){
+            // Test-only frozen stage records, not an extension of the production TXT reader.
+            if(line.starts_with("START ")) {std::istringstream row(line.substr(6));StartSpec k;
+                k.kind=StartKind::External;check(bool(row>>k.startKey>>k.locationCustomerId>>k.location.x>>k.location.y>>k.startTime>>k.remainingCapacity),"invalid START record");
+                s.externalStarts.push_back(k);continue;}
             std::istringstream row(line);std::vector<double> v;double x;
             while(row>>x)v.push_back(x);
             if(v.size()==2)s.originStart.remainingCapacity=v[1];
@@ -103,7 +107,14 @@ int performance(int argc,char** argv){
             else s.customers.push_back({int(v[0]),{v[1],v[2]},v[3],v[4],v[5],v[6]});
         }
     }
-    const auto strategy=std::string(argv[4])=="rf"?BranchStrategy::RyanFoster:BranchStrategy::StartDirectedArc;
+    auto strategy=BranchStrategy::None;const std::string mode=argv[4];
+    if(mode=="rf")strategy=BranchStrategy::RyanFoster;else if(mode=="arc")strategy=BranchStrategy::StartDirectedArc;
+#ifndef DVRP_FROZEN_BASELINE
+    else if(mode=="arc-undirected")strategy=BranchStrategy::StartUndirectedEdge;
+    else if(mode=="arc-aggregate")strategy=BranchStrategy::AggregatedDirectedArc;
+    else if(mode=="arc-undirected-aggregate")strategy=BranchStrategy::AggregatedUndirectedEdge;
+#endif
+    check(strategy!=BranchStrategy::None,"unknown performance branching strategy");
     const auto backend=std::string(argv[5])=="plain"?PricingBackend::PlainLabeling:PricingBackend::BucketGraph;
     BpOptions options(strategy,backend);options.timeLimitSeconds=std::stod(argv[3]);
 #ifndef DVRP_FROZEN_BASELINE
@@ -142,6 +153,10 @@ int performance(int argc,char** argv){
     std::cout<<" graph_builds=null cache_hits=0 inherited_columns=0";
 #endif
     std::cout<<" seconds="<<r.seconds<<" message="<<std::quoted(r.message)<<'\n';
+    for(const auto& node:r.nodes)if(node.candidate&&std::holds_alternative<ArcDecision>(node.candidate->decision)){
+        const auto& a=std::get<ArcDecision>(node.candidate->decision).arc;
+        std::cout<<"BRANCH start="<<a.startKey<<" from_kind="<<int(a.from.kind)<<" from="<<a.from.customerId
+                 <<" to_kind="<<int(a.to.kind)<<" to="<<a.to.customerId<<" flow="<<node.candidate->flow<<'\n';}
     if(r.incumbent)for(const auto& route:r.incumbent->routes){std::cout<<"ROUTE start="<<route.startKey<<" customers=[";
         for(std::size_t i=0;i<route.customerSequence.size();++i)std::cout<<(i?",":"")<<route.customerSequence[i];std::cout<<"]\n";}
     std::cout<<"SUMMARY solve_calls=1 complete="<<(r.status==BpStatus::Optimal?"true":"false")<<'\n';

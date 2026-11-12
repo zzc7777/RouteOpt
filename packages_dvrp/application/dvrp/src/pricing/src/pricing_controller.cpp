@@ -42,6 +42,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
          workspace(memory?*memory:ownedWorkspace),labels(workspace.labels) {
         labels.clear();
         forcedNext.assign(data.n()+2,-1); forcedPrevious.assign(data.n()+2,-1);
+        requiredNeighbors.resize(data.n()+2);
         auto rfIndex=[&](RfElement e) {
             if(e.kind==RfElementKind::ExternalStart)return e.key==start.startKey?-1:-2;
             const int i=data.index.at(e.key);rfMask.set(i);return i;
@@ -58,18 +59,29 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             }
             const auto& rule=std::get<ArcDecision>(decision);
             const int from=endpoint(rule.arc.from),to=endpoint(rule.arc.to);
-            const bool own=rule.arc.startKey==start.startKey;
-            if(!rule.use) { if(own)forbiddenArcs.emplace_back(from,to);continue; }
+            const bool own=rule.arc.startKey==-1 || rule.arc.startKey==start.startKey;
+            const bool undirected=isUndirectedStrategy(data.context.strategy)
+                && from>0 && to<=data.n();
+            if(!rule.use) { if(own) {
+                forbiddenArcs.emplace_back(from,to);
+                if(undirected)forbiddenArcs.emplace_back(to,from);
+            }continue; }
             if(!own) {
                 if(from>0 && from<=data.n())bannedCustomers.set(from);
                 if(to>0 && to<=data.n())bannedCustomers.set(to);
             } else if(from==0 && to==data.n()+1) {
                 for(int j=1;j<=data.n();++j)bannedCustomers.set(j);
+            } else if(undirected) {
+                requiredNeighbors[from].push_back(to);requiredNeighbors[to].push_back(from);
             } else {
                 // Source may launch OTHER routes too; only force customer endpoints.
                 if(from>0)force(forcedNext[from],to);
                 if(to<=data.n())force(forcedPrevious[to],from);
             }
+        }
+        for(auto& neighbors:requiredNeighbors) {
+            std::sort(neighbors.begin(),neighbors.end());
+            neighbors.erase(std::unique(neighbors.begin(),neighbors.end()),neighbors.end());
         }
         Label source;source.time=k.startTime;
         source.rc=k.kind==StartKind::External ? -d.externalStarts.at(k.startKey):0;
@@ -96,7 +108,13 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         budget.checkSearch();
         const auto& previous=labels.at(parent);
         if(previous.visited.test(j))return {};
+        if(previous.pendingNext!=-1 && previous.pendingNext!=j)return {};
         if(!arcAllowed(previous.vertex,j))return {};
+        int pending=-1;
+        for(int neighbor:requiredNeighbors[j])if(neighbor!=previous.vertex) {
+            if(pending!=-1 || previous.visited.test(neighbor))return {};
+            pending=neighbor;
+        }
         auto visited=previous.visited;visited.set(j);
         if(!rfAllowed(visited,false))return {};
         const auto& c=data.stage.customers.at(j-1);
@@ -106,7 +124,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         const double time=checked(begin+c.serviceTime);
         if(load>start.remainingCapacity+TOLERANCE || begin>c.dueDate+TOLERANCE
             || time>data.stage.returnDepot.deadline+TOLERANCE)return {};
-        Label next;next.vertex=j;next.time=time;next.load=load;
+        Label next;next.vertex=j;next.pendingNext=pending;next.time=time;next.load=load;
         next.cost=checked(previous.cost+length);
         next.rc=checked(checked(previous.rc+weight*length)-duals.customers.at(c.id));
         next.visited=visited;next.predecessor=parent;
@@ -114,6 +132,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
     }
     bool Work::dominates(const Label& a,const Label& b) {
         budget.checkSearch();++stats.dominanceChecks;
+        if(a.pendingNext!=b.pendingNext)return false;
         // Preserve the baseline's cheap resource tests BEFORE bitset operations.
         if(budget.options.level==PricingLevel::Exact)
             return a.vertex==b.vertex && a.time<=b.time && a.load<=b.load && a.rc<=b.rc
@@ -146,6 +165,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         budget.checkSearch();
         const auto& l=labels.at(id);
         if(l.vertex==0 && start.kind==StartKind::Origin)return;
+        if(l.pendingNext!=-1)return;
         if(!rfAllowed(l.visited,true) || !arcAllowed(l.vertex,data.n()+1))return;
         const double length=arc(l.vertex,data.n()+1);
         if(checked(l.time+length)>data.stage.returnDepot.deadline+TOLERANCE)return;

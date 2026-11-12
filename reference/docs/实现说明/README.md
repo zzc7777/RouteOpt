@@ -15,6 +15,7 @@
 
 | 模块 | 状态 | 代码位置 | 文档 |
 | --- | --- | --- | --- |
+| 四种弧分支 | 四策略及双后端验证完成，保留超时和退化案例 | 应用`src/branching`及既有pricing/BP | [模块说明](DVRP四种弧分支模块.md)、[方法导读](DVRP四种弧分支流程与方法导读.md)、[验证与速度结果](DVRP四种弧分支验证与速度结果.md) |
 | 阶段会话与基础架构 | R0—R3完成并通过DVRP验证，原版R204限时风险保留 | 应用`src/stage`、`node`及既有CG/pricing/BP | [模块说明](DVRP阶段会话与基础架构模块.md)、[方法导读](DVRP基础架构流程与方法导读.md) |
 | 分层启发式定价 | 已实现LIGHT/HEAVY供列及EXACT兜底，并完成开／关对照 | 应用`src/pricing`、`column_generation`及BP统计 | [模块说明](DVRP分层启发式定价模块.md)、[方法导读](DVRP分层启发式定价流程与方法导读.md) |
 | DVRP 数据读取 | 已实现并通过测试 | `packages_dvrp/application/dvrp` | [DVRP数据读取模块.md](DVRP数据读取模块.md) |

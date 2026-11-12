@@ -43,11 +43,6 @@ bool sameSelection(const BranchSelection& a,const BranchSelection& b) {
     if(a.selected&&!sameCandidate(*a.selected,*b.selected))return false;
     return std::equal(a.candidates.begin(),a.candidates.end(),b.candidates.begin(),sameCandidate);
 }
-std::vector<DirectedArc> routeArcs(const StageRoute& r) {
-    std::vector<DirectedArc> arcs; ArcEndpoint previous{ArcEndpointKind::Source,0};
-    for(int id:r.customerSequence) { ArcEndpoint next{ArcEndpointKind::Customer,id}; arcs.push_back({r.startKey,previous,next}); previous=next; }
-    arcs.push_back({r.startKey,previous,{ArcEndpointKind::Return,0}}); return arcs;
-}
 }
 namespace BpDetail {
 void validateStage(const StageProblem& s) {
@@ -143,7 +138,7 @@ IntegerRecoveryResult recoverIntegerRoutes(const StageProblem& s,const RootCgRes
                 for(std::size_t j=0;j<snap.columns.size();++j)if(lp.lambda[j]>0) {
                     const auto& route=snap.columns[j].route;
                     unique.emplace(route.startKey,route.customerSequence);
-                    for(auto a:routeArcs(route))flows[a]+=lp.lambda[j];
+                    for(auto a:routeBranchArcs(route,r.context.strategy))flows[a]+=lp.lambda[j];
                 }
                 bool integral=true;
                 for(const auto& [a,f]:flows)if(!std::isfinite(f)||std::abs(f-1)>TOLERANCE)integral=false;

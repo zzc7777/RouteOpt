@@ -15,6 +15,7 @@ using namespace RouteOpt::Application::DVRP;
 namespace {
 void help() {
     std::cout << "Usage: dvrp_solve <instance.txt> --branching rf|arc --pricing plain|bucket\n"
+                 "       Additional branching: arc-undirected, arc-aggregate, arc-undirected-aggregate\n"
                  "                  [--stage-seconds N] [--max-nodes N]\n"
                  "       dvrp_solve --help\n"
                  "Defaults: 60 seconds and 10000 node CG calls PER STAGE; component budgets also apply.\n"
@@ -42,7 +43,10 @@ Arguments parse(int argc, char** argv) {
         if (key=="--branching") {
             if(value=="rf")out.options.strategy=BranchStrategy::RyanFoster;
             else if(value=="arc")out.options.strategy=BranchStrategy::StartDirectedArc;
-            else throw std::invalid_argument("--branching must be rf or arc");
+            else if(value=="arc-undirected")out.options.strategy=BranchStrategy::StartUndirectedEdge;
+            else if(value=="arc-aggregate")out.options.strategy=BranchStrategy::AggregatedDirectedArc;
+            else if(value=="arc-undirected-aggregate")out.options.strategy=BranchStrategy::AggregatedUndirectedEdge;
+            else throw std::invalid_argument("--branching must be rf or arc, arc-undirected, arc-aggregate, arc-undirected-aggregate");
         } else if (key=="--pricing") {
             if(value=="plain")out.options.nodeCg.pricing.backend=PricingBackend::PlainLabeling;
             else if(value=="bucket")out.options.nodeCg.pricing.backend=PricingBackend::BucketGraph;

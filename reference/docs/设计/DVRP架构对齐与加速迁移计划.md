@@ -10,6 +10,8 @@
 
 后续更新（2026-11-11）：用户另行授权的R4分层启发式已按[设计08](M1-标准BP-DVRP/08-分层启发式定价文件与接口.md)实现，见[模块及验证入口](../实现说明/DVRP分层启发式定价模块.md)。这不扩大原R0—R3授权，也不表示R4的双向/ng或R5全部获批；以下基础架构记录保持原验收范围。
 
+后续范围更新：用户授权的[四种弧分支](../实现说明/DVRP四种弧分支模块.md)已按[设计09](M1-标准BP-DVRP/09-四种弧分支文件接口与正确性.md)完成，仍共用BP/pricing，在elementary定价上扩展策略；RF只回归。[ng需求草案](../需求/DVRP弧分支ng-route功能需求.md)仍暂缓，待用户审阅分支结果后单独确认，不自动把RF＋ng或其他增强纳入任务。
+
 新增生产3头2cpp：`stage/include/stage_data.hpp`、`stage/include/optimization_data.hpp`、`stage/src/stage_data.cpp`、`node/include/node_state.hpp`、`node/src/node_state.cpp`；新增3测试cpp，其他扩展既有文件。
 
 `StageData` 独占输入快照、客户/起点映射及距离；`StageSolveSession` 拥有只读StageData、pricing、环境与路线库；`NodeState` 为分支上下文和种子路线ID；`DVRP_NodeSolver::solve(session,node,options)` 执行统一CG并返回LP快照、界及可继承路线ID。旧根入口建立临时会话并委托同一循环；BP入口不变。

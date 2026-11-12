@@ -48,6 +48,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
     };
     struct Label {
         int vertex{};
+        int pendingNext{-1}; // Unsatisfied undirected adjacency; -1 means none.
         double time{}, load{}, rc{}, cost{};
         routeOptLong visited;
         std::size_t predecessor{NO_LABEL};
@@ -97,6 +98,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         routeOptLong rfMask, bannedCustomers;
         std::vector<int> forcedNext, forcedPrevious; // -1=none, -2=conflict
         std::vector<std::pair<int,int>> forbiddenArcs;
+        std::vector<std::vector<int>> requiredNeighbors; // Per-start undirected 1-side rules.
         bool rfAllowed(const routeOptLong& visited, bool finishing) const;
         bool arcAllowed(int from, int to) const;
         Work(const PreparedStage&, const StartSpec&, const RmpDuals&, const Budget&, PricingStatistics&, SearchWorkspace* memory=nullptr);

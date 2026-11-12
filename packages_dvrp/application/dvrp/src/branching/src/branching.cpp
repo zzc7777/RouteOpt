@@ -1,6 +1,6 @@
 /* DVRP route-column branching. RouteOpt, GPL-3.0.
- * RF co-coverage and start-specific directed arcs; no Solver ownership.
- * Equivalence of allowed-column filtering is proved in design05, section 5. */
+ * RF and four arc projections; no Solver ownership. See designs05 and09 for
+ * allowed-column equivalence and integer recovery (elementary columns only). */
 #include "branching.hpp"
 #include "optimization_data.hpp"
 #include "route_opt_macro.hpp"
@@ -11,6 +11,39 @@
 #include <stdexcept>
 
 namespace RouteOpt::Application::DVRP {
+    bool isArcStrategy(BranchStrategy s) {
+        return s==BranchStrategy::StartDirectedArc || s==BranchStrategy::StartUndirectedEdge
+            || s==BranchStrategy::AggregatedDirectedArc || s==BranchStrategy::AggregatedUndirectedEdge;
+    }
+    bool isUndirectedStrategy(BranchStrategy s) {
+        return s==BranchStrategy::StartUndirectedEdge || s==BranchStrategy::AggregatedUndirectedEdge;
+    }
+    bool isAggregatedStrategy(BranchStrategy s) {
+        return s==BranchStrategy::AggregatedDirectedArc || s==BranchStrategy::AggregatedUndirectedEdge;
+    }
+    const char* branchStrategyName(BranchStrategy s) {
+        switch(s) {
+            case BranchStrategy::RyanFoster:return "rf";
+            case BranchStrategy::StartDirectedArc:return "arc";
+            case BranchStrategy::StartUndirectedEdge:return "arc-undirected";
+            case BranchStrategy::AggregatedDirectedArc:return "arc-aggregate";
+            case BranchStrategy::AggregatedUndirectedEdge:return "arc-undirected-aggregate";
+            default:return "invalid";
+        }
+    }
+    std::vector<DirectedArc> routeBranchArcs(const StageRoute& r,BranchStrategy strategy) {
+        if(!isArcStrategy(strategy))throw std::invalid_argument("arc projection requires arc strategy");
+        std::vector<DirectedArc> result;
+        ArcEndpoint previous{ArcEndpointKind::Source,0};
+        auto append=[&](ArcEndpoint next) {
+            DirectedArc a{r.startKey,previous,next};
+            if(isUndirectedStrategy(strategy) && a.to<a.from)std::swap(a.from,a.to);
+            if(isAggregatedStrategy(strategy) && a.from.kind!=ArcEndpointKind::Source)a.startKey=-1;
+            result.push_back(a);previous=next;
+        };
+        for(int id:r.customerSequence)append({ArcEndpointKind::Customer,id});
+        append({ArcEndpointKind::Return,0});return result;
+    }
     namespace {
         void require(bool ok, const char* why) {
             if (!ok) throw std::invalid_argument(std::string("DVRP branching: ")+why);
@@ -21,19 +54,9 @@ namespace RouteOpt::Application::DVRP {
             return e.kind==RfElementKind::ExternalStart ? r.startKey==e.key
                 : std::find(r.customerSequence.begin(),r.customerSequence.end(),e.key)!=r.customerSequence.end();
         }
-        std::vector<DirectedArc> arcs(const StageRoute& r) {
-            std::vector<DirectedArc> result;
-            ArcEndpoint previous{ArcEndpointKind::Source,0};
-            for (int id:r.customerSequence) {
-                ArcEndpoint next{ArcEndpointKind::Customer,id};
-                result.push_back({r.startKey,previous,next}); previous=next;
-            }
-            result.push_back({r.startKey,previous,{ArcEndpointKind::Return,0}});
-            return result;
-        }
-        bool uses(const StageRoute& r, const DirectedArc& a) {
-            if (r.startKey!=a.startKey) return false;
-            const auto edges=arcs(r);
+        bool uses(const StageRoute& r, const DirectedArc& a,BranchStrategy strategy) {
+            if (a.startKey!=-1 && r.startKey!=a.startKey) return false;
+            const auto edges=routeBranchArcs(r,strategy);
             return std::find(edges.begin(),edges.end(),a)!=edges.end();
         }
         bool touches(const StageRoute& r, const DirectedArc& a) {
@@ -45,7 +68,7 @@ namespace RouteOpt::Application::DVRP {
     BranchContext normalizeBranches(const StageProblem& s, const BranchContext& source) {
         BranchContext c=source;
         require(c.strategy==BranchStrategy::None || c.strategy==BranchStrategy::RyanFoster
-            || c.strategy==BranchStrategy::StartDirectedArc,"unknown strategy");
+            || isArcStrategy(c.strategy),"unknown strategy");
         require(c.strategy!=BranchStrategy::None || c.decisions.empty(),"None requires empty decisions");
         std::set<int> customers, starts{0}, external;
         for (const auto& i:s.customers) customers.insert(i.id);
@@ -65,9 +88,13 @@ namespace RouteOpt::Application::DVRP {
                 require(rf->first!=rf->second,"RF pair must contain distinct elements");
                 if (rf->second<rf->first) std::swap(rf->first,rf->second);
             } else {
-                require(c.strategy==BranchStrategy::StartDirectedArc,"mixed branching strategies");
-                const auto& a=std::get<ArcDecision>(d).arc;
-                require(starts.contains(a.startKey),"unknown arc start"); endpoint(a.from); endpoint(a.to);
+                require(isArcStrategy(c.strategy),"mixed branching strategies");
+                auto& a=std::get<ArcDecision>(d).arc;
+                endpoint(a.from); endpoint(a.to);
+                if(isUndirectedStrategy(c.strategy) && a.to<a.from)std::swap(a.from,a.to);
+                if(isAggregatedStrategy(c.strategy) && a.from.kind!=ArcEndpointKind::Source)
+                    require(a.startKey==-1,"aggregated non-source connection requires startKey=-1");
+                else require(starts.contains(a.startKey),"unknown arc start");
                 require(a.from.kind!=ArcEndpointKind::Return && a.to.kind!=ArcEndpointKind::Source
                     && a.from!=a.to,"invalid direction or self arc");
                 require(a.startKey!=0 || a.from.kind!=ArcEndpointKind::Source || a.to.kind!=ArcEndpointKind::Return,
@@ -85,7 +112,7 @@ namespace RouteOpt::Application::DVRP {
                 if (rf->together ? u!=v : u&&v) return false;
             } else {
                 const auto& a=std::get<ArcDecision>(d);
-                const bool b=uses(r,a.arc);
+                const bool b=uses(r,a.arc,c.strategy);
                 if (a.use ? touches(r,a.arc)&&!b : b) return false;
             }
         }
@@ -130,7 +157,7 @@ namespace RouteOpt::Application::DVRP {
                 if (out.context.strategy==BranchStrategy::RyanFoster) {
                     for (auto a=elements.begin();a!=elements.end();++a)
                         for (auto b=std::next(a);b!=elements.end();++b) flows[RfDecision{*a,*b,false}]+=value;
-                } else for (const auto& a:arcs(r)) flows[ArcDecision{a,false}]+=value;
+                } else for (const auto& a:routeBranchArcs(r,out.context.strategy)) flows[ArcDecision{a,false}]+=value;
             }
             for (const auto& [key,value]:coverage)
                 numeric(std::isfinite(value) && std::abs(value-1)<=TOLERANCE,"coverage residual exceeds tolerance");

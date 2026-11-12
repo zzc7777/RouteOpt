@@ -28,7 +28,7 @@ foreach($entry in @(@('dvrp-refactor','Release'),@('dvrp-refactor','Debug'),@('d
 }
 $exe=Join-Path $root 'build/dvrp-refactor-standalone/Release/dvrp_solve.exe'
 $fixture=Join-Path $root 'packages_dvrp/application/dvrp/test/simulation/fixtures/three_events.txt'
-foreach($strategy in @('rf','arc')){foreach($backend in @('plain','bucket')){
+foreach($strategy in @('rf','arc','arc-undirected','arc-aggregate','arc-undirected-aggregate')){foreach($backend in @('plain','bucket')){
     $log=Join-Path $out ('standalone-'+$strategy+'-'+$backend+'.log')
     & $exe $fixture --branching $strategy --pricing $backend --stage-seconds 10 > $log 2>&1
     if($LASTEXITCODE -ne 0){throw 'Standalone CLI failed'}

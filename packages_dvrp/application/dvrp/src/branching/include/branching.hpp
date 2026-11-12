@@ -7,7 +7,12 @@
 #include <variant>
 
 namespace RouteOpt::Application::DVRP {
-    enum class BranchStrategy { None, RyanFoster, StartDirectedArc };
+    enum class BranchStrategy { None, RyanFoster, StartDirectedArc, StartUndirectedEdge,
+                                AggregatedDirectedArc, AggregatedUndirectedEdge };
+    bool isArcStrategy(BranchStrategy);
+    bool isUndirectedStrategy(BranchStrategy);
+    bool isAggregatedStrategy(BranchStrategy);
+    const char* branchStrategyName(BranchStrategy);
     enum class RfElementKind { Customer, ExternalStart };
     struct RfElement {
         RfElementKind kind{RfElementKind::Customer};
@@ -21,6 +26,8 @@ namespace RouteOpt::Application::DVRP {
         auto operator<=>(const ArcEndpoint&) const = default;
     };
     struct DirectedArc {
+        // Legacy type name. Undirected endpoints are sorted; aggregated customer/
+        // return connections use -1. Source connections ALWAYS retain their key.
         int startKey{};
         ArcEndpoint from, to;
         auto operator<=>(const DirectedArc&) const = default;
@@ -57,6 +64,7 @@ namespace RouteOpt::Application::DVRP {
     };
     struct RmpLpResult;
     struct RmpColumn;
+    std::vector<DirectedArc> routeBranchArcs(const StageRoute&, BranchStrategy);
     BranchContext normalizeBranches(const StageProblem&, const BranchContext&);
     // Requires a normalized context and a structurally valid elementary route.
     // Does not replace capacity/time-window validation.

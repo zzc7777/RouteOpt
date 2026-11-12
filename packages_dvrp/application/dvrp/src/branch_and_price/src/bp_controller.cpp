@@ -83,7 +83,7 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
         BpDetail::validateStage(s); nonnegative(o.timeLimitSeconds); nonnegative(o.nodeCg.timeLimitSeconds);
         nonnegative(o.nodeCg.rmp.timeLimitSeconds); nonnegative(o.nodeCg.pricing.timeLimitSeconds);
         nonnegative(o.nodeCg.absoluteGapTolerance); nonnegative(o.nodeCg.relativeGapTolerance);
-        require(o.strategy==BranchStrategy::RyanFoster||o.strategy==BranchStrategy::StartDirectedArc,"choose RF or start-specific directed arcs");
+        require(o.strategy==BranchStrategy::RyanFoster||isArcStrategy(o.strategy),"choose RF or a supported arc strategy");
         require(result.backend==PricingBackend::PlainLabeling||result.backend==PricingBackend::BucketGraph,"unknown pricing backend");
         require(result.backend!=PricingBackend::BucketGraph||o.nodeCg.pricing.bucketCount>0,"bucketCount must be positive");
         tree.emplace(); tree->addRoot(NodeState{BranchContext{0,o.strategy,{}},{}},0); result.nodesCreated=1;

@@ -48,7 +48,7 @@ void emit(std::ostream* log, const std::ostringstream& out) {
     require(bool(*log), "simulation log write failed");
 }
 const char* strategyName(BranchStrategy s) {
-    return s == BranchStrategy::RyanFoster ? "rf" : s == BranchStrategy::StartDirectedArc ? "arc" : "invalid";
+    return branchStrategyName(s);
 }
 const char* backendName(PricingBackend b) {
     return b == PricingBackend::PlainLabeling ? "plain" : b == PricingBackend::BucketGraph ? "bucket" : "invalid";
