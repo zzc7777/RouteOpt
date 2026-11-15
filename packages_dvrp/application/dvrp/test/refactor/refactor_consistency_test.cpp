@@ -83,9 +83,10 @@ void fixtures(){auto s=base();s.customers={{3,{10,0},1,0,90,0},{8,{10,0},1,0,90,
 }
 // Observational harness compiled against either production version. No oracle supplies columns.
 int performance(int argc,char** argv){
-    const bool layered=argc>1&&std::string(argv[1])=="performance-layered";
+    const bool ngProfile=argc>1&&std::string(argv[1])=="performance-ng";
+    const bool layered=ngProfile||(argc>1&&std::string(argv[1])=="performance-layered");
     const bool scale=argc>1&&(std::string(argv[1])=="performance-scale"||layered);
-    check((!layered&&(argc==6||(scale&&argc==7)))||(layered&&argc==7),"performance[-scale|-layered] file seconds rf|arc plain|bucket [label limit|on/off]");
+    check((!layered&&(argc==6||(scale&&argc==7)))||(layered&&argc==7)||(ngProfile&&argc==11),"performance[-scale|-layered|-ng] file seconds strategy plain|bucket [mode [ngSize rounds heuristic fraction]]");
     StageProblem s=base();s.originStart.remainingCapacity=0;
     if(std::string(argv[2])=="external20") {
         s.originStart.remainingCapacity=1;
@@ -118,7 +119,16 @@ int performance(int argc,char** argv){
     const auto backend=std::string(argv[5])=="plain"?PricingBackend::PlainLabeling:PricingBackend::BucketGraph;
     BpOptions options(strategy,backend);options.timeLimitSeconds=std::stod(argv[3]);
 #ifndef DVRP_FROZEN_BASELINE
-    if(layered){check(std::string(argv[6])=="on"||std::string(argv[6])=="off","on/off required");options.nodeCg.useHeuristicPricing=std::string(argv[6])=="on";}
+    if(ngProfile){const std::string mode=argv[6];check(mode=="ng"||mode=="full","ng/full required");
+        options.nodeCg.ng.enabled=true;options.nodeCg.ng.initialSize=mode=="full"?std::max(std::size_t(1),s.customers.size()):8;
+        if(argc==11){ // Experiment-only overrides; production defaults and CLI are unchanged.
+            options.nodeCg.ng.initialSize=std::stoull(argv[7]);
+            options.nodeCg.ng.maxAugmentationRounds=std::stoull(argv[8]);
+            check(std::string(argv[9])=="on"||std::string(argv[9])=="off","on/off required");
+            options.nodeCg.useHeuristicPricing=std::string(argv[9])=="on";
+            options.nodeCg.ng.augmentationTimeFraction=std::stod(argv[10]);
+        }}
+    else if(layered){check(std::string(argv[6])=="on"||std::string(argv[6])=="off","on/off required");options.nodeCg.useHeuristicPricing=std::string(argv[6])=="on";}
 #endif
     if(scale) {
         // Scale experiments explicitly align nested time limits; production defaults
@@ -135,16 +145,25 @@ int performance(int argc,char** argv){
         }
     }
     const auto r=DVRP_BpController{}.solve(s,options);const auto& p=r.pricingStatistics;
-    std::size_t iterations=0,added=0;double lpSeconds=0;
-    for(const auto& node:r.nodes)for(const auto& it:node.iterations){++iterations;added+=it.addedColumns;lpSeconds+=it.lpSeconds;}
+    std::size_t iterations=0,added=0,phaseOneIterations=0;double lpSeconds=0,phaseOneSeconds=0;
+#ifndef DVRP_FROZEN_BASELINE
+    std::size_t ngMemory=0,ngRepeated=0,branchRows=0;
+    for(const auto& node:r.nodes)for(const auto& it:node.iterations){ngMemory=std::max(ngMemory,it.ngMaxNeighborhood);ngRepeated=std::max(ngRepeated,it.ngPositiveRepeatedColumns);branchRows=std::max(branchRows,it.ngBranchRows);}
+#endif
+    for(const auto& node:r.nodes)for(const auto& it:node.iterations){++iterations;added+=it.addedColumns;lpSeconds+=it.lpSeconds;
+        if(it.phase==RmpPhase::Feasibility){++phaseOneIterations;phaseOneSeconds+=it.lpSeconds+it.pricingSeconds;}}
     auto number=[](std::optional<double> x){std::ostringstream out;out<<std::setprecision(16);if(x)out<<*x;else out<<"null";return out.str();};
     std::cout<<std::setprecision(16)<<"STAGE time=0 external_starts="<<s.externalStarts.size()<<'\n'
         <<"SOLVE status="<<bpStatusName(r.status)<<" lb="<<number(r.lowerBound)<<" ub="<<number(r.upperBound)
         <<" abs_gap="<<number(r.absoluteGap)<<" nodes_solved="<<r.nodesSolved<<" nodes_split="<<r.nodesSplit
         <<" remaining_nodes="<<r.remainingNodes<<" pricing_calls="<<r.pricingCalls<<" labels="<<p.generatedLabels
         <<" dominance_checks="<<p.dominanceChecks<<" graph_seconds="<<p.graphBuildSeconds<<" search_seconds="<<p.searchSeconds
-        <<" lp_seconds="<<lpSeconds<<" cg_iterations="<<iterations<<" added_columns="<<added;
+        <<" lp_seconds="<<lpSeconds<<" cg_iterations="<<iterations<<" added_columns="<<added
+        <<" phase1_iterations="<<phaseOneIterations<<" phase1_lp_pricing_seconds="<<phaseOneSeconds;
 #ifndef DVRP_FROZEN_BASELINE
+    std::cout<<" ng_max_memory="<<ngMemory<<" ng_positive_repeated_peak="<<ngRepeated<<" ng_branch_rows_peak="<<branchRows;
+    std::cout<<" ng_augmentations="<<r.ngAugmentations<<" ng_mandatory="<<r.ngMandatoryAugmentations
+             <<" ng_full_fallbacks="<<r.ngFullFallbacks<<" ng_filtered_columns="<<r.ngFilteredColumns;
     std::cout<<" graph_builds="<<p.graphBuilds<<" cache_hits="<<p.graphCacheHits<<" inherited_columns="<<r.inheritedColumns;
     std::cout<<" light_calls="<<r.lightPricingCalls<<" heavy_calls="<<r.heavyPricingCalls<<" exact_calls="<<r.exactPricingCalls
              <<" light_seconds="<<r.lightPricingSeconds<<" heavy_seconds="<<r.heavyPricingSeconds<<" exact_seconds="<<r.exactPricingSeconds;
@@ -163,7 +182,7 @@ int performance(int argc,char** argv){
     return r.status==BpStatus::Optimal?0:4;
 }
 }
-int main(int argc,char** argv){try{if(argc>1&&(std::string(argv[1])=="performance"||std::string(argv[1])=="performance-scale"||std::string(argv[1])=="performance-layered"))return performance(argc,argv);check(argc==2,"case required");std::string name=argv[1];
+int main(int argc,char** argv){try{if(argc>1&&(std::string(argv[1])=="performance"||std::string(argv[1])=="performance-scale"||std::string(argv[1])=="performance-layered"||std::string(argv[1])=="performance-ng"))return performance(argc,argv);check(argc==2,"case required");std::string name=argv[1];
     if(name=="random")randomCases();else if(name=="fixtures")fixtures();else throw std::runtime_error("unknown case");
     std::cout<<"verified BP solves="<<solves<<'\n';return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

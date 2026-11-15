@@ -50,7 +50,7 @@ void infeasibilityCertificate(const StageProblem& s,const RootCgResult& r) {
     require(r.stageId==s.stageId&&r.snapshot&&r.snapshot->bound,"missing infeasibility snapshot");
     const auto& p=r.snapshot->lp; const auto& b=*r.snapshot->bound;
     require(p.stageId==s.stageId&&b.stageId==s.stageId&&p.context==r.context&&b.context==r.context
-        &&p.modelRevision==b.modelRevision&&p.phase==RmpPhase::Feasibility&&b.phase==p.phase
+        &&p.stamp==b.stamp&&p.modelRevision==b.modelRevision&&p.phase==RmpPhase::Feasibility&&b.phase==p.phase
         &&p.status==RmpLpStatus::OptimalRmp&&p.artificialSum&&std::isfinite(*p.artificialSum)
         &&*p.artificialSum>TOLERANCE&&std::isfinite(b.lowerBound)&&b.lowerBound>TOLERANCE,"invalid Phase-I proof");
 }
@@ -84,6 +84,7 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
         nonnegative(o.nodeCg.rmp.timeLimitSeconds); nonnegative(o.nodeCg.pricing.timeLimitSeconds);
         nonnegative(o.nodeCg.absoluteGapTolerance); nonnegative(o.nodeCg.relativeGapTolerance);
         require(o.strategy==BranchStrategy::RyanFoster||isArcStrategy(o.strategy),"choose RF or a supported arc strategy");
+        require(!o.nodeCg.ng.enabled || isArcStrategy(o.strategy),"RF + ng is not supported");
         require(result.backend==PricingBackend::PlainLabeling||result.backend==PricingBackend::BucketGraph,"unknown pricing backend");
         require(result.backend!=PricingBackend::BucketGraph||o.nodeCg.pricing.bucketCount>0,"bucketCount must be positive");
         tree.emplace(); tree->addRoot(NodeState{BranchContext{0,o.strategy,{}},{}},0); result.nodesCreated=1;
@@ -114,6 +115,8 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
             ++result.nodesSolved;
             auto cg=DVRP_NodeSolver{}.solve(*session,node.payload,options);
             add(result.inheritedColumns,cg.inheritedColumns);
+            add(result.ngAugmentations,cg.ngAugmentations);add(result.ngMandatoryAugmentations,cg.ngMandatoryAugmentations);
+            add(result.ngFullFallbacks,cg.ngFullFallbacks);add(result.ngFilteredColumns,cg.ngFilteredColumns);
             log.cgStatus=cg.status; log.iterations=std::move(cg.iterations); logTime();
             for(const auto& it:log.iterations) {
                 add(result.cgIterations,1);add(result.addedColumns,it.addedColumns);result.lpSeconds+=it.lpSeconds;
@@ -125,6 +128,7 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
                 }
             }
             require(cg.stageId==s.stageId&&cg.context==node.payload.context&&cg.backend==result.backend,"node CG identity mismatch");
+            if(cg.retainedLowerBound)tree->updateActiveBound(*cg.retainedLowerBound);
             remaining();
             if(cg.status==RootCgStatus::LpInfeasible) {
                 infeasibilityCertificate(s,cg); log.action="prune proven Phase-I infeasibility";
@@ -162,8 +166,8 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
             const auto [leftId,rightId]=tree->nextChildIds();
             auto children=makeChildren(s,node.payload.context,selection,leftId,rightId);
             log.candidate=selection.selected; remaining();
-            tree->replaceActive(NodeState{std::move(children.first),o.inheritParentRoutes?cg.inheritableRoutes:std::vector<RouteId>{}},
-                                NodeState{std::move(children.second),o.inheritParentRoutes?cg.inheritableRoutes:std::vector<RouteId>{}});
+            tree->replaceActive(NodeState{std::move(children.first),o.inheritParentRoutes?cg.inheritableRoutes:std::vector<RouteId>{},cg.ng},
+                                NodeState{std::move(children.second),o.inheritParentRoutes?cg.inheritableRoutes:std::vector<RouteId>{},cg.ng});
             add(result.nodesCreated,2); ++result.nodesSplit; log.action="branch into two restricted CG nodes"; logTime();
         }
     } catch(const Stop& e) { result.status=e.status; result.message=e.why; }

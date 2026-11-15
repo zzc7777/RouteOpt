@@ -9,6 +9,7 @@ using RouteId=std::size_t; // Stage catalog identity, NOT RmpColumn.id or LP col
 struct NodeState {
     BranchContext context;
     std::vector<RouteId> seedRoutes;
+    std::shared_ptr<const NgState> ng;
 };
 struct RouteCatalogLimit : std::runtime_error { RouteCatalogLimit():std::runtime_error("stage route catalog limit"){} };
 class StageSolveSession {

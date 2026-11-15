@@ -53,7 +53,7 @@ namespace RouteOpt::Application::DVRP {
         BranchDecision decision; // Boolean is false; children set false / true.
         double flow{};
     };
-    enum class BranchSelectionStatus { CandidateFound, NoFractionalCandidate, NumericalUnresolved, Error };
+    enum class BranchSelectionStatus { CandidateFound, NoFractionalCandidate, NumericalUnresolved, Error, NeedsNgRefinement };
     struct BranchSelection {
         std::size_t stageId{}, modelRevision{};
         BranchContext context;
@@ -61,9 +61,11 @@ namespace RouteOpt::Application::DVRP {
         std::vector<BranchCandidate> candidates;
         std::optional<BranchCandidate> selected;
         std::string message;
+        OptimizationStamp stamp;
     };
     struct RmpLpResult;
     struct RmpColumn;
+    DirectedArc projectArc(int startKey,ArcEndpoint from,ArcEndpoint to,BranchStrategy);
     std::vector<DirectedArc> routeBranchArcs(const StageRoute&, BranchStrategy);
     BranchContext normalizeBranches(const StageProblem&, const BranchContext&);
     // Requires a normalized context and a structurally valid elementary route.

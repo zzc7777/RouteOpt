@@ -105,8 +105,13 @@ class Memory(ctypes.Structure):
         'QuotaNonPagedPoolUsage', 'PagefileUsage', 'PeakPagefileUsage')]
 
 
-def run(exe, inp, strategy, backend, seconds, out, key):
+def run(exe, inp, strategy, backend, seconds, out, key, ng_profile=None, extra_args=(),
+        wall_limit=None, memory_limit_mib=None):
     command = [str(exe), 'performance-layered', str(inp), str(seconds), strategy, backend, 'on']
+    if ng_profile is not None:
+        assert ng_profile in ('ng', 'full')
+        command[1], command[-1] = 'performance-ng', ng_profile
+    command.extend(map(str, extra_args))
     begin = time.perf_counter()
     peak, reason = 0, None
     with (out / (key+'.log')).open('w') as stdout, (out / (key+'.err')).open('w') as stderr:
@@ -119,7 +124,9 @@ def run(exe, inp, strategy, backend, seconds, out, key):
                     memory = Memory(); memory.cb = ctypes.sizeof(memory)
                     if ctypes.windll.psapi.GetProcessMemoryInfo(ctypes.c_void_p(process._handle), ctypes.byref(memory), memory.cb):
                         peak = max(peak, memory.PeakWorkingSetSize)
-                if time.perf_counter() - begin > seconds + 5:
+                if memory_limit_mib is not None and peak > memory_limit_mib * 1048576:
+                    reason = 'ExternalMemoryLimit'; process.kill(); break
+                if time.perf_counter() - begin > (seconds + 5 if wall_limit is None else wall_limit):
                     reason = 'ExternalLimit'; process.kill(); break
                 time.sleep(.01)
             process.wait()
@@ -141,6 +148,9 @@ def run(exe, inp, strategy, backend, seconds, out, key):
             'source' if a['from_kind'] == '0' else 'return' if a['to_kind'] == '2' else 'customer')
         connections[kind] += 1
     result['selectedConnections'] = connections
+    for line in re.findall(r'^PROFILE .*$', log, re.M):
+        for key, value in fields(line).items():
+            result['profile_' + key] = float(value)
     return result, log
 
 

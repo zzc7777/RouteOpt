@@ -56,6 +56,7 @@ struct BpResult {
     SolverResourceStatistics solverResources;
     std::size_t inheritedColumns{}, catalogRoutes{}, stagePreparations{};
     std::size_t cgIterations{}, addedColumns{};
+    std::size_t ngAugmentations{},ngMandatoryAugmentations{},ngFullFallbacks{},ngFilteredColumns{};
     double lpSeconds{}, preparationSeconds{};
     std::vector<BpNodeRecord> nodes;
     std::optional<BranchContext> stoppedNode;

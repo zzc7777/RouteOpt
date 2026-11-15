@@ -1,0 +1,122 @@
+diff --git a/packages/application/cvrp/CMakeLists.txt b/packages/application/cvrp/CMakeLists.txt
+index 0f1923e..d8fed36 100644
+--- a/packages/application/cvrp/CMakeLists.txt
++++ b/packages/application/cvrp/CMakeLists.txt
+@@ -32,7 +32,7 @@ if (ENABLE_VALGRIND_MEM_CHECK)
+ endif ()
+ 
+ 
+-set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_SOURCE_DIR}/bin)
++set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+ 
+ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../external external_build)
+ add_subdirectory(${CMAKE_CURRENT_SOURCE_DIR}/../../common common_build)
+diff --git a/packages/application/cvrp/src/main.cpp b/packages/application/cvrp/src/main.cpp
+index a4fa529..d42602c 100644
+--- a/packages/application/cvrp/src/main.cpp
++++ b/packages/application/cvrp/src/main.cpp
+@@ -17,11 +17,18 @@
+ #include "vrptw.hpp"               // VRPTW solver header.
+ #include "cvrp_macro.hpp"          // Macros specific to CVRP.
+ #include "bbt_controller.hpp"      // Branch-and-bound tree controller.
++#include <chrono>
++#include <cstdlib>
++#include <iomanip>
+ using namespace std;
+ using namespace RouteOpt;
+ using namespace Application::CVRP;
+ 
+ int main(int argc, char *argv[]) {
++    const auto test_start = std::chrono::steady_clock::now();
++    std::cout << "TEST_PROFILE full_ng=" << bool(std::getenv("ROUTEOPT_TEST_FULL_NG"))
++              << " no_heur=" << bool(std::getenv("ROUTEOPT_TEST_NO_HEUR"))
++              << " no_stab=" << bool(std::getenv("ROUTEOPT_TEST_NO_STAB")) << std::endl;
+     // Create an instance of the solver based on the application type.
+     // If the application type is CVRP, create a CVRPSolver; otherwise, create a VRPTW solver.
+ 
+@@ -126,6 +133,9 @@ int main(int argc, char *argv[]) {
+ 
+     // Clean up: delete the solver instance.
+     delete cvrp;
++    std::cout << std::setprecision(12) << "TEST_TOTAL_SECONDS="
++              << std::chrono::duration<double>(std::chrono::steady_clock::now() - test_start).count()
++              << std::endl;
+ 
+     return 0;
+ }
+diff --git a/packages/application/cvrp/src/main/src/call_dynamic_ng.cpp b/packages/application/cvrp/src/main/src/call_dynamic_ng.cpp
+index 4f847a3..bbe1e61 100644
+--- a/packages/application/cvrp/src/main/src/call_dynamic_ng.cpp
++++ b/packages/application/cvrp/src/main/src/call_dynamic_ng.cpp
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include <set>
++#include <cstdlib>
+ #include <chrono>
+ #include <boost/math/tools/config.hpp>
+ 
+@@ -186,6 +187,12 @@ namespace RouteOpt::Application::CVRP {
+     }
+ 
+     void CVRPSolver::augmentNGRound(BbNode *node, std::vector<routeOptLong> &ng_mem4_vertex) {
++        if (std::getenv("ROUTEOPT_TEST_SKIP_DYNAMIC_NG")) {
++            std::cout << "TEST_PROFILE skip_dynamic_ng=1" << std::endl;
++            return;
++        }
++        // Experimental full-memory profile must not shrink NG again via DSSR.
++        if (std::getenv("ROUTEOPT_TEST_FULL_NG")) return;
+         if (node->getIfTerminate()) return;
+         std::vector<routeOptLong> old_mem = ng_mem4_vertex;
+         DynamicNGDetail::reduceNGSet(node, dim, ng_mem4_vertex);
+diff --git a/packages/application/cvrp/src/main/src/cg.cpp b/packages/application/cvrp/src/main/src/cg.cpp
+index 8217c83..ed03f8a 100644
+--- a/packages/application/cvrp/src/main/src/cg.cpp
++++ b/packages/application/cvrp/src/main/src/cg.cpp
+@@ -7,6 +7,7 @@
+ 
+ #include <iostream>
+ #include <iomanip>
++#include <cstdlib>
+ #include "cvrp.hpp"
+ 
+ namespace RouteOpt::Application::CVRP {
+@@ -446,14 +447,14 @@ namespace RouteOpt::Application::CVRP {
+                                        double time_limit) {
+         std::cout << SMALL_PHASE_SEPARATION;
+ 
+-        constexpr bool if_stabilization = IF_USE_STAB;
++        const bool if_stabilization = IF_USE_STAB && !std::getenv("ROUTEOPT_TEST_NO_STAB");
+ 
+         if (if_stabilization) {
+             // std::cout << "open stabilization but not in exact phase!" << std::endl;
+             StabilizationDetail::initializeStabilizationColumns(pricing_controller, node, ub);
+         }
+ 
+-        if (if_open_heur) {
++        if (if_open_heur && !std::getenv("ROUTEOPT_TEST_NO_HEUR")) {
+             runColumnGenerationType(node, PRICING_LEVEL::LIGHT, std::numeric_limits<float>::max(),
+                                     if_possible_terminate_early, if_fix_row,
+                                     if_fix_meet_point, if_allow_delete_col, false, if_stabilization);
+diff --git a/packages/application/cvrp/src/pricing/src/initialize.cpp b/packages/application/cvrp/src/pricing/src/initialize.cpp
+index 1d8f895..37cc61b 100644
+--- a/packages/application/cvrp/src/pricing/src/initialize.cpp
++++ b/packages/application/cvrp/src/pricing/src/initialize.cpp
+@@ -6,6 +6,7 @@
+  */
+ 
+ #include "cvrp_pricing_controller.hpp"
++#include <cstdlib>
+ 
+ namespace RouteOpt::Application::CVRP {
+     void CVRP_Pricing::updatePtr(Bucket **all_forward_buckets, Bucket **all_backward_buckets,
+@@ -25,7 +26,8 @@ namespace RouteOpt::Application::CVRP {
+ 
+     void CVRP_Pricing::getNG() {
+         ng_mem4_vertex.resize(dim, 0);
+-        initial_ng_size = std::min(InitialNGSize, dim - 1);
++        // Experimental copy only: full NG retains every visited customer.
++        initial_ng_size = std::getenv("ROUTEOPT_TEST_FULL_NG") ? dim - 1 : std::min(InitialNGSize, dim - 1);
+         std::vector<std::pair<int, double> > cost(dim);
+         for (int i = 0; i < dim; ++i) {
+             for (int j = 1; j < dim; ++j) {

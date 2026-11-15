@@ -9,6 +9,7 @@
 #include "solver.hpp"
 #include "route_opt_macro.hpp"
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <limits>
@@ -84,6 +85,8 @@ namespace RouteOpt::Application::DVRP {
         ModelOwner owner;
         std::vector<RmpRow> rows;
         std::map<int,int> customerRows, externalRows;
+        std::map<DirectedArc,int> branchRows;
+        OptimizationStamp stamp;
         std::vector<RmpColumn> columns;
         using RouteKey = std::pair<int,std::vector<int>>;
         std::map<RouteKey,std::size_t> columnIds;
@@ -96,6 +99,10 @@ namespace RouteOpt::Application::DVRP {
              std::shared_ptr<RmpEnvironment> env)
             : data(std::move(source)), stage(data ? data->stage : throw std::invalid_argument("null stage data")), environment(std::move(env)),
               context(normalizeBranches(stage,branches)), options(opts) {
+            if(options.ng) {
+                validateNgState(*options.ng,*data);
+                static std::atomic_size_t generations{0};stamp={++generations,options.ng->revision};
+            }
             validateStage();
             auto& solver = owner.solver;
             if(!environment)environment=std::make_shared<RmpEnvironment>();
@@ -134,6 +141,10 @@ namespace RouteOpt::Application::DVRP {
                 const int row=count(rows.size());externalRows.emplace(k.startKey,row);
                 rows.push_back({RmpRowKind::ExternalStart,k.startKey,row});
             }
+            if(options.ng)for(const auto& a:ngBranchRows(context)) {
+                const int row=count(rows.size());branchRows.emplace(a,row);
+                rows.push_back({RmpRowKind::Branch,row,row,a});
+            }
         }
         void requireUsable() const {
             if (!usable) throw std::logic_error("DVRP RMP invalidated by solver/numerical failure; rebuild the model");
@@ -149,6 +160,8 @@ namespace RouteOpt::Application::DVRP {
             std::vector<int> result;
             for (int id : route.customerSequence) result.push_back(customerRows.at(id));
             if (route.startKey) result.push_back(externalRows.at(route.startKey));
+            if(!branchRows.empty())for(const auto& a:routeBranchArcs(route,context.strategy))
+                if(auto it=branchRows.find(a);it!=branchRows.end())result.push_back(it->second);
             return result;
         }
         // Independent of test/stage_reference: never trust a caller-supplied route cost.
@@ -168,7 +181,7 @@ namespace RouteOpt::Application::DVRP {
             for (int id : route.customerSequence) {
                 const auto it = customerRows.find(id);
                 input(it != customerRows.end(),"unknown customer ID="+std::to_string(id));
-                input(visited.insert(id).second,"repeated customer ID="+std::to_string(id));
+                input(options.ng || visited.insert(id).second,"repeated customer ID="+std::to_string(id));
                 const auto& c = stage.customers[it->second];
                 const int local=it->second+1;
                 const double length = arc(local,c.location);
@@ -189,7 +202,7 @@ namespace RouteOpt::Application::DVRP {
         RmpLpResult resultHeader() const {
             RmpLpResult r;
             r.stageId = stage.stageId; r.modelRevision = revision; r.phase = phase;
-            r.context = context;
+            r.context = context;r.stamp=stamp;r.ng=options.ng;
             return r;
         }
         void readOptimal(RmpLpResult& r) {
@@ -228,7 +241,8 @@ namespace RouteOpt::Application::DVRP {
             verify(near(objective,actualObjective),"primal objective mismatch");
             verify(near(objective,std::accumulate(dual.begin(),dual.end(),0.0)),"primal/dual objective gap");
             RmpDuals d{stage.stageId,revision,phase,{},{}};
-            d.context = context;
+            d.context = context;d.stamp=stamp;d.ng=options.ng;
+            for(const auto& [a,h]:branchRows)d.branches.emplace(a,dual[h]);
             for (const auto& [id,h] : customerRows) d.customers.emplace(id,dual[h]);
             for (const auto& [key,h] : externalRows) d.externalStarts.emplace(key,dual[h]);
             r.lambda.assign(x.begin()+nr,x.end()); r.artificial.assign(x.begin(),x.begin()+nr);
@@ -261,7 +275,7 @@ namespace RouteOpt::Application::DVRP {
         for (const auto& route : routes) {
             const auto cost = p.evaluate(route);
             input(cost.has_value(),"route violates capacity, time window or return deadline");
-            input(routeAllowed(route,p.context),"route violates node branch restrictions");
+            input(p.options.ng?ngRouteAllowed(route,*p.options.ng,p.context):routeAllowed(route,p.context),"route violates node branch/ng restrictions");
             Impl::RouteKey key{route.startKey,route.customerSequence};
             if (const auto found = p.columnIds.find(key); found != p.columnIds.end()) ids.push_back(found->second);
             else if (const auto added = pendingIds.find(key); added != pendingIds.end()) ids.push_back(added->second);
@@ -277,8 +291,9 @@ namespace RouteOpt::Application::DVRP {
         std::vector<double> values, objective, lower(pending.size(),0), upper(pending.size(),SOLVER_INFINITY);
         for (const auto& col : pending) {
             begins.push_back(count(indices.size()));
-            auto rows = p.rowIndices(col.route);
-            indices.insert(indices.end(),rows.begin(),rows.end()); values.insert(values.end(),rows.size(),1);
+            std::map<int,double> coefficients;
+            for(int row:p.rowIndices(col.route))++coefficients[row];
+            for(const auto& [row,value]:coefficients){indices.push_back(row);values.push_back(value);}
             objective.push_back(p.phase == RmpPhase::Cost ? col.cost : 0);
         }
         count(indices.size()); p.columns.reserve(p.columns.size()+pending.size());
@@ -297,7 +312,7 @@ namespace RouteOpt::Application::DVRP {
         auto& p = *impl_; p.requireUsable();
         std::vector<StageRoute> routes;
         auto tryRoute = [&](StageRoute route) {
-            if (p.evaluate(route) && routeAllowed(route,p.context)) routes.push_back(std::move(route));
+            if (p.evaluate(route) && (p.options.ng?ngRouteAllowed(route,*p.options.ng,p.context):routeAllowed(route,p.context))) routes.push_back(std::move(route));
         };
         for (const auto& start : p.stage.externalStarts) tryRoute({start.startKey,{}});
         for (const auto& c : p.stage.customers) {
@@ -367,7 +382,7 @@ namespace RouteOpt::Application::DVRP {
         auto& solver = p.owner.solver;
         RmpModelSnapshot s;
         s.stageId = p.stage.stageId; s.modelRevision = p.revision; s.phase = p.phase; s.rows = p.rows;
-        s.context = p.context;
+        s.context = p.context;s.stamp=p.stamp;s.ng=p.options.ng;
         try {
             int nr = 0, nc = 0;
             checked(solver.getNumRow(&nr),"inspect rows"); checked(solver.getNumCol(&nc),"inspect columns");

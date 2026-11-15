@@ -36,6 +36,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         const std::map<int,int>& index;
         const std::vector<std::vector<double>>& distances;
         BranchContext context;
+        std::shared_ptr<const NgState> ng;
         explicit PreparedStage(const StageProblem& source,const BranchContext& branches = {})
             :PreparedStage(std::make_shared<const StageData>(source),branches) {}
         PreparedStage(std::shared_ptr<const StageData> source,const BranchContext& branches)
@@ -48,6 +49,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
     };
     struct Label {
         int vertex{};
+        std::size_t visits{};
         int pendingNext{-1}; // Unsatisfied undirected adjacency; -1 means none.
         double time{}, load{}, rc{}, cost{};
         routeOptLong visited;
@@ -104,6 +106,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         Work(const PreparedStage&, const StartSpec&, const RmpDuals&, const Budget&, PricingStatistics&, SearchWorkspace* memory=nullptr);
         Bucket& bucket(int i,std::size_t b) {return workspace.buckets.at(b*data.n()+i-1);}
         double arc(int from, int to) const;
+        double branchDual(int from,int to) const;
         std::optional<Label> extend(std::size_t parent, int customer);
         bool dominates(const Label& a, const Label& b);
         std::size_t retain(Label label);

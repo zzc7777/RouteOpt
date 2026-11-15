@@ -7,6 +7,10 @@
 #include <map>
 #include <memory>
 namespace RouteOpt::Application::DVRP {
+    struct OptimizationStamp {
+        std::size_t modelGeneration{}, ngRevision{};
+        bool operator==(const OptimizationStamp&) const = default;
+    };
     struct Location {
         double x{};
         double y{};

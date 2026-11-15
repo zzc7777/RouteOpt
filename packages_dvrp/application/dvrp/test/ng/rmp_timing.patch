@@ -1,0 +1,41 @@
+diff --git a/packages_dvrp/application/dvrp/src/node/src/rmp_controller.cpp b/packages_dvrp/application/dvrp/src/node/src/rmp_controller.cpp
+index 2362a63..f281c8f 100644
+--- a/packages_dvrp/application/dvrp/src/node/src/rmp_controller.cpp
++++ b/packages_dvrp/application/dvrp/src/node/src/rmp_controller.cpp
+@@ -6,6 +6,20 @@
+  * Unlike the original single Big-M column, each equality has a Phase-I variable.
+  */
+ #include "rmp_controller.hpp"
++#include <iostream>
++#include <chrono>
++namespace {
++struct DiagnosticRmpTiming {
++    double optimize{}, audit{}; std::size_t calls{};
++    ~DiagnosticRmpTiming() {
++        std::cout << "PROFILE optimize_seconds=" << optimize << " audit_seconds=" << audit << " rmp_calls=" << calls << '\n';
++    }
++} diagnosticRmpTiming;
++struct DiagnosticClock {
++    double& total; std::chrono::steady_clock::time_point begin=std::chrono::steady_clock::now();
++    ~DiagnosticClock(){total+=std::chrono::duration<double>(std::chrono::steady_clock::now()-begin).count();}
++};
++}
+ #include "solver.hpp"
+ #include "route_opt_macro.hpp"
+ #include <algorithm>
+@@ -339,12 +353,13 @@ namespace RouteOpt::Application::DVRP {
+                 result.status = RmpLpStatus::OptimalRmp;
+                 result.message = "Empty RMP: analytic optimum (no solver status)";
+             } else {
+-                checked(p.owner.solver.optimize(),"LP optimize");
++                { DiagnosticClock clock{diagnosticRmpTiming.optimize};
++                  checked(p.owner.solver.optimize(),"LP optimize"); ++diagnosticRmpTiming.calls; }
+                 int raw = 0; checked(p.owner.solver.getStatus(&raw),"LP status");
+                 result.rawStatus = raw; result.status = RmpDetail::classifyLpStatus(raw);
+                 result.message = "CPLEX LP status="+std::to_string(raw);
+             }
+-            if (result.status == RmpLpStatus::OptimalRmp) { p.readOptimal(result); p.last = result; }
++            if (result.status == RmpLpStatus::OptimalRmp) { DiagnosticClock clock{diagnosticRmpTiming.audit}; p.readOptimal(result); p.last = result; }
+             else if (result.status == RmpLpStatus::Error) {
+                 p.usable = false;
+                 result.message += "; unexpected auxiliary LP failure, NOT proof of stage infeasibility";

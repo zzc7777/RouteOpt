@@ -3,18 +3,20 @@
 #define ROUTEOPT_DVRP_OPTIMIZATION_DATA_HPP
 #include "stage_data.hpp"
 #include "branching.hpp"
+#include "ng_route.hpp"
 #include <map>
 #include <optional>
 #include <utility>
 namespace RouteOpt::Application::DVRP {
     enum class RmpPhase { Feasibility, Cost };
     enum class RmpLpStatus { OptimalRmp, TimeLimit, Error };
-    enum class RmpRowKind { Customer, ExternalStart };
+    enum class RmpRowKind { Customer, ExternalStart, Branch };
 
     struct RmpRow {
         RmpRowKind kind{};
         int key{}; // Customer ID or external start key, in separate namespaces.
         int lpRow{};
+        std::optional<DirectedArc> branch;
     };
     struct RmpColumn {
         std::size_t id{}; // Model-local real-column ID; NOT stage RouteId or solver column index.
@@ -27,6 +29,9 @@ namespace RouteOpt::Application::DVRP {
         RmpPhase phase{RmpPhase::Feasibility};
         std::map<int, double> customers, externalStarts;
         BranchContext context;
+        OptimizationStamp stamp;
+        std::shared_ptr<const NgState> ng;
+        std::map<DirectedArc,double> branches;
     };
     struct RmpLpResult {
         std::size_t stageId{}, modelRevision{};
@@ -40,8 +45,10 @@ namespace RouteOpt::Application::DVRP {
         double solveSeconds{};
         std::string message;
         BranchContext context;
+        OptimizationStamp stamp;
+        std::shared_ptr<const NgState> ng;
     };
-    struct RmpOptions { double timeLimitSeconds{60.0}; }; // Per LP, not a BP time budget.
+    struct RmpOptions { double timeLimitSeconds{60.0}; std::shared_ptr<const NgState> ng; }; // Per LP, not a BP time budget.
 
     struct RmpSnapshotColumn {
         int lpColumn{};
@@ -58,6 +65,8 @@ namespace RouteOpt::Application::DVRP {
         std::vector<char> senses;
         std::vector<RmpSnapshotColumn> columns;
         BranchContext context;
+        OptimizationStamp stamp;
+        std::shared_ptr<const NgState> ng;
     };
 
 }

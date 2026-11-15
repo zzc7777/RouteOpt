@@ -1,0 +1,64 @@
+diff --git a/packages/application/cvrp/src/main/src/solve_mip.cpp b/packages/application/cvrp/src/main/src/solve_mip.cpp
+index db533f1..c506dda 100644
+--- a/packages/application/cvrp/src/main/src/solve_mip.cpp
++++ b/packages/application/cvrp/src/main/src/solve_mip.cpp
+@@ -6,7 +6,9 @@
+  */
+ 
+ #include "cvrp.hpp"
+-#include "node.hpp"
++#include "node.hpp"
++#include <cstdlib>
++#include <iomanip>
+ 
+ 
+ namespace RouteOpt::Application::CVRP {
+@@ -55,15 +57,44 @@ namespace RouteOpt::Application::CVRP {
+         node->solveMIP(ub);
+ 
+ 
+-        int status;
+-        SAFE_SOLVER(node->refSolver().getStatus(&status))
+-        if (status == SOLVER_OPTIMAL) {
++        int status;
++        SAFE_SOLVER(node->refSolver().getStatus(&status))
++        bool accept_optimal = status == SOLVER_OPTIMAL;
++#if SOLVER_TYPE == 1
++        if (status == CPXMIP_OPTIMAL) {
++            double raw_obj = 0, raw_bound = 0;
++            SAFE_SOLVER(node->refSolver().getObjVal(&raw_obj))
++            SAFE_SOLVER(CPXgetbestobjval(node->refSolver().env, node->refSolver().model, &raw_bound))
++            const auto old_flags = std::cout.flags();
++            const auto old_precision = std::cout.precision();
++            std::cout << std::defaultfloat << std::setprecision(17)
++                      << "MIP_DIAG raw_status=" << status << " expected_status=" << SOLVER_OPTIMAL
++                      << " solver_objective=" << raw_obj << " solver_bound=" << raw_bound
++                      << " application_ub=" << ub << " terminated=" << node->getIfTerminate()
++                      << " accept101=" << (std::getenv("ROUTEOPT_TEST_ACCEPT_CPLEX_MIP_OPTIMAL") != nullptr)
++                      << std::endl;
++            std::vector<double> raw_x(num_col);
++            SAFE_SOLVER(node->refSolver().getX(0, num_col, raw_x.data()))
++            for (int col = 0; col < num_col; ++col) {
++                if (raw_x[col] < 0.5) continue;
++                std::cout << "MIP_DIAG_ROUTE x=" << raw_x[col] << " customers=";
++                for (auto customer: node->getCols()[col].col_seq) std::cout << customer << ',';
++                std::cout << std::endl;
++            }
++            std::cout.flags(old_flags);
++            std::cout.precision(old_precision);
++            if (std::getenv("ROUTEOPT_TEST_ACCEPT_CPLEX_MIP_OPTIMAL")) accept_optimal = true;
++        }
++#endif
++        if (accept_optimal) {
+             double lp_val;
+             SAFE_SOLVER(node->refSolver().getObjVal(&lp_val))
+             std::vector<double> X(num_col);
+             SAFE_SOLVER(node->refSolver().getX(0, num_col, X.data()))
+             bool if_integer, if_feasible;
+-            updateIntegerSolution(lp_val, X, node->getCols(), if_integer, if_feasible);
++            updateIntegerSolution(lp_val, X, node->getCols(), if_integer, if_feasible);
++            std::cout << "MIP_DIAG_UPDATE integer=" << if_integer << " feasible=" << if_feasible
++                      << " updated_ub=" << ub << std::endl;
+             if (!if_integer || !if_feasible) {
+                 THROW_RUNTIME_ERROR("mip solution is not integer or feasible!");
+             }

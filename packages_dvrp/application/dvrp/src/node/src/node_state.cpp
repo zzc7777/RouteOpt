@@ -39,7 +39,7 @@ std::vector<StageRoute> StageSolveSession::seeds(const NodeState& node) const {
     std::vector<StageRoute> out;
     for(RouteId id:node.seedRoutes) {
         const auto& route=routes_.at(id);
-        if(routeAllowed(route,context))out.push_back(route);
+        if(node.ng?ngRouteAllowed(route,*node.ng,context):routeAllowed(route,context))out.push_back(route);
     }
     return out;
 }

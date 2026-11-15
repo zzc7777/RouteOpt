@@ -16,6 +16,7 @@ namespace RouteOpt::Application::DVRP {
         explicit RootCgOptions(PricingBackend backend) { pricing.backend = backend; }
         double timeLimitSeconds{60};
         std::size_t maxIterations{10000}; // Counts LP solves, including Phase-I.
+        NgOptions ng;
         RmpOptions rmp;
         PricingOptions pricing;
         bool addInitialRoutes{true};
@@ -32,6 +33,7 @@ namespace RouteOpt::Application::DVRP {
         double lowerBound{}, rmpObjective{}, gap{};
         std::optional<double> totalLowerBound, totalRmpObjective; // Cost phase only.
         BranchContext context;
+        OptimizationStamp stamp;
     };
     struct RootCgSnapshot {
         RmpLpResult lp;
@@ -52,6 +54,7 @@ namespace RouteOpt::Application::DVRP {
         std::size_t nodeId{};
         std::optional<PricingStatistics> pricingStatistics; // Empty when pricing was not called.
         PricingLevel pricingLevel{PricingLevel::Exact};
+        std::size_t ngMaxNeighborhood{}, ngPositiveRepeatedColumns{}, ngBranchRows{};
     };
     struct RootCgResult {
         std::size_t stageId{};
@@ -61,9 +64,13 @@ namespace RouteOpt::Application::DVRP {
         std::vector<RootCgIteration> iterations;
         std::vector<RouteId> inheritableRoutes;
         std::size_t inheritedColumns{};
+        std::shared_ptr<const NgState> ng;
+        std::size_t ngAugmentations{}, ngMandatoryAugmentations{}, ngFullFallbacks{}, ngFilteredColumns{};
+        std::optional<double> retainedLowerBound; // Valid scalar across monotone ng rebuilds, never closure evidence.
         double seconds{};
         std::string message;
         BranchContext context;
+        OptimizationStamp stamp;
     };
     class DVRP_NodeSolver {
     public:

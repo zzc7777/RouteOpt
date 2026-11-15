@@ -66,6 +66,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                 forbiddenArcs.emplace_back(from,to);
                 if(undirected)forbiddenArcs.emplace_back(to,from);
             }continue; }
+            if(data.ng)continue; // ng 1-side constraints live in the RMP, not forced adjacency.
             if(!own) {
                 if(from>0 && from<=data.n())bannedCustomers.set(from);
                 if(to>0 && to<=data.n())bannedCustomers.set(to);
@@ -90,6 +91,14 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
     double Work::arc(int from,int to) const {
         return from==0?sourceDistances.at(to):data.distances.at(from).at(to);
     }
+    double Work::branchDual(int from,int to) const {
+        if(!data.ng || duals.branches.empty())return 0;
+        auto ep=[&](int i){return i==0?ArcEndpoint{ArcEndpointKind::Source,0}:
+            i==data.n()+1?ArcEndpoint{ArcEndpointKind::Return,0}:
+            ArcEndpoint{ArcEndpointKind::Customer,data.stage.customers[i-1].id};};
+        auto it=duals.branches.find(projectArc(start.startKey,ep(from),ep(to),data.context.strategy));
+        return it==duals.branches.end()?0:it->second;
+    }
     bool Work::rfAllowed(const routeOptLong& visited,bool finishing) const {
         auto seen=[&](int i){return i==-1 || (i>=0 && visited.test(i));};
         for(const auto& r:rfRules) {
@@ -107,7 +116,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
     std::optional<Label> Work::extend(std::size_t parent,int j) {
         budget.checkSearch();
         const auto& previous=labels.at(parent);
-        if(previous.visited.test(j))return {};
+        if(previous.visited.test(j) || (data.ng && previous.visits>=static_cast<std::size_t>(data.n())))return {};
         if(previous.pendingNext!=-1 && previous.pendingNext!=j)return {};
         if(!arcAllowed(previous.vertex,j))return {};
         int pending=-1;
@@ -115,7 +124,9 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             if(pending!=-1 || previous.visited.test(neighbor))return {};
             pending=neighbor;
         }
-        auto visited=previous.visited;visited.set(j);
+        auto visited=previous.visited;
+        if(data.ng)visited &= data.ng->neighborhoods.at(j);
+        visited.set(j);
         if(!rfAllowed(visited,false))return {};
         const auto& c=data.stage.customers.at(j-1);
         const double length=arc(previous.vertex,j);
@@ -124,9 +135,9 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         const double time=checked(begin+c.serviceTime);
         if(load>start.remainingCapacity+TOLERANCE || begin>c.dueDate+TOLERANCE
             || time>data.stage.returnDepot.deadline+TOLERANCE)return {};
-        Label next;next.vertex=j;next.pendingNext=pending;next.time=time;next.load=load;
+        Label next;next.visits=previous.visits+1;next.vertex=j;next.pendingNext=pending;next.time=time;next.load=load;
         next.cost=checked(previous.cost+length);
-        next.rc=checked(checked(previous.rc+weight*length)-duals.customers.at(c.id));
+        next.rc=checked(checked(previous.rc+weight*length)-duals.customers.at(c.id)-branchDual(previous.vertex,j));
         next.visited=visited;next.predecessor=parent;
         return next;
     }
@@ -136,9 +147,9 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         // Preserve the baseline's cheap resource tests BEFORE bitset operations.
         if(budget.options.level==PricingLevel::Exact)
             return a.vertex==b.vertex && a.time<=b.time && a.load<=b.load && a.rc<=b.rc
-                && (a.visited & ~b.visited).none() && (a.visited & rfMask)==(b.visited & rfMask);
+                && (!data.ng || a.visits<=b.visits) && (a.visited & ~b.visited).none() && (a.visited & rfMask)==(b.visited & rfMask);
         // RouteOpt dominance.hpp: LIGHT omits resources/memory, HEAVY omits memory.
-        // DVRP keeps RF obligations identical at ALL levels. Expansion stays elementary.
+        // RF obligations stay identical at ALL levels; expansion validates the selected elementary/ng domain.
         if(a.vertex!=b.vertex || a.rc>b.rc)return false;
         if(budget.options.level==PricingLevel::Heavy && (a.time>b.time || a.load>b.load))return false;
         return (a.visited & rfMask)==(b.visited & rfMask);
@@ -169,7 +180,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         if(!rfAllowed(l.visited,true) || !arcAllowed(l.vertex,data.n()+1))return;
         const double length=arc(l.vertex,data.n()+1);
         if(checked(l.time+length)>data.stage.returnDepot.deadline+TOLERANCE)return;
-        const double rc=checked(l.rc+weight*length),cost=checked(l.cost+length);
+        const double rc=checked(l.rc+weight*length-branchDual(l.vertex,data.n()+1)),cost=checked(l.cost+length);
         if(rc<bestRc) { bestRc=rc;bestCost=cost;bestLabel=id; }
         if(rc<RC_TOLERANCE && budget.options.maxNegativeRoutesPerStart>1) {
             const auto less=[](const FinishedLabel& a,const FinishedLabel& b) {
@@ -188,12 +199,12 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             witness.route.customerSequence.push_back(data.stage.customers.at(labels[id].vertex-1).id);
         }
         std::reverse(witness.route.customerSequence.begin(),witness.route.customerSequence.end());
-        require(routeAllowed(witness.route,data.context),"recovered route violates branches");
+        require(data.ng?ngRouteAllowed(witness.route,*data.ng,data.context):routeAllowed(witness.route,data.context),"recovered route violates branches");
         // Re-evaluate the recovered route; do not expose an unchecked predecessor chain.
         std::set<int> seen;double time=start.startTime,load=0,cost=0,dualSum=0;
         Location previous=start.location;
         for(int id:witness.route.customerSequence) {
-            budget.check();require(seen.insert(id).second,"repeated customer in recovered route");
+            budget.check();require(data.ng || seen.insert(id).second,"repeated customer in recovered route");
             const auto& c=data.stage.customers.at(data.index.at(id)-1);
             const double length=routeOptDistance(previous,c.location);
             cost=checked(cost+length);load=checked(load+c.demand);
@@ -207,6 +218,8 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         require(checked(time+last)<=data.stage.returnDepot.deadline+TOLERANCE,"invalid recovered return");
         double rc=checked(weight*cost-dualSum);
         if(start.kind==StartKind::External)rc=checked(rc-duals.externalStarts.at(start.startKey));
+        if(data.ng && !duals.branches.empty())for(const auto& a:routeBranchArcs(witness.route,data.context.strategy))
+            if(auto it=duals.branches.find(a);it!=duals.branches.end())rc=checked(rc-it->second);
         require(near(cost,expectedCost) && near(rc,expectedRc),"recovered cost/rc mismatch");
         witness.cost=cost;witness.reducedCost=rc;
         return witness;
@@ -254,6 +267,10 @@ namespace RouteOpt::Application::DVRP {
         :DVRP_PricingController(std::make_shared<const StageData>(s),c){}
     DVRP_PricingController::DVRP_PricingController(std::shared_ptr<const StageData> s,const BranchContext& c)
         :impl_(std::make_unique<Impl>(std::move(s),c)){}
+    void DVRP_PricingController::bindNg(std::shared_ptr<const NgState> state) {
+        if(state)validateNgState(*state,*impl_->data.shared);
+        impl_->data.ng=std::move(state);
+    }
     void DVRP_PricingController::bindContext(const BranchContext& c) {
         impl_->data.context=normalizeBranches(impl_->data.stage,c);
     }
@@ -261,7 +278,7 @@ namespace RouteOpt::Application::DVRP {
     PricingResult DVRP_PricingController::price(const RmpDuals& d,const PricingOptions& o) const {
         const auto began=Clock::now();
         PricingResult r;r.stageId=impl_->data.stage.stageId;r.modelRevision=d.modelRevision;r.phase=d.phase;r.backend=o.backend;
-        r.context=impl_->data.context;r.level=o.level;
+        r.context=impl_->data.context;r.level=o.level;r.stamp=d.stamp;
         try {
             auto require=[](bool ok,const char* why){if(!ok)throw std::invalid_argument(why);};
             require(o.backend==PricingBackend::PlainLabeling || o.backend==PricingBackend::BucketGraph,"unknown pricing backend");
@@ -274,6 +291,12 @@ namespace RouteOpt::Application::DVRP {
             require(d.phase==RmpPhase::Feasibility || d.phase==RmpPhase::Cost,"invalid RMP phase");
             const auto& data=impl_->data;const auto& s=data.stage;
             require(d.stageId==s.stageId,"dual stage mismatch");
+            require(data.ng==d.ng && d.stamp.ngRevision==(data.ng?data.ng->revision:0),"dual ng domain mismatch");
+            if(data.ng) {
+                const auto rows=ngBranchRows(data.context);
+                require(rows.size()==d.branches.size(),"branch dual count mismatch");
+                for(const auto& a:rows)require(d.branches.contains(a)&&std::isfinite(d.branches.at(a)),"missing branch dual");
+            } else require(d.branches.empty(),"branch dual without ng mode");
             require(d.context==data.context,"dual node/branch context mismatch");
             require(d.customers.size()==s.customers.size() && d.externalStarts.size()==s.externalStarts.size(),"dual key count mismatch");
             for(const auto& c:s.customers)require(d.customers.contains(c.id)&&std::isfinite(d.customers.at(c.id)),"missing/nonfinite customer dual");

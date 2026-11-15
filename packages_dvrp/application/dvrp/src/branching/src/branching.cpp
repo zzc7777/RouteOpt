@@ -31,14 +31,18 @@ namespace RouteOpt::Application::DVRP {
             default:return "invalid";
         }
     }
+    DirectedArc projectArc(int key,ArcEndpoint from,ArcEndpoint to,BranchStrategy strategy) {
+        DirectedArc a{key,from,to};
+        if(isUndirectedStrategy(strategy) && a.to<a.from)std::swap(a.from,a.to);
+        if(isAggregatedStrategy(strategy) && a.from.kind!=ArcEndpointKind::Source)a.startKey=-1;
+        return a;
+    }
     std::vector<DirectedArc> routeBranchArcs(const StageRoute& r,BranchStrategy strategy) {
         if(!isArcStrategy(strategy))throw std::invalid_argument("arc projection requires arc strategy");
         std::vector<DirectedArc> result;
         ArcEndpoint previous{ArcEndpointKind::Source,0};
         auto append=[&](ArcEndpoint next) {
-            DirectedArc a{r.startKey,previous,next};
-            if(isUndirectedStrategy(strategy) && a.to<a.from)std::swap(a.from,a.to);
-            if(isAggregatedStrategy(strategy) && a.from.kind!=ArcEndpointKind::Source)a.startKey=-1;
+            DirectedArc a=projectArc(r.startKey,previous,next,strategy);
             result.push_back(a);previous=next;
         };
         for(int id:r.customerSequence)append({ArcEndpointKind::Customer,id});
@@ -120,15 +124,17 @@ namespace RouteOpt::Application::DVRP {
     }
     BranchSelection selectCandidate(const StageProblem& s, const BranchContext& context,
                                     const RmpLpResult& lp, const std::vector<RmpColumn>& columns) {
-        BranchSelection out; out.stageId=s.stageId; out.modelRevision=lp.modelRevision;
+        BranchSelection out; out.stageId=s.stageId; out.modelRevision=lp.modelRevision;out.stamp=lp.stamp;
         try {
             out.context=normalizeBranches(s,context);
             require(out.context.strategy!=BranchStrategy::None,"choose an explicit candidate strategy");
             require(lp.stageId==s.stageId && lp.context==out.context,"LP context mismatch");
+            if(lp.ng) {validateNgState(*lp.ng,*lp.ng->data);require(isArcStrategy(context.strategy),"ng selection requires arc strategy");}
             require(lp.status==RmpLpStatus::OptimalRmp && lp.phase==RmpPhase::Cost && lp.artificialSum
                 && lp.duals && lp.objective,"candidate requires optimal real-route cost LP");
             require(lp.duals->stageId==s.stageId && lp.duals->context==out.context
-                && lp.duals->modelRevision==lp.modelRevision && lp.duals->phase==lp.phase,"stale dual context");
+                && lp.duals->modelRevision==lp.modelRevision && lp.duals->phase==lp.phase
+                && lp.duals->stamp==lp.stamp && lp.duals->ng==lp.ng,"stale dual context");
             numeric(std::isfinite(*lp.artificialSum) && std::abs(*lp.artificialSum)<=TOLERANCE,"nonzero artificial mass");
             require(lp.lambda.size()==columns.size(),"column snapshot size mismatch");
             std::map<RfElement,double> coverage;
@@ -145,14 +151,17 @@ namespace RouteOpt::Application::DVRP {
                 std::set<RfElement> elements;
                 for (int id:r.customerSequence) {
                     RfElement e{RfElementKind::Customer,id};
-                    require(coverage.contains(e) && elements.insert(e).second,"unknown/repeated route customer");
+                    require(coverage.contains(e),"unknown route customer");
+                    const bool unique=elements.insert(e).second;
+                    require(lp.ng || unique,"repeated route customer");
+                    if(lp.ng)coverage.at(e)+=value;
                 }
                 if (r.startKey) {
                     RfElement e{RfElementKind::ExternalStart,r.startKey};
                     require(coverage.contains(e),"unknown column start"); elements.insert(e);
                 }
-                require(routeAllowed(r,out.context),"column violates branch history");
-                for (auto e:elements) coverage.at(e)+=value;
+                require(lp.ng?ngRouteAllowed(r,*lp.ng,out.context):routeAllowed(r,out.context),"column violates branch history");
+                for (auto e:elements)if(!lp.ng || e.kind==RfElementKind::ExternalStart)coverage.at(e)+=value;
                 cost+=value*col.cost;
                 if (out.context.strategy==BranchStrategy::RyanFoster) {
                     for (auto a=elements.begin();a!=elements.end();++a)
@@ -163,6 +172,13 @@ namespace RouteOpt::Application::DVRP {
                 numeric(std::isfinite(value) && std::abs(value-1)<=TOLERANCE,"coverage residual exceeds tolerance");
             numeric(std::isfinite(cost) && std::isfinite(*lp.objective)
                 && std::abs(cost-*lp.objective)<=TOLERANCE*std::max({1.,std::abs(cost),std::abs(*lp.objective)}),"snapshot objective mismatch");
+            if(lp.ng) {
+                for(const auto& a:ngBranchRows(out.context))
+                    numeric(std::abs(flows[ArcDecision{a,false}]-1)<=TOLERANCE,"branch equality residual");
+                for(const auto& [d,f]:flows)if(std::isfinite(f)&&f>1+TOLERANCE) {
+                    out.status=BranchSelectionStatus::NeedsNgRefinement;out.message="ng flow exceeds binary candidate domain";return out;
+                }
+            }
             double best=2;
             for (const auto& [decision,flow]:flows) {
                 numeric(std::isfinite(flow) && flow>=-TOLERANCE && flow<=1+TOLERANCE,"branch flow outside [0,1]");

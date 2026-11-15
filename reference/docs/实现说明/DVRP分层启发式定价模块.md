@@ -2,13 +2,15 @@
 
 > 状态：已完成（DVRP功能及开关对照通过；原版回归单独见验证报告）
 >
-> 最后更新：2026-11-11
+> 最后更新：2026-11-14
+
+> 本文主要解释默认无ng模式。可选动态ng的计次列、显式1侧分支行、标签记忆和必要消环见[ng模块](DVRP动态ng-route模块.md)及[方法导读](DVRP动态ng-route流程与方法导读.md)；RF仍只用elementary，CLI默认未开启ng。
 
 ## 1. 做了什么
 
 在节点列生成中增加 `LIGHT → HEAVY → EXACT`。前两层尽快提供可行负列，最后一层保持原有完整访问记忆精确定价，负责最优性证据。普通标签／桶图、RF／起点专属有向弧和两阶段RMP都使用同一调度。
 
-生产BP默认开启；独立pricing和独立根CG默认仍为EXACT。TXT、StageProblem、reader及求解CLI参数没有变化。原`packages/`没有修改。不包含双向、ng、cuts、消弧、稳定化、L2B或整数MIP启发式。
+生产BP默认开启；独立pricing和独立根CG默认仍为EXACT。TXT、StageProblem、reader及求解CLI参数没有变化。原`packages/`没有修改。不包含双向、cuts、消弧、稳定化、L2B或整数MIP启发式；ng开启时三层均按同一ng域供列，仍只有EXACT提供证明。
 
 ## 2. 三层差别
 

@@ -25,7 +25,9 @@ option(DVRP_BUILD_SIMULATION_TESTS "Build dynamic BP integration and CLI tests (
 set(DVRP_BP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/branch_and_price")
 set(DVRP_BBT_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../branching/bbt/include")
 
-set(DVRP_BRANCHING_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/branching/src/branching.cpp")
+set(DVRP_BRANCHING_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/branching/src/branching.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ng/src/ng_route.cpp")
+include_directories("${CMAKE_CURRENT_SOURCE_DIR}/src/ng/include")
 include_directories("${CMAKE_CURRENT_SOURCE_DIR}/src/branching/include")
 
 set(DVRP_PRICING_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/pricing")
@@ -117,6 +119,13 @@ if (DVRP_BUILD_PRICING_TESTS)
     if (NOT BUILD_TESTING)
         message(FATAL_ERROR "DVRP pricing tests require BUILD_TESTING=ON")
     endif ()
+    add_executable(dvrp_ng_pricing_test test/ng/ng_pricing_test.cpp ${DVRP_PRICING_SOURCES}
+        ${DVRP_DYNAMIC_SOURCE} test/stage_reference/stage_route_enumerator.cpp)
+    target_include_directories(dvrp_ng_pricing_test PRIVATE ${DVRP_PRICING_DIR}/include src/node/include test/stage_reference
+        ${DVRP_DYNAMIC_INCLUDE_DIR} ${ROUTEOPT_CONFIG_INCLUDE_DIR})
+    foreach(case memory random zero dominance isolation)
+        add_test(NAME dvrp_ng_pricing_${case} COMMAND dvrp_ng_pricing_test ${case})
+    endforeach()
     add_executable(dvrp_pricing_test test/pricing/pricing_test.cpp ${DVRP_PRICING_SOURCES}
         test/stage_reference/stage_route_enumerator.cpp ${DVRP_DYNAMIC_SOURCE})
     add_executable(dvrp_layered_pricing_test test/pricing/layered_pricing_test.cpp ${DVRP_PRICING_SOURCES} ${DVRP_DYNAMIC_SOURCE})
@@ -295,6 +304,13 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
         get_target_property(_bp_sources dvrp_bp_solver_test SOURCES)
         list(REMOVE_ITEM _bp_sources test/branch_and_price/bp_solver_test.cpp)
         get_target_property(_bp_includes dvrp_bp_solver_test INCLUDE_DIRECTORIES)
+        add_executable(dvrp_ng_solver_test test/ng/ng_solver_test.cpp ${_bp_sources} src/simulation/src/simulation_controller.cpp)
+        target_include_directories(dvrp_ng_solver_test PRIVATE ${_bp_includes} src/simulation/include)
+        configure_dvrp_solver_test(dvrp_ng_solver_test)
+        foreach(case coefficients fixtures random restricted augmentation inheritance limits dynamic)
+            add_test(NAME dvrp_ng_solver_${case} COMMAND dvrp_ng_solver_test ${case})
+            set_tests_properties(dvrp_ng_solver_${case} PROPERTIES TIMEOUT 900)
+        endforeach()
         add_executable(dvrp_arc_variant_solver_test test/branching/arc_variant_solver_test.cpp ${_bp_sources} src/simulation/src/simulation_controller.cpp)
         target_include_directories(dvrp_arc_variant_solver_test PRIVATE ${_bp_includes} src/simulation/include)
         configure_dvrp_solver_test(dvrp_arc_variant_solver_test)
