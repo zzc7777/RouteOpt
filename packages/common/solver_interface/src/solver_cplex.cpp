@@ -41,6 +41,26 @@ namespace RouteOpt {
         return 0;
     }
 
+    int Solver::getMipResult(CplexMipResult *result) const {
+        *result = {};
+        result->rawStatus = CPXgetstat(env, model);
+        const auto status = classifyCplexMipStatus(result->rawStatus);
+        // Do not ask CPLEX for an objective/vector when there is no incumbent.
+        if (status.permitsIncumbent && CPXgetsolnpoolnumsolns(env, model) > 0) {
+            const int error = CPXgetobjval(env, model, &result->objective);
+            if (error) return error;
+            result->hasIncumbent = true;
+        }
+        if (status.termination == CplexMipTermination::Optimal
+            || status.termination == CplexMipTermination::OptimalTolerance
+            || status.termination == CplexMipTermination::Interrupted) {
+            // A missing bound is not zero, and cannot certify termination.
+            result->hasBestBound = CPXgetbestobjval(env, model, &result->bestBound) == 0
+                && std::isfinite(result->bestBound) && std::abs(result->bestBound) < CPX_INFBOUND;
+        }
+        return 0;
+    }
+
     int Solver::delConstraints(int len, int *const cind) {
         int numRows = CPXgetnumrows(env, model);
 

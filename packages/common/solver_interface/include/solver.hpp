@@ -21,6 +21,7 @@
 #include "solver_grb.hpp"
 #elif SOLVER_TYPE == 1
 #include "solver_cplex.hpp"
+#include "cplex_mip_result.hpp"
 #elif SOLVER_TYPE == 2
 #include "solver_mindopt.hpp"
 #endif
@@ -35,6 +36,11 @@ namespace RouteOpt {
      */
     class Solver {
     public:
+#if SOLVER_TYPE == 1
+        // Separate from getStatus: LP status 1 is not MIP optimal status 101.
+        // Queries only the current CPXmipopt result; owns no model/environment.
+        int getMipResult(CplexMipResult *result) const;
+#endif
 #if SOLVER_TYPE == 0
         SOLVERmodel *model; ///< Pointer to the solver model (Gurobi model).
         SOLVERenv *env; ///< Pointer to the solver environment.
