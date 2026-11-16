@@ -4,6 +4,7 @@
 #include "rmp_controller.hpp"
 #include "pricing_controller.hpp"
 #include <stdexcept>
+#include <span>
 namespace RouteOpt::Application::DVRP {
 using RouteId=std::size_t; // Stage catalog identity, NOT RmpColumn.id or LP column.
 struct NodeState {
@@ -21,6 +22,7 @@ public:
     DVRP_PricingController& pricing() {return pricing_;}
     std::unique_ptr<DVRP_RmpController> makeRmp(const BranchContext&,RmpOptions);
     std::vector<RouteId> remember(const std::vector<RmpColumn>&);
+    std::vector<RouteId> remember(std::span<const RmpColumn>); // Borrowed for this call only.
     std::vector<StageRoute> seeds(const NodeState&) const;
     std::size_t routeCount() const {return routes_.size();}
     double preparationSeconds() const {return preparationSeconds_;}

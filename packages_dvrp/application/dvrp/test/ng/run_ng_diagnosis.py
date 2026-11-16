@@ -17,6 +17,17 @@ from run_arc_performance import fixture, run, check_witness
 
 
 def make_fixture(root, case, out):
+    if case == 'external20':
+        rows = [[0, 0, 0, 0, 0, 100, 0]] + [[100+2*i, 1, 0, 1, 0, 90, 0] for i in range(20)]
+        starts = {0: [0, 0, 0, 1], **{200+k: [0, 0, 10, 0] for k in range(6)}}
+        stage = dict(customers={int(r[0]): r[1:] for r in rows[1:]}, starts=starts, depot=[0, 0, 100])
+        path = out / 'external20.txt'
+        lines = ['external20', 'VEHICLE', 'NUMBER CAPACITY', '25 1', 'CUSTOMER',
+                 'CUST NO. XCOORD YCOORD DEMAND READY TIME DUE DATE SERVICE TIME DISCLOSURE_TIME']
+        lines += [' '.join(map(str, r)) + ' 0' for r in rows]
+        lines += [f'START {k} {900+k} ' + ' '.join(map(str, v)) for k, v in starts.items() if k]
+        path.write_text('\n'.join(lines) + '\n')
+        return path, stage
     # Multi-start controlled snapshots: Solomon rows/resources, plus two distinct
     # vehicle starts. Not a claim that these are reached by a dynamic simulation.
     if case.startswith('ext-'):
@@ -47,6 +58,8 @@ def main():
     p.add_argument('--memory-mib', type=float, help='Optional external peak working-set protection')
     p.add_argument('--repeats', type=int, default=1)
     p.add_argument('--exe', default='build/dvrp-refactor/Release/dvrp_refactor_test.exe')
+    p.add_argument('--compare-exe', help='Optional unmodified frozen baseline; same inputs and budgets')
+    p.add_argument('--observed-exe', help='Optional instrumentation-only binary; reported separately')
     a = p.parse_args()
     root = Path.cwd().resolve(); out = (root / a.output).resolve()
     assert out.is_relative_to(root / 'build') and not out.exists()
@@ -56,6 +69,12 @@ def main():
     out.mkdir(parents=True)
     exe = (root / a.exe).resolve()
     assert exe.is_relative_to(root / 'build')
+    executables = {'current': exe}
+    for label, value in (('baseline', a.compare_exe), ('observed', a.observed_exe)):
+        if value:
+            target = (root / value).resolve()
+            assert target.is_relative_to(root / 'build') and target.is_file()
+            executables[label] = target
     digest = lambda f: hashlib.sha256(f.read_bytes()).hexdigest()
     git = ['git', '-c', f'safe.directory={root.as_posix()}']
     paths = subprocess.check_output(git + ['ls-files', '-z', '--', 'packages', 'reference/dvrp',
@@ -75,6 +94,7 @@ def main():
     (out / 'metadata.json').write_text(json.dumps(dict(arguments=vars(a), head=subprocess.check_output(
         git + ['rev-parse', 'HEAD']).decode().strip(), binaryHash=digest(exe), knownUpperBound=False,
         threads=1, maxLabels=200000, batch=16, serial=True, profiles={k: profiles[k] for k in selected},
+        binaries={k: dict(path=str(v), sha256=digest(v)) for k, v in executables.items()},
         cpu=os.environ.get('PROCESSOR_IDENTIFIER'), inputs={c: digest(v[0]) for c, v in cases.items()},
         productionSourceHashes={f.relative_to(root).as_posix(): digest(f)
             for f in (root/'packages_dvrp').rglob('*') if f.is_file() and
@@ -83,14 +103,14 @@ def main():
     results = []
     try:
         for case, (inp, stage) in cases.items():
-            configs = [(s, b, m) for s in a.strategies.split(',') for b in a.backends.split(',') for m in selected]
+            configs = [(v, s, b, m) for s in a.strategies.split(',') for b in a.backends.split(',') for m in selected for v in executables]
             for rep in range(1, a.repeats + 1):
-                for strategy, backend, mode in (configs if rep % 2 else configs[::-1]):
-                    key = f'{case.replace(":", "-")}-{strategy}-{backend}-{mode}-{rep}'
+                for version, strategy, backend, mode in (configs if rep % 2 else configs[::-1]):
+                    key = f'{case.replace(":", "-")}-{strategy}-{backend}-{mode}-{rep}-{version}'
                     profile, extra = profiles[mode]
-                    r, log = run(exe, inp, strategy, backend, a.seconds, out, key, profile, extra,
+                    r, log = run(executables[version], inp, strategy, backend, a.seconds, out, key, profile, extra,
                                  wall_limit=a.wall_seconds, memory_limit_mib=a.memory_mib)
-                    r.update(case=case, strategy=strategy, backend=backend, profile=mode, repeat=rep)
+                    r.update(case=case, strategy=strategy, backend=backend, profile=mode, repeat=rep, version=version)
                     try:
                         r['validated'] = check_witness(log, stage, r.get('ub'))
                     except Exception as e:

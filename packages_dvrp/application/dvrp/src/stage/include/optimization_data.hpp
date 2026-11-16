@@ -33,6 +33,11 @@ namespace RouteOpt::Application::DVRP {
         std::shared_ptr<const NgState> ng;
         std::map<DirectedArc,double> branches;
     };
+    struct RmpReadStatistics {
+        double optimizeSeconds{}, readSeconds{}, verificationSeconds{}; // Per solve, contained in solveSeconds.
+        std::size_t preparedColumns{}, preparedRowEntries{}; // Cumulative for this model, NOT per solve.
+        std::size_t verifiedColumns{}; // This solve, including zero-valued columns.
+    };
     struct RmpLpResult {
         std::size_t stageId{}, modelRevision{};
         RmpPhase phase{RmpPhase::Feasibility};
@@ -47,6 +52,7 @@ namespace RouteOpt::Application::DVRP {
         BranchContext context;
         OptimizationStamp stamp;
         std::shared_ptr<const NgState> ng;
+        RmpReadStatistics dataStatistics;
     };
     struct RmpOptions { double timeLimitSeconds{60.0}; std::shared_ptr<const NgState> ng; }; // Per LP, not a BP time budget.
 

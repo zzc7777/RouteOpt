@@ -55,6 +55,9 @@ namespace RouteOpt::Application::DVRP {
         std::optional<PricingStatistics> pricingStatistics; // Empty when pricing was not called.
         PricingLevel pricingLevel{PricingLevel::Exact};
         std::size_t ngMaxNeighborhood{}, ngPositiveRepeatedColumns{}, ngBranchRows{};
+        RmpReadStatistics rmpData;
+        double registrationSeconds{}, snapshotSeconds{};
+        std::size_t registeredColumns{}, copiedSnapshotColumns{}; // Actual inputs/copies in this iteration.
     };
     struct RootCgResult {
         std::size_t stageId{};

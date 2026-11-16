@@ -88,12 +88,15 @@ namespace RouteOpt::Application::DVRP {
         std::map<DirectedArc,int> branchRows;
         OptimizationStamp stamp;
         std::vector<RmpColumn> columns;
+        // Model-local immutable structure, preserving repetitions AND accumulation order.
+        std::vector<std::vector<int>> columnRows;
         using RouteKey = std::pair<int,std::vector<int>>;
         std::map<RouteKey,std::size_t> columnIds;
         RmpPhase phase{RmpPhase::Feasibility};
         std::size_t revision{};
         bool usable{true};
         std::optional<RmpLpResult> last;
+        mutable std::size_t preparedColumns{}, preparedRowEntries{};
 
         Impl(std::shared_ptr<const StageData> source, const BranchContext& branches, RmpOptions opts,
              std::shared_ptr<RmpEnvironment> env)
@@ -162,6 +165,7 @@ namespace RouteOpt::Application::DVRP {
             if (route.startKey) result.push_back(externalRows.at(route.startKey));
             if(!branchRows.empty())for(const auto& a:routeBranchArcs(route,context.strategy))
                 if(auto it=branchRows.find(a);it!=branchRows.end())result.push_back(it->second);
+            ++preparedColumns; preparedRowEntries += result.size();
             return result;
         }
         // Independent of test/stage_reference: never trust a caller-supplied route cost.
@@ -206,6 +210,7 @@ namespace RouteOpt::Application::DVRP {
             return r;
         }
         void readOptimal(RmpLpResult& r) {
+            const auto began=std::chrono::steady_clock::now();
             auto& solver = owner.solver;
             const int nr = count(rows.size()), nc = count(columns.size()), total = nr+nc;
             std::vector<double> x(total), dual(nr), rc(total);
@@ -216,6 +221,8 @@ namespace RouteOpt::Application::DVRP {
                 checked(solver.getObjVal(&objective),"read objective");
             }
             if (nr) checked(solver.getDual(0,nr,dual.data()),"read dual");
+            const auto readEnd=std::chrono::steady_clock::now();
+            r.dataStatistics.readSeconds=std::chrono::duration<double>(readEnd-began).count();
             std::vector<double> activity(nr,0);
             double actualObjective = 0, actualCost = 0, artificialMass = 0;
             for (double value : x) verify(std::isfinite(value) && value >= -TOLERANCE && value <= 1+TOLERANCE,"invalid primal variable");
@@ -232,7 +239,7 @@ namespace RouteOpt::Application::DVRP {
                 const double value = x[col.lpColumn];
                 const double objectiveCoefficient = phase == RmpPhase::Cost ? col.cost : 0;
                 double expectedRc = objectiveCoefficient;
-                for (int h : rowIndices(col.route)) { activity[h] += value; expectedRc -= dual[h]; }
+                for (int h : columnRows.at(col.id)) { activity[h] += value; expectedRc -= dual[h]; }
                 verify(near(rc[col.lpColumn],expectedRc) && expectedRc >= -TOLERANCE,"route dual/reduced cost");
                 verify(near(value*expectedRc,0),"route complementarity");
                 actualCost += value*col.cost; actualObjective += value*objectiveCoefficient;
@@ -252,6 +259,8 @@ namespace RouteOpt::Application::DVRP {
                 verify(std::isfinite(actualCost+stage.fixedCostAfterTau),"reported cost overflow");
                 r.routeCost = actualCost; r.totalPlannedCost = actualCost+stage.fixedCostAfterTau;
             }
+            r.dataStatistics.verificationSeconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-readEnd).count();
+            r.dataStatistics.verifiedColumns=columns.size();
         }
     };
 
@@ -288,21 +297,26 @@ namespace RouteOpt::Application::DVRP {
         if (pending.empty()) return ids;
         count(p.rows.size()+p.columns.size()+pending.size());
         std::vector<int> begins, indices;
+        std::vector<std::vector<int>> pendingRows;
+        pendingRows.reserve(pending.size());
         std::vector<double> values, objective, lower(pending.size(),0), upper(pending.size(),SOLVER_INFINITY);
         for (const auto& col : pending) {
             begins.push_back(count(indices.size()));
             std::map<int,double> coefficients;
-            for(int row:p.rowIndices(col.route))++coefficients[row];
+            pendingRows.push_back(p.rowIndices(col.route));
+            for(int row:pendingRows.back())++coefficients[row];
             for(const auto& [row,value]:coefficients){indices.push_back(row);values.push_back(value);}
             objective.push_back(p.phase == RmpPhase::Cost ? col.cost : 0);
         }
         count(indices.size()); p.columns.reserve(p.columns.size()+pending.size());
+        p.columnRows.reserve(p.columnRows.size()+pendingRows.size());
         p.invalidateResult();
         try {
             checked(p.owner.solver.addVars(count(pending.size()),count(indices.size()),begins.data(),indices.data(),
                                            values.data(),objective.data(),lower.data(),upper.data(),nullptr,nullptr),"add real columns");
             checked(p.owner.solver.updateModel(),"update after columns");
             for (auto& col : pending) p.columns.push_back(std::move(col));
+            for (auto& row : pendingRows) p.columnRows.push_back(std::move(row));
             p.columnIds.merge(pendingIds);
         } catch (...) { p.usable = false; throw; }
         return ids;
@@ -339,7 +353,10 @@ namespace RouteOpt::Application::DVRP {
                 result.status = RmpLpStatus::OptimalRmp;
                 result.message = "Empty RMP: analytic optimum (no solver status)";
             } else {
-                checked(p.owner.solver.optimize(),"LP optimize");
+                const auto optimizeBegin=std::chrono::steady_clock::now();
+                const int optimizeCode=p.owner.solver.optimize();
+                result.dataStatistics.optimizeSeconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-optimizeBegin).count();
+                checked(optimizeCode,"LP optimize");
                 int raw = 0; checked(p.owner.solver.getStatus(&raw),"LP status");
                 result.rawStatus = raw; result.status = RmpDetail::classifyLpStatus(raw);
                 result.message = "CPLEX LP status="+std::to_string(raw);
@@ -356,6 +373,8 @@ namespace RouteOpt::Application::DVRP {
             result = p.resultHeader(); result.rawStatus = raw; result.message = e.what();
             p.usable = false; p.last.reset();
         }
+        result.dataStatistics.preparedColumns=p.preparedColumns;
+        result.dataStatistics.preparedRowEntries=p.preparedRowEntries;
         result.solveSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now()-begin).count();
         return result;
     }

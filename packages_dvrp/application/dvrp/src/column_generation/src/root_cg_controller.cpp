@@ -10,6 +10,7 @@
 #include <limits>
 #include <set>
 #include <stdexcept>
+#include <type_traits>
 
 namespace RouteOpt::Application::DVRP {
     namespace {
@@ -208,6 +209,35 @@ namespace RouteOpt::Application::DVRP {
             const double tolerance=finite(absolute+relative*std::max(1.0,std::abs(b.rmpObjective)));
             return b.gap<=tolerance ? RootCgStatus::LpConverged : RootCgStatus::NumericalUnresolved;
         }
+        // The caller resets this snapshot whenever it replaces the model. No borrowed storage escapes.
+        std::size_t updateSnapshot(std::optional<RootCgSnapshot>& snapshot,const RmpLpResult& lp,
+                                   const std::vector<RmpColumn>& columns) {
+            static_assert(std::is_nothrow_move_constructible_v<RmpColumn>);
+            require(lp.status==RmpLpStatus::OptimalRmp && lp.lambda.size()==columns.size(),"invalid snapshot input");
+            if(!snapshot) {
+                snapshot.emplace(lp,columns,std::nullopt); // Failed construction leaves optional empty.
+                return columns.size();
+            }
+            const auto& old=snapshot->lp;
+            require(old.stageId==lp.stageId && old.context==lp.context && old.stamp==lp.stamp
+                    && old.ng==lp.ng && old.modelRevision<=lp.modelRevision,"snapshot from another model/domain");
+            const auto prefix=snapshot->columns.size();
+            require(prefix==old.lambda.size() && prefix<=columns.size(),"invalid snapshot prefix");
+            // Prepare new route copies before touching the old logical snapshot.
+            std::vector<RmpColumn> added(columns.begin()+prefix,columns.end());
+            auto& saved=snapshot->columns;
+            if(saved.capacity()<columns.size())
+                saved.reserve(std::max(columns.size(),std::max(std::size_t(16),saved.capacity()*2)));
+            // Keep the owned columns, but reconstruct the LP by COPY. In particular, do not
+            // move-assign nested optional/maps: MSVC debug iterators may allocate during moves.
+            try {
+                for(auto& column:added)saved.push_back(std::move(column));
+                auto savedColumns=std::move(saved);
+                snapshot.reset();
+                snapshot.emplace(lp,std::move(savedColumns),std::nullopt);
+            } catch(...) {snapshot.reset();throw;}
+            return added.size();
+        }
     }
 
     static RootCgResult solveNode(const StageProblem& s,const BranchContext& context,const RootCgOptions& o,
@@ -244,7 +274,25 @@ namespace RouteOpt::Application::DVRP {
             auto& pricing=shared->pricing();pricing.bindContext(result.context);pricing.bindNg(result.ng);remaining();
             if(node){auto seed=*node;seed.ng=result.ng;model->addRoutes(shared->seeds(seed));result.inheritedColumns=model->columns().size();remaining();}
             if (o.addInitialRoutes) { model->addInitialRoutes(); remaining(); }
+            auto registrationBegan=Clock::now();
             result.inheritableRoutes=shared->remember(model->columns());
+            double initialRegistrationSeconds=std::chrono::duration<double>(Clock::now()-registrationBegan).count();
+            std::size_t initialRegisteredColumns=model->columns().size();
+            auto remember=[&](RootCgIteration& log) {
+                const auto begin=Clock::now();
+                const auto size=model->columns().size();
+                auto& mapping=result.inheritableRoutes;
+                require(mapping.size()<=size,"route registration prefix exceeds current model");
+                const auto added=size-mapping.size();
+                if(added) {
+                    // Reserve BEFORE registering, so returned IDs can be committed without allocation.
+                    if(mapping.capacity()<size)mapping.reserve(std::max(size,std::max(std::size_t(16),mapping.capacity()*2)));
+                    const auto ids=shared->remember(std::span<const RmpColumn>(model->columns()).subspan(mapping.size()));
+                    mapping.insert(mapping.end(),ids.begin(),ids.end());
+                }
+                log.registrationSeconds+=std::chrono::duration<double>(Clock::now()-begin).count();
+                log.registeredColumns+=added;
+            };
             std::optional<double> previousAugmentationBound;
             bool ordinaryStopped=false;
             auto level=o.useHeuristicPricing?PricingLevel::Light:PricingLevel::Exact;
@@ -255,6 +303,8 @@ namespace RouteOpt::Application::DVRP {
                 if (result.iterations.size()>=o.maxIterations)
                     throw Stop{RootCgStatus::IterationLimit,"maximum number of root LP solves reached"};
                 auto& log=result.iterations.emplace_back();
+                log.registrationSeconds=std::exchange(initialRegistrationSeconds,0.);
+                log.registeredColumns=std::exchange(initialRegisteredColumns,0);
                 log.iteration=result.iterations.size(); log.stageId=s.stageId;
                 log.nodeId=result.context.nodeId;
                 if(result.ng)for(const auto& memory:result.ng->neighborhoods)log.ngMaxNeighborhood=std::max(log.ngMaxNeighborhood,memory.count());
@@ -263,11 +313,14 @@ namespace RouteOpt::Application::DVRP {
                 const auto lp=rmp.solveLp(log.lpTimeLimit);
                 log.phase=lp.phase; log.modelRevision=lp.modelRevision; log.lpStatus=lp.status;
                 log.lpSeconds=lp.solveSeconds; log.objective=lp.objective; log.artificialSum=lp.artificialSum;
+                log.rmpData=lp.dataStatistics;
                 if (lp.status==RmpLpStatus::OptimalRmp) {
                     validateLp(s,lp);log.ngBranchRows=lp.duals->branches.size();
                     require(lp.context==result.context,"LP belongs to another node");
                     require(lp.lambda.size()==rmp.columns().size(),"LP/column snapshot size mismatch");
-                    result.snapshot=RootCgSnapshot{lp,rmp.columns(),{}};
+                    const auto snapshotBegin=Clock::now();
+                    log.copiedSnapshotColumns=RootCgDetail::updateSnapshot(result.snapshot,lp,rmp.columns());
+                    log.snapshotSeconds=std::chrono::duration<double>(Clock::now()-snapshotBegin).count();
                 }
                 remaining();
                 if (lp.status!=RmpLpStatus::OptimalRmp)
@@ -292,7 +345,7 @@ namespace RouteOpt::Application::DVRP {
                     const auto ids=rmp.addRoutes(routes);
                     log.columnsAfter=rmp.columns().size();log.addedColumns=log.columnsAfter-log.columnsBefore;
                     for(std::size_t i=0;i<ids.size();++i)require(near(rmp.columns().at(ids[i]).cost,p.candidates[i].cost),"heuristic column cost mismatch");
-                    result.inheritableRoutes=shared->remember(rmp.columns());
+                    remember(log);
                     if(log.addedColumns==0 || p.status==PricingStatus::HeuristicLimit){advance();log.action="advance pricing level (no proof)";}
                     else log.action="add heuristic columns (no proof)";
                     log.elapsedSeconds=elapsed();remaining();continue;
@@ -310,7 +363,7 @@ namespace RouteOpt::Application::DVRP {
                     require(ids.size()==p.candidates.size(),"added column ID count mismatch");
                     for (std::size_t i=0;i<ids.size();++i)
                         require(near(rmp.columns().at(ids[i]).cost,p.candidates[i].cost),"RMP/pricing column cost mismatch");
-                    result.inheritableRoutes=shared->remember(rmp.columns());
+                    remember(log);
                     log.action="add columns"; log.elapsedSeconds=elapsed(); remaining(); continue;
                 }
                 auto bound=RootCgDetail::computeBound(s,lp,p);
@@ -352,9 +405,10 @@ namespace RouteOpt::Application::DVRP {
                         result.ng=next;ro.ng=next;
                         log.action=mandatory?"mandatory ng refinement":"selective ng augmentation";log.elapsedSeconds=elapsed();
                         result.snapshot.reset(); // The retained scalar is not a closure proof for the new model.
+                        result.inheritableRoutes.clear(); // New model IDs need a new prefix mapping.
                         model.reset();remaining();model=shared->makeRmp(result.context,ro);
                         model->addRoutes(keep);if(o.addInitialRoutes)model->addInitialRoutes();
-                        result.inheritableRoutes=shared->remember(model->columns());pricing.bindNg(next);
+                        remember(log);pricing.bindNg(next);
                         level=o.useHeuristicPricing?PricingLevel::Light:PricingLevel::Exact;remaining();continue;
                     }
                 }

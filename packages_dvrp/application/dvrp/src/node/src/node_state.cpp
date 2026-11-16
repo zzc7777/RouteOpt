@@ -13,6 +13,9 @@ std::unique_ptr<DVRP_RmpController> StageSolveSession::makeRmp(const BranchConte
     return std::make_unique<DVRP_RmpController>(data_,c,o,environment_);
 }
 std::vector<RouteId> StageSolveSession::remember(const std::vector<RmpColumn>& columns) {
+    return remember(std::span<const RmpColumn>(columns));
+}
+std::vector<RouteId> StageSolveSession::remember(std::span<const RmpColumn> columns) {
     using Key=std::pair<int,std::vector<int>>;
     std::set<Key> missing;
     for(const auto& c:columns) {

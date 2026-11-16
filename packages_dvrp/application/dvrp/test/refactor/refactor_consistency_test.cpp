@@ -167,6 +167,18 @@ int performance(int argc,char** argv){
     std::cout<<" graph_builds="<<p.graphBuilds<<" cache_hits="<<p.graphCacheHits<<" inherited_columns="<<r.inheritedColumns;
     std::cout<<" light_calls="<<r.lightPricingCalls<<" heavy_calls="<<r.heavyPricingCalls<<" exact_calls="<<r.exactPricingCalls
              <<" light_seconds="<<r.lightPricingSeconds<<" heavy_seconds="<<r.heavyPricingSeconds<<" exact_seconds="<<r.exactPricingSeconds;
+    double optimizeSeconds=0,readSeconds=0,verifySeconds=0,registrationSeconds=0,snapshotSeconds=0;
+    std::size_t registered=0,copied=0,verified=0,preparedPeak=0,rowEntryPeak=0;
+    for(const auto& node:r.nodes)for(const auto& it:node.iterations) {
+        optimizeSeconds+=it.rmpData.optimizeSeconds;readSeconds+=it.rmpData.readSeconds;
+        verifySeconds+=it.rmpData.verificationSeconds;registrationSeconds+=it.registrationSeconds;snapshotSeconds+=it.snapshotSeconds;
+        registered+=it.registeredColumns;copied+=it.copiedSnapshotColumns;verified+=it.rmpData.verifiedColumns;
+        preparedPeak=std::max(preparedPeak,it.rmpData.preparedColumns);rowEntryPeak=std::max(rowEntryPeak,it.rmpData.preparedRowEntries);
+    }
+    std::cout<<" optimize_seconds="<<optimizeSeconds<<" read_seconds="<<readSeconds<<" verify_seconds="<<verifySeconds
+        <<" registration_seconds="<<registrationSeconds<<" snapshot_seconds="<<snapshotSeconds
+        <<" registered_columns="<<registered<<" snapshot_copied_columns="<<copied<<" verified_columns="<<verified
+        <<" prepared_columns_peak="<<preparedPeak<<" prepared_row_entries_peak="<<rowEntryPeak;
 #else
     // Old API does not expose graph invocation count; don't invent measurements.
     std::cout<<" graph_builds=null cache_hits=0 inherited_columns=0";

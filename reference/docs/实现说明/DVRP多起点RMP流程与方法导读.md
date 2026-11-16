@@ -2,7 +2,7 @@
 
 > 状态：已完成（对应当前代码）
 >
-> 最后更新：2026-11-14
+> 最后更新：2026-11-16
 
 > 本文主要解释默认无ng模式。可选动态ng的计次列、显式1侧分支行、标签记忆和必要消环见[ng模块](DVRP动态ng-route模块.md)及[方法导读](DVRP动态ng-route流程与方法导读.md)；RF仍只用elementary，CLI默认未开启ng。
 >
@@ -14,11 +14,11 @@
 
 `StageProblem` 是输入数据，不会自动求解。现在[根列生成控制器](DVRP根节点列生成流程与方法导读.md)负责创建RMP、调用pricing并核对结束证据；搜索树及独立动态CLI已接入。动态控制器不能拿RMP的分数路线直接派车。
 
-目前真正调用这些入口的是 [rmp_test.cpp](../../../packages_dvrp/application/dvrp/test/rmp/rmp_test.cpp)。公开声明见 [rmp_controller.hpp](../../../packages_dvrp/application/dvrp/src/node/include/rmp_controller.hpp)，内部辅助方法均在 [rmp_controller.cpp](../../../packages_dvrp/application/dvrp/src/node/src/rmp_controller.cpp)。
+生产节点列生成和 [rmp_test.cpp](../../../packages_dvrp/application/dvrp/test/rmp/rmp_test.cpp)均调用这些入口。公开声明见 [rmp_controller.hpp](../../../packages_dvrp/application/dvrp/src/node/include/rmp_controller.hpp)，内部辅助方法均在 [rmp_controller.cpp](../../../packages_dvrp/application/dvrp/src/node/src/rmp_controller.cpp)。
 
 ## 2. 构造：`DVRP_RmpController(stage, options)`
 
-输入为当前阶段快照和单次 LP 时限。内部 `Impl::validateStage()` 检查客户/起点身份、有限数值、容量和时间规则，然后建立两张互相独立的映射。
+输入为当前阶段快照和单次 LP 时限。独立调用先创建 `StageData` 并检查客户/起点身份、有限数值、容量和时间规则；阶段会话入口可直接传入已准备好的只读数据。RMP据此建立客户与外部起点两张互相独立的行映射。
 
 例如客户 ID 为5、8，外部车辆 key为42：
 
@@ -30,7 +30,7 @@
 
 原始起点 key0 不产生车辆数量行。即使客户 ID 和车辆 key 恰好相同，也属于不同映射。
 
-构造函数复制 `stage`，通过内部 `ModelOwner` 创建独立 CPLEX 环境和模型。随后建立3条等式和3个人工变量，此时尚无真实路线，处于 `Feasibility`（Phase-I）。上层仍需调用 `solveLp()` 才会求解。
+模型通过内部 `ModelOwner` 独占；独立调用自行创建CPLEX环境，BP节点则借用阶段会话共享的环境。随后建立3条等式和3个人工变量，此时尚无真实路线，处于 `Feasibility`（Phase-I）。上层仍需调用 `solveLp()` 才会求解。
 
 ## 3. 初始路线：`addInitialRoutes()`
 
@@ -53,7 +53,7 @@
 
 1. 用 `evaluate()` 检查整批路线；未知客户、重复客户或不可行路线会报错，尚未改写 LP。
 2. 按“起点＋有序客户序列”去重，给新路线分配稳定 ID；重复项返回已有 ID。
-3. `rowIndices()` 找出覆盖的客户行，再为外部路线加入对应起点行，非零系数都是1。
+3. `rowIndices()` 找出客户行及外部起点行；无ng时客户/起点贡献为1。有ng时按客户访问和显式分支连接出现次数计系数，不压成布尔值。2026-11-16起，这份固定行序列只为新列构造，并由当前模型的 `columnRows` 保存。
 4. 构造稀疏列，调用 `Solver::addVars()` 加入 LP。Phase-I 的真实列目标为0；Phase-II 的目标为重算距离。
 5. 成功后保存真实列元数据，增加 `modelRevision`，使旧 LP 结果失效。
 
@@ -78,6 +78,8 @@
 - 当前列的对偶可行性、互补性以及原始/对偶目标是否一致。
 
 任何数值复核失败都清空有效结果并使模型停止使用，不将有问题的 dual 交给 pricing。
+
+`readOptimal` 现在复用固定行序列，但每轮仍检查所有列，包括权重为0的列；不缓存“上一轮通过”的结论。Phase切换复用结构而重求数值，新节点/ng重建则创建全新的行缓存；细节见[数据处理导读](DVRP列生成数据处理流程与方法导读.md)。
 
 Phase-I 返回的是人工量，不是行驶距离。Phase-II 才有 `routeCost` 和加一次固定成本后的 `totalPlannedCost`。人工变量全部为零，也不表示路线变量全部是整数。
 
