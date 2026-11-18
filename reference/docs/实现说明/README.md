@@ -4,6 +4,10 @@
 
 本目录记录已经落地并完成验证的 DVRP 模块和测试工具，明确区分生产入口与测试入口。
 
+本轮C3已完成：[生产割调度模块](DVRP生产割调度模块.md)、[方法导读](DVRP生产割调度流程与方法导读.md)、[验证与速度结果](DVRP生产割调度验证与速度结果.md)。Release267/267、6400次随机BP及继承/中断专项通过；256次静态实验与42次真实动态闭环包含收益、超时和退化。默认关闭，未commit/push；下一步审阅C3结果，不自动启用新策略。以下旧“最新/下一步”为对应日期的历史记录。
+
+C2归档记录：[节点记忆lm-SRC模块](DVRP节点记忆lm-SRC模块.md)和[方法导读](DVRP节点记忆lm-SRC流程与方法导读.md)。Release/Debug259/259、无solver/ASAN106/106、solver应用ASAN15/15；旧244项实际重跑。C1已在`757c535`提交，C2和C3当前仍未提交。
+
 最新：[自动RCC分离（C1）](DVRP自动RCC分离模块.md)和[方法导读](DVRP自动RCC分离流程与方法导读.md)。从LP找候选→独立复核/提交快照→调用者重求CG已验证；Release/Debug244/244，默认26/26，无solver/ASAN96/96、solver应用路径ASAN10/10。尚不自动接入生产BP，lm-SRC和完整cuts调度仍待C2/C3，本轮未commit/push。前置[C0手工RCC](DVRP手工RCC与割接口模块.md)已本地归档至 `e26e5a5`。
 
 追加[自动RCC速度测试](DVRP自动RCC速度测试结果.md)：172次根LP实验、213份独立快照核查；下界可提高，重求有开销，部分收益与动态ng重叠。3次超时、2次标签上限保留，不作完整BP加速结论。
@@ -27,8 +31,10 @@
 
 | 模块 | 状态 | 代码位置 | 文档 |
 | --- | --- | --- | --- |
+| 节点记忆lm-SRC C2 | 1SRC/3SRC、记忆更新、两版标签和受限CG；最终验证见说明 | `rank1_cuts`、应用`src/cuts`、`node`、`pricing` | [模块说明](DVRP节点记忆lm-SRC模块.md)、[方法导读](DVRP节点记忆lm-SRC流程与方法导读.md) |
+| 生产割调度 C3 | 自动分离/重求、根/全树、继承及动态统计 | 既有CG、node、BP、simulation | [模块说明](DVRP生产割调度模块.md)、[方法导读](DVRP生产割调度流程与方法导读.md)、[验证报告](DVRP生产割调度验证与速度结果.md) |
 | 自动RCC分离C1 | 自动候选、复核/快照提交、取消及CG对照；未自动接生产BP | `external/cvrpsep`、`rounded_cap_cuts`、应用`src/cuts`和`node` | [模块说明](DVRP自动RCC分离模块.md)、[方法导读](DVRP自动RCC分离流程与方法导读.md) |
-| 手工RCC / 割接口C0 | 混合行、dual、两版定价、下界；自动找割见C1，生产BP仍待C3 | `common/cuts`、`rounded_cap_cuts`、应用`src/cuts`及既有RMP/CG/pricing | [模块说明](DVRP手工RCC与割接口模块.md)、[方法导读](DVRP手工RCC流程与方法导读.md) |
+| 手工RCC / 割接口C0 | 混合行、dual、两版定价、下界；自动找割见C1，生产调度见C3 | `common/cuts`、`rounded_cap_cuts`、应用`src/cuts`及既有RMP/CG/pricing | [模块说明](DVRP手工RCC与割接口模块.md)、[方法导读](DVRP手工RCC流程与方法导读.md) |
 | 列生成数据处理 | 当前模型缓存与增量登记/快照，保留全量数值检查 | 既有`node`、`column_generation`、`stage` | [模块说明](DVRP列生成数据处理优化模块.md)、[方法导读](DVRP列生成数据处理流程与方法导读.md)、[验证报告](DVRP列生成数据处理验证与速度结果.md) |
 | 动态ng-route | 四种弧策略×两后端可选ng，默认关闭；RF不接入 | 应用`src/ng`及既有RMP/pricing/CG/BP | [模块说明](DVRP动态ng-route模块.md)、[方法导读](DVRP动态ng-route流程与方法导读.md)、[验证与速度结果](DVRP动态ng-route验证与速度结果.md) |
 | 四种弧分支 | 四策略及双后端验证完成，保留超时和退化案例 | 应用`src/branching`及既有pricing/BP | [模块说明](DVRP四种弧分支模块.md)、[方法导读](DVRP四种弧分支流程与方法导读.md)、[验证与速度结果](DVRP四种弧分支验证与速度结果.md) |

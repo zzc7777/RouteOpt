@@ -121,7 +121,7 @@ CG 的内部 `computeBound` 使用：
 
 ## 8. 换节点、ng 加强或失败时怎么办？
 
-受限节点接口 [DVRP_NodeSolver::solve](../../../packages_dvrp/application/dvrp/src/column_generation/include/root_cg_controller.hpp) 从 `NodeState.cuts` 获取快照，在该节点独占 RMP 中使用。手工父子/兄弟节点测试已经覆盖模型隔离；**生产 BP 自动继承/分离仍留在 C3**。
+受限节点接口 [DVRP_NodeSolver::solve](../../../packages_dvrp/application/dvrp/src/column_generation/include/root_cg_controller.hpp) 从 `NodeState.cuts` 获取快照，在该节点独占 RMP 中使用。C0手工父子/兄弟测试覆盖模型隔离；生产自动继承/分离见[C3导读](DVRP生产割调度流程与方法导读.md)。
 
 当 ng 加强导致节点重建时，割定义保留，新 RMP 按新 ng 域重新筛路线和算系数。此前的 dual、标签成本界及闭合证明都失效；只保留已经有效的标量下界。相同 stageId/nodeId 不足以证明对象相同，还核对真实共享数据身份与版本。
 
@@ -131,4 +131,4 @@ CG 的内部 `computeBound` 使用：
 
 [测试目录](../../../packages_dvrp/application/dvrp/test/cuts/)分为系数、pricing、CG 三层：分别验证割定义、最小 rc、完整 LP 和下界。预期值由测试内独立路线枚举、独立系数和独立 solver 模型计算，不复用生产系数器作为答案。
 
-当前可先阅读第 2—7 节并运行 LP30→40 例子。下一步 C1 才让程序从 LP 中找出违反的客户集合；C2 再实现 lm-SRC 标签记忆；C3 最后接入生产树和动态闭环。不能把本次“接口能接割”理解为这些功能都已可用。
+可先阅读第2—7节并运行LP30→40例子，再依次阅读C1分离、C2的lm-SRC记忆、C3生产调度导读。它们各有独立验收记录，C0的手工例本身不能代替整树和动态验证。

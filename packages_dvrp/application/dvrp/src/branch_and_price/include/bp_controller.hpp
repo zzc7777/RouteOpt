@@ -37,6 +37,9 @@ struct BpNodeRecord {
     std::optional<RootCgStatus> cgStatus;
     std::optional<BranchCandidate> candidate;
     std::vector<RootCgIteration> iterations;
+    CutRunStatistics cutStatistics;
+    std::vector<CutRoundRecord> cutRounds;
+    std::shared_ptr<const CutState> inheritedCuts, cuts;
     std::string action;
     double seconds{};
 };
@@ -58,6 +61,7 @@ struct BpResult {
     std::size_t cgIterations{}, addedColumns{};
     std::size_t ngAugmentations{},ngMandatoryAugmentations{},ngFullFallbacks{},ngFilteredColumns{};
     double lpSeconds{}, preparationSeconds{};
+    CutRunStatistics cutStatistics; // active/maxMemory are per-node peaks; other counters are totals.
     std::vector<BpNodeRecord> nodes;
     std::optional<BranchContext> stoppedNode;
     double seconds{};

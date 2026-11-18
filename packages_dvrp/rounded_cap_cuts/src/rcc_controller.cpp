@@ -82,7 +82,8 @@ Cuts::RccSeparationResult separateRcc(std::span<const double> demands,double cap
         work.check();
         if(!std::isfinite(options.violationTolerance)||options.violationTolerance<=0 || options.maxCandidates>10000)
             throw std::invalid_argument("invalid RCC separation options");
-        if(!options.maxCandidates || !options.maxNewCuts || existing.size()>=options.maxActiveCuts)
+        const auto active=std::count_if(existing.begin(),existing.end(),[](const auto& c){return c.family==CutFamily::Rcc;});
+        if(!options.maxCandidates || !options.maxNewCuts || active>=options.maxActiveCuts)
             throw SeparationStop{SeparationStatus::SoftLimit};
         const auto n=demands.size();
         bool supported=n>0 && n<=1000 && std::isfinite(capacity) && capacity>0 && std::floor(capacity)==capacity;
@@ -118,7 +119,7 @@ Cuts::RccSeparationResult separateRcc(std::span<const double> demands,double cap
                 }
                 CMGR_FreeMemCMgr(&newCuts);CMGR_FreeMemCMgr(&oldCuts);
             }
-            std::set<std::vector<int>> keys;for(const auto& c:existing){work.check();keys.insert(c.customers);}
+            std::set<std::vector<int>> keys;for(const auto& c:existing){work.check();if(c.family==CutFamily::Rcc)keys.insert(c.customers);}
             result.statistics.generated=proposed.size();
             for(auto& set:proposed) {
                 work.check();std::sort(set.begin(),set.end());
@@ -138,7 +139,7 @@ Cuts::RccSeparationResult separateRcc(std::span<const double> demands,double cap
                 else ++result.statistics.rejected;
             }
             std::sort(result.candidates.begin(),result.candidates.end(),[](const auto& a,const auto& b){return a.violation!=b.violation?a.violation>b.violation:a.customers<b.customers;});
-            const auto limit=std::min(options.maxNewCuts,options.maxActiveCuts-existing.size());
+            const auto limit=std::min(options.maxNewCuts,options.maxActiveCuts-active);
             if(result.candidates.size()>limit)result.candidates.resize(limit);
             work.check();result.status=SeparationStatus::Complete;
             result.message="RCC candidate search complete; not a proof that no other cuts exist";

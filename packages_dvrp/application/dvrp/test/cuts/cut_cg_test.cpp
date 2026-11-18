@@ -15,16 +15,17 @@ std::size_t cgCalls=0;
 void api(int code){check(code==0,"oracle CPLEX API code="+std::to_string(code));}
 struct Owner{Solver s{};Owner(){s.env=nullptr;s.model=nullptr;}~Owner(){if(s.model)s.freeModel();if(s.env)s.freeEnv();}};
 std::optional<double> full(const StageProblem& s,const BranchContext& ctx,const std::shared_ptr<const NgState>& ng,
-    const Sets& sets,bool phaseOne=false) {
+    const Sets& sets,bool phaseOne=false,const CutState* mixed=nullptr) {
     const auto routes=universe(s,ctx,ng);
     const std::size_t ne=s.customers.size()+s.externalStarts.size()+(ng?ctx.decisions.size():0);
-    const int nr=int(ne+sets.size());if(!nr)return 0;
+    const int nr=int(ne+sets.size()+(mixed?mixed->definitions.size():0));if(!nr)return 0;
     Owner owner;auto& solver=owner.s;api(solver.loadEnv(nullptr));api(solver.setEnvOutputFlag(0,true));api(solver.setEnvThreads(1,true));
     api(solver.setEnvFeasibilityTol(1e-8,true));api(solver.setEnvTimeLimit(30));
     api(solver.newModel("independent_rcc_full_lp",0,nullptr,nullptr,nullptr,nullptr,nullptr));api(solver.setModelSense(SOLVER_MIN_SENSE));
     std::vector<double> rhsValues(s.customers.size()+s.externalStarts.size(),1);
     if(ng)for(const auto& d:ctx.decisions)rhsValues.push_back(std::get<ArcDecision>(d).use?1:0);
     for(const auto& set:sets)rhsValues.push_back(rhs(s,set));
+    if(mixed)for(const auto& c:mixed->definitions)rhsValues.push_back(c.rhs);
     std::vector<char>senses(nr,'E');for(std::size_t j=ne;j<senses.size();++j)senses[j]='L';
     std::vector<int>zero(nr);api(solver.addConstraints(nr,0,zero.data(),nullptr,nullptr,senses.data(),rhsValues.data(),nullptr));
     std::vector<int>beg,ind;std::vector<double>val,cost;
@@ -35,6 +36,7 @@ std::optional<double> full(const StageProblem& s,const BranchContext& ctx,const 
         for(const auto& k:s.externalStarts)add(r.route.startKey==k.startKey);
         if(ng)for(const auto& d:ctx.decisions)add(coefficient(r.route,std::get<ArcDecision>(d),ctx.strategy));
         for(const auto& set:sets)add(internal(r.route,set));
+        if(mixed)for(const auto& c:mixed->definitions)add(oracleCut(r.route,*mixed,c));
     }
     if(phaseOne)for(std::size_t h=0;h<ne;++h){beg.push_back(int(ind.size()));ind.push_back(int(h));val.push_back(1);cost.push_back(1);}
     const int nc=int(cost.size());std::vector<double>lo(nc),hi(nc,SOLVER_INFINITY);
@@ -179,21 +181,22 @@ void limits() {
     BpOptions bp(BranchStrategy::StartDirectedArc,PricingBackend::PlainLabeling);bp.nodeCg.manualRccSets={{3,5,8}};
     check(DVRP_BpController{}.solve(s,bp).status==BpStatus::Error,"C0 falsely advertised full BP cuts integration");
 }
-void ngRebuild() {
+void ngRebuild(bool lm=false) {
     auto s=sample();s.externalStarts.clear();s.originStart.remainingCapacity=4;s.customers.push_back({17,{10,0},1,0,90,0});
     for(auto& c:s.customers)c.location={10,0};
     for(auto backend:backends) {
         StageSolveSession session(s);auto cuts=session.withRccCuts({{3,8}});auto ng=makeNgState(session.data(),1);
+        if(lm)cuts=session.withLmSrcCuts({{{3},{3}}},cuts);
         NodeState node{{0,BranchStrategy::StartDirectedArc,{}},session.remember({{0,{0,{3,5,3,5}},20,0},{1,{0,{8,17,8,17}},20,1}}),ng,cuts};
         RootCgOptions o(backend);o.addInitialRoutes=false;o.ng.enabled=true;o.ng.initialSize=1;o.ng.augmentationTimeFraction=1;o.ng.minimumRelativeImprovement=0;
         auto r=DVRP_NodeSolver{}.solve(session,node,o);check(r.status==RootCgStatus::LpConverged,r.message);
         check(r.ngAugmentations>0 && r.ngFilteredColumns>0,"ng rebuild with cuts not exercised");
         check(r.cuts==cuts && r.snapshot->lp.cuts==cuts && r.snapshot->lp.stamp.cutRevision==cuts->revision,"ng rebuild dropped cuts");
-        auto expected=full(s,node.context,r.ng,{{3,8}});check(expected.has_value(),"ng rebuild oracle infeasible");close(*r.snapshot->lp.objective,*expected);
+        auto expected=full(s,node.context,r.ng,{},false,cuts.get());check(expected.has_value(),"ng rebuild oracle infeasible");close(*r.snapshot->lp.objective,*expected);
         const auto change=std::find_if(r.iterations.begin(),r.iterations.end(),[](const auto& i){return i.action=="selective ng augmentation";});
         check(change!=r.iterations.end(),"ng change log absent");o.maxIterations=change->iteration;
         auto stop=DVRP_NodeSolver{}.solve(session,node,o);check(stop.status==RootCgStatus::IterationLimit && !stop.snapshot && stop.retainedLowerBound && *stop.retainedLowerBound<=*expected,"rebuild interruption evidence invalid");
-        check(cuts->revision==1 && ng->revision==1,"parent state mutated");
+        check(cuts->revision==(lm?2:1) && ng->revision==1,"parent state mutated");
     }
 }
 void automatic() {
@@ -269,5 +272,139 @@ void automaticRandom() {
     }
     check(batches>=20*16,"automatic cut integration not exercised");std::cout<<"seed=20261119 stages=100 configurations=1600 batches="<<batches<<" skipped="<<skipped<<'\n';
 }
+void lmMatrix() {
+    auto s=fractional();StageSolveSession session(s);
+    auto cuts=session.withLmSrcCuts({{{3,5,8},{3,5,8}}});RmpOptions o;o.cuts=cuts;
+    auto model=session.makeRmp({},o);model->addRoutes({{0,{3,5}},{0,{3,8}},{0,{5,8}}});
+    auto raw=model->inspectModel();check(raw.rows.size()==4 && raw.columns.size()==6,"lm artificial row count");
+    for(int j=0;j<3;++j)check(raw.columns[j].coefficients==std::vector<std::pair<int,double>>{{j,1}},"lm artificial touches inequality");
+    for(int j=3;j<6;++j)close(coefficientAt(raw,j,3),1);
+    auto lp=model->solveLp();check(lp.status==RmpLpStatus::OptimalRmp,lp.message);close(*lp.artificialSum,1);
+    check(lp.duals->cutDuals.begin()->second<0,"lm Phase-I dual not exercised");
+    auto& p=session.pricing();p.bindCuts(cuts);
+    for(auto backend:backends) {PricingOptions po;po.backend=backend;auto r=p.price(*lp.duals,po);check(r.status==PricingStatus::Complete && !r.candidates.empty(),r.message);
+        auto bound=RootCgDetail::computeBound(s,lp,r);check(bound.lowerBound<=0 && !bound.totalLowerBound,"lm Phase-I false distance proof");}
+    model->addInitialRoutes();lp=model->solveLp();close(*lp.artificialSum,0);model->enterCostPhase();lp=model->solveLp();close(*lp.objective,40);
+    // Same base is legal for RCC and lm-SRC; separate IDs, separate quotas.
+    auto both=session.withRccCuts({{3,5,8}},cuts);check(both->definitions.size()==2 && both->definitions[0].id!=both->definitions[1].id,"cross-family deduplication");
+    auto expected=full(s,{},nullptr,{},false,both.get());close(*expected,40);
+    StageSolveSession onlyRcc(s);NodeState root;root.cuts=onlyRcc.withRccCuts({{3}});
+    auto before=DVRP_NodeSolver{}.solve(onlyRcc,root,RootCgOptions(PricingBackend::PlainLabeling));check(before.status==RootCgStatus::LpConverged,before.message);
+    Cuts::LmSrcSeparationOptions cap;cap.maxActiveCuts=1;
+    auto batch=separateLmSrcCuts(onlyRcc.data(),before.snapshot->lp,before.snapshot->columns,cap);
+    check(batch.status==Cuts::SeparationStatus::Complete && batch.candidates.size()==1,"RCC consumed lm quota");
+    auto merged=onlyRcc.withSeparatedLmSrcCuts(batch,before.snapshot->lp,before.snapshot->columns);check(merged->definitions.size()==2,"mixed batch commit");
+    // Conversely, a dormant lm-1SRC must not consume the one-RCC quota.
+    StageSolveSession onlyLm(s);root.cuts=onlyLm.withLmSrcCuts({{{3},{3}}});
+    before=DVRP_NodeSolver{}.solve(onlyLm,root,RootCgOptions(PricingBackend::PlainLabeling));check(before.status==RootCgStatus::LpConverged,before.message);
+    Cuts::RccSeparationOptions rc;rc.maxActiveCuts=1;
+    auto rcc=separateRccCuts(onlyLm.data(),before.snapshot->lp,before.snapshot->columns,rc);
+    check(rcc.status==Cuts::SeparationStatus::Complete && rcc.candidates.size()==1,"lm consumed RCC quota");
+    check(onlyLm.withSeparatedRccCuts(rcc,before.snapshot->lp,before.snapshot->columns)->definitions.size()==2,"mixed RCC commit");
 }
-int main(int argc,char** argv){try{const std::string c=argc>1?argv[1]:"";if(c=="matrix")matrix();else if(c=="fixtures")fixtures();else if(c=="random")random();else if(c=="lifecycle")lifecycle();else if(c=="limits")limits();else if(c=="numeric")numericalFixture();else if(c=="phase_one")phaseOne();else if(c=="ng_rebuild")ngRebuild();else if(c=="automatic")automatic();else if(c=="automatic_random")automaticRandom();else throw std::runtime_error("unknown case");std::cout<<"PASS "<<c<<" cg_calls="<<cgCalls<<'\n';return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+void lmMemoryUpdate() {
+    auto s=sample();s.externalStarts.clear();s.originStart.remainingCapacity=5;
+    s.customers.push_back({17,{10,0},0,0,90,0});s.customers.push_back({24,{10,0},0,0,90,0});
+    for(auto& c:s.customers){c.location={10,0};c.demand=0;}
+    for(auto backend:backends) {
+        StageSolveSession session(s);auto old=session.withLmSrcCuts({{{3},{3,5}}});auto ng=makeNgState(session.data(),1);
+        RmpOptions mo;mo.cuts=old;mo.ng=ng;auto model=session.makeRmp({},mo);
+        model->addRoutes({{0,{3,8,3}},{0,{8}},{0,{5}},{0,{17}},{0,{24}}});
+        auto lp=model->solveLp();check(lp.status==RmpLpStatus::OptimalRmp,lp.message);close(*lp.artificialSum,0);
+        model->enterCostPhase();lp=model->solveLp();close(lp.lambda[0],.5);
+        auto batch=separateLmSrcCuts(session.data(),lp,model->columns());check(batch.status==Cuts::SeparationStatus::Complete,batch.message);
+        check(batch.candidates.size()==1 && batch.candidates[0].definition.id==old->definitions[0].id,"active 1SRC memory update missing");
+        auto next=session.withSeparatedLmSrcCuts(batch,lp,model->columns());
+        check(next->revision==old->revision+1 && next->definitions[0].id==old->definitions[0].id,"update identity/revision");
+        check(next->definitions[0].memory==std::vector<int>({1,2,3}) && old->definitions[0].memory==std::vector<int>({1,2}),"memory not monotone/parent mutated");
+        check(oracleCut(model->columns()[0].route,*old,old->definitions[0])==0 && oracleCut(model->columns()[0].route,*next,next->definitions[0])==1,"old column did not change coefficient");
+        auto& pricing=session.pricing();pricing.bindNg(ng);pricing.bindCuts(next);
+        check(pricing.price(*lp.duals,{}).status==PricingStatus::Error,"stale memory dual accepted");
+        RootCgOptions opts(backend);opts.ng.enabled=true;opts.ng.maxAugmentationRounds=0;
+        NodeState node{{},session.remember(model->columns()),ng,next};
+        auto warm=DVRP_NodeSolver{}.solve(session,node,opts);++cgCalls;check(warm.status==RootCgStatus::LpConverged,warm.message);
+        auto expected=full(s,{},warm.ng,{},false,next.get());check(expected.has_value(),"updated oracle infeasible");close(*warm.snapshot->lp.objective,*expected);
+        for(std::size_t j=0;j<warm.snapshot->columns.size();++j)if(oracleCut(warm.snapshot->columns[j].route,*next,next->definitions[0]))close(warm.snapshot->lp.lambda[j],0);
+        node.seedRoutes.clear();auto cold=DVRP_NodeSolver{}.solve(session,node,opts);close(*cold.snapshot->lp.objective,*expected);
+        node.cuts=old;auto sibling=DVRP_NodeSolver{}.solve(session,node,opts);check(sibling.status==RootCgStatus::LpConverged,sibling.message);
+        close(*sibling.snapshot->lp.objective,*full(s,{},sibling.ng,{},false,old.get()));
+        opts.pricing.maxLabels=0;auto stop=DVRP_NodeSolver{}.solve(session,node,opts);check(stop.status==RootCgStatus::ResourceLimit,"lm resource interruption");
+        opts.pricing.maxLabels=200000;check(DVRP_NodeSolver{}.solve(session,node,opts).status==RootCgStatus::LpConverged,"lm retry after interruption");
+        auto bad=std::make_shared<CutState>(*old);bad->definitions[0].memory.clear();mo.cuts=bad;bool rejected=false;
+        try{session.makeRmp({},mo);}catch(...){rejected=true;}check(rejected,"invalid lm memory constructed model");
+    }
+}
+void lmAutomatic() {
+    auto s=fractional();s.externalStarts.push_back({3,StartKind::External,99,{0,0},12,0});
+    for(auto strategy:strategies)for(auto backend:backends)for(bool ng:{false,true}) {
+        StageSolveSession session(s);NodeState node;node.context={1,strategy,{}};
+        RootCgOptions o(backend);o.ng.enabled=ng;o.ng.initialSize=1;o.ng.maxAugmentationRounds=0;
+        auto base=DVRP_NodeSolver{}.solve(session,node,o);check(base.status==RootCgStatus::LpConverged,base.message);close(*base.snapshot->lp.objective,30);
+        const auto& snap=*base.snapshot;auto batch=separateLmSrcCuts(session.data(),snap.lp,snap.columns);
+        check(batch.status==Cuts::SeparationStatus::Complete && batch.candidates.size()==1,batch.message);
+        node.cuts=session.withSeparatedLmSrcCuts(batch,snap.lp,snap.columns);node.seedRoutes=base.inheritableRoutes;node.ng=base.ng;
+        auto after=DVRP_NodeSolver{}.solve(session,node,o);++cgCalls;check(after.status==RootCgStatus::LpConverged,after.message);close(*after.snapshot->lp.objective,40);
+        close(*full(s,node.context,after.ng,{},false,node.cuts.get()),40);
+        check(after.snapshot->bound->lowerBound<=40 && after.snapshot->bound->lowerBound>39.999,"lm weighted bound");
+        check(after.snapshot->lp.stamp.modelGeneration!=snap.lp.stamp.modelGeneration,"memory/cut rebuild reused proof");
+        auto reject=[&](const LmSrcCutBatch& b,const RmpLpResult& lp,const std::vector<RmpColumn>& columns){bool rejected=false;
+            try{session.withSeparatedLmSrcCuts(b,lp,columns);}catch(...){rejected=true;}check(rejected,"corrupt/stale lm batch accepted");};
+        reject(batch,after.snapshot->lp,after.snapshot->columns);
+        auto bad=batch;bad.candidates[0].definition.memory={1};reject(bad,snap.lp,snap.columns);
+        bad=batch;bad.candidates[0].definition.rhs=0;reject(bad,snap.lp,snap.columns);
+        bad=batch;bad.candidates[0].definition.id=99;reject(bad,snap.lp,snap.columns);
+        auto lp=snap.lp;lp.phase=RmpPhase::Feasibility;reject(batch,lp,snap.columns);
+        lp=snap.lp;++lp.context.nodeId;reject(batch,lp,snap.columns);
+        lp=snap.lp;lp.lambda[0]+=.1;reject(batch,lp,snap.columns);
+        auto columns=snap.columns;columns[0].cost+=1;reject(batch,snap.lp,columns);
+        StageSolveSession foreign(s);bool refused=false;try{foreign.withSeparatedLmSrcCuts(batch,snap.lp,snap.columns);}catch(...){refused=true;}check(refused,"same stage ID foreign lm batch");
+        Cuts::SeparationBudget soft;soft.maxWork=0;auto stop=separateLmSrcCuts(session.data(),snap.lp,snap.columns,{},soft);check(stop.status==Cuts::SeparationStatus::SoftLimit && stop.candidates.empty(),"lm soft failure publishes batch");
+        soft.deadline=std::chrono::steady_clock::now();refused=false;try{session.withSeparatedLmSrcCuts(batch,snap.lp,snap.columns,soft);}catch(const Cuts::SeparationStop& e){refused=e.status==Cuts::SeparationStatus::TimeLimit;}check(refused,"lm commit deadline");
+        auto sibling=session.withSeparatedLmSrcCuts(batch,snap.lp,snap.columns);check(sibling->definitions[0].id!=node.cuts->definitions[0].id,"lm ID reused");
+        lp=snap.lp;auto zero=std::find(lp.lambda.begin(),lp.lambda.end(),0.);check(zero!=lp.lambda.end(),"numeric zero missing");*zero=-1e-12;
+        auto tiny=separateLmSrcCuts(session.data(),lp,snap.columns);check(tiny.status==Cuts::SeparationStatus::Complete && !tiny.candidates.empty(),tiny.message);
+        for(const auto& c:tiny.candidates){CutState view;view.data=session.data();double lhs=0;for(std::size_t j=0;j<snap.columns.size();++j)lhs+=lp.lambda[j]*oracleCut(snap.columns[j].route,view,c.definition);close(lhs-c.definition.rhs,c.violation);}
+        *zero=-1e-3;check(separateLmSrcCuts(session.data(),lp,snap.columns).status==Cuts::SeparationStatus::Error,"lm accepted negative LP weight");
+        o.maxIterations=1;auto interrupted=DVRP_NodeSolver{}.solve(session,node,o);check(interrupted.status==RootCgStatus::IterationLimit,"new lm reported old closure");
+        check(session.resources()->modelsCreated==session.resources()->modelsDestroyed,"lm node model leak");
+    }
+}
+void lmRandom() {
+    std::mt19937 rng(20261120);std::size_t separated=0;
+    for(int t=0;t<100;++t) {
+        auto s=randomStage(rng,t);if(t%5==0){s=fractional();s.stageId=t;}
+        const auto all=enumerateStage(s);const auto mip=solveFullMip(all);
+        try{for(auto strategy:strategies) {
+            BranchContext ctx{t+1u,strategy,{}};const auto choices=candidates(all,strategy);
+            if(t%5 && !choices.empty())for(int j=0;j<t%3;++j){auto a=choices[rng()%choices.size()];a.use=rng()%2;ctx.decisions.push_back(a);}ctx=normalizeBranches(s,ctx);
+            for(auto backend:backends)for(bool ng:{false,true}) {
+                StageSolveSession session(s);NodeState node;node.context=ctx;
+                // Include both families. Triangle trials start without 3SRC so automatic separation must fire.
+                auto specs=t%5?lmSpecs(s,t):std::vector<Cuts::LmSrcSpec>{{{3},{3}}};
+                if(t%5)node.cuts=session.withRccCuts(allSets(s));node.cuts=session.withLmSrcCuts(specs,node.cuts);
+                RootCgOptions o(backend);o.ng.enabled=ng;o.ng.initialSize=1+t%2;o.ng.maxAugmentationRounds=0;
+                o.useHeuristicPricing=t%2;o.pricing.maxNegativeRoutesPerStart=t%3?16:1;
+                auto r=DVRP_NodeSolver{}.solve(session,node,o);++cgCalls;
+                auto expected=full(s,ctx,r.ng,{},false,node.cuts.get());
+                if(!expected){check(r.status==RootCgStatus::LpInfeasible,r.message);continue;}
+                check(r.status==RootCgStatus::LpConverged,r.message);close(*r.snapshot->lp.objective,*expected,"lm full LP vs CG");
+                check(r.snapshot->bound->lowerBound<=*expected+1e-7,"lm invalid LP bound");
+                if(ctx.decisions.empty() && mip.routeCost)check(r.snapshot->bound->lowerBound<=*mip.routeCost+1e-7,"lm cut excludes integer optimum");
+                auto batch=separateLmSrcCuts(session.data(),r.snapshot->lp,r.snapshot->columns);
+                check(batch.status==Cuts::SeparationStatus::Complete,batch.message);
+                if(batch.candidates.empty())continue;++separated;
+                for(const auto& c:batch.candidates){CutState view;view.data=session.data();long double lhs=0;for(std::size_t j=0;j<r.snapshot->columns.size();++j)lhs+=r.snapshot->lp.lambda[j]*oracleCut(r.snapshot->columns[j].route,view,c.definition);
+                    close(double(lhs)-c.definition.rhs,c.violation);}
+                node.cuts=session.withSeparatedLmSrcCuts(batch,r.snapshot->lp,r.snapshot->columns);node.ng=r.ng;node.seedRoutes=r.inheritableRoutes;
+                auto after=DVRP_NodeSolver{}.solve(session,node,o);++cgCalls;auto afterFull=full(s,ctx,after.ng,{},false,node.cuts.get());
+                if(!afterFull)check(after.status==RootCgStatus::LpInfeasible,after.message);
+                else {check(after.status==RootCgStatus::LpConverged,after.message);close(*after.snapshot->lp.objective,*afterFull);
+                    check(*afterFull>=*expected-1e-6 && after.snapshot->bound->lowerBound<=*afterFull+1e-7,"lm strengthened bound invalid");
+                    if(ctx.decisions.empty() && mip.routeCost)check(after.snapshot->bound->lowerBound<=*mip.routeCost+1e-7,"automatic lm exceeds IP");}
+            }
+        }}catch(const std::exception& e){save(s,t,e.what(),20261120);throw std::runtime_error("lm trial="+std::to_string(t)+" "+e.what());}
+    }
+    check(separated>=320,"automatic lm integration not exercised");std::cout<<"seed=20261120 stages=100 configurations=1600 separated="<<separated<<'\n';
+}
+}
+int main(int argc,char** argv){try{const std::string c=argc>1?argv[1]:"";if(c=="matrix")matrix();else if(c=="fixtures")fixtures();else if(c=="random")random();else if(c=="lifecycle")lifecycle();else if(c=="limits")limits();else if(c=="numeric")numericalFixture();else if(c=="phase_one")phaseOne();else if(c=="ng_rebuild")ngRebuild();else if(c=="automatic")automatic();else if(c=="automatic_random")automaticRandom();else if(c=="lm_matrix")lmMatrix();else if(c=="lm_memory")lmMemoryUpdate();else if(c=="lm_automatic")lmAutomatic();else if(c=="lm_random")lmRandom();else if(c=="lm_ng_rebuild")ngRebuild(true);else throw std::runtime_error("unknown case");std::cout<<"PASS "<<c<<" cg_calls="<<cgCalls<<'\n';return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

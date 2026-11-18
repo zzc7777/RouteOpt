@@ -1,5 +1,5 @@
 /* DVRP adaptation of RouteOpt. Copyright (c) 2025 Zhengzhong (Ricky) You.
- * License: GPL-3.0. Reuses DynamicController and DVRP_BpController unchanged. */
+ * License: GPL-3.0. Reuses DynamicController and the shared BP service. */
 #include "simulation_controller.hpp"
 #include "route_opt_macro.hpp"
 #include <algorithm>
@@ -65,7 +65,8 @@ void runLog(std::ostream* log, const BpOptions& o) {
         << " initial_routes=" << (o.nodeCg.addInitialRoutes ? "true" : "false")
         << " heuristic_pricing=" << (o.nodeCg.useHeuristicPricing ? "true" : "false")
         << " light_seconds=" << o.nodeCg.lightTimeLimitSeconds << " heavy_seconds=" << o.nodeCg.heavyTimeLimitSeconds
-        << " light_labels=" << o.nodeCg.lightMaxLabels << " heavy_labels=" << o.nodeCg.heavyMaxLabels << "\n";
+        << " light_labels=" << o.nodeCg.lightMaxLabels << " heavy_labels=" << o.nodeCg.heavyMaxLabels
+        << " cut_mode=" << static_cast<int>(o.nodeCg.cuts.mode) << " cut_scope=" << static_cast<int>(o.nodeCg.cuts.scope) << "\n";
     emit(log,out);
 }
 void stageLog(std::ostream* log, const StageProblem& s, std::optional<double> next) {
@@ -92,6 +93,7 @@ StageBpSummary summarize(const BpResult& b) {
     s.nodesCreated=b.nodesCreated; s.nodesSolved=b.nodesSolved; s.nodesSplit=b.nodesSplit;
     s.nodesPruned=b.nodesPruned; s.nodesInfeasible=b.nodesInfeasible; s.remainingNodes=b.remainingNodes;
     s.pricingCalls=b.pricingCalls; s.pricingStatistics=b.pricingStatistics; s.seconds=b.seconds; s.message=b.message;
+    s.cutStatistics=b.cutStatistics;
     return s;
 }
 void solveLog(std::ostream* log, const BpResult& b, bool accepted) {
@@ -117,6 +119,11 @@ void solveLog(std::ostream* log, const BpResult& b, bool accepted) {
         << " inherited_columns=" << b.inheritedColumns << " catalog_routes=" << b.catalogRoutes
         << " cg_iterations=" << b.cgIterations << " added_columns=" << b.addedColumns
         << " lp_seconds=" << b.lpSeconds << " preparation_seconds=" << b.preparationSeconds
+        << " cut_calls=" << b.cutStatistics.calls << " cut_rounds=" << b.cutStatistics.rounds
+        << " cut_work=" << b.cutStatistics.work << " cut_seconds=" << b.cutStatistics.seconds
+        << " cut_rcc=" << b.cutStatistics.newRcc << " cut_lm=" << b.cutStatistics.newLm
+        << " cut_memory_updates=" << b.cutStatistics.memoryUpdates << " cut_active_peak=" << b.cutStatistics.active
+        << " cut_memory_peak=" << b.cutStatistics.maxMemory << " cut_soft_stops=" << b.cutStatistics.softStops
         << " seconds=" << b.seconds << " message=" << quoted(b.message) << '\n';
     if (b.incumbent) for (const auto& r : b.incumbent->routes) {
         out << "ROUTE stage=" << b.stageId << " start=" << r.startKey << " executed=" << (accepted ? "true" : "false")

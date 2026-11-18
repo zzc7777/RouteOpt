@@ -1,7 +1,7 @@
 /* Copyright (c) 2025 Zhengzhong (Ricky) You. RouteOpt, GPL-3.0.
  * DVRP adaptation of the LP -> pricing -> add-column loop in
  * packages/application/cvrp/src/main/src/cg.cpp. Shared node loop with ng and
- * immutable manual RCC state; automatic cut separation and tree scheduling live elsewhere.
+ * immutable cut state. Cut separation runs only after exact LP closure.
  * The independent test oracle is NOT a dependency of this production file. */
 #include "root_cg_controller.hpp"
 #include "cut_controller.hpp"
@@ -251,6 +251,76 @@ namespace RouteOpt::Application::DVRP {
         }
     }
 
+    namespace {
+        void validateCutOptions(const CutOptions& o) {
+            require(o.mode==CutMode::Off || o.mode==CutMode::Rcc || o.mode==CutMode::LmSrc || o.mode==CutMode::Both,"unknown cut mode");
+            require(o.scope==CutScope::RootOnly || o.scope==CutScope::EveryNode,"unknown cut scope");
+            if(o.mode==CutMode::Off)return;
+            require(std::isfinite(o.rcc.violationTolerance) && o.rcc.violationTolerance>0 &&
+                std::isfinite(o.lm.violationTolerance) && o.lm.violationTolerance>0 &&
+                std::isfinite(o.lm.supportTolerance) && o.lm.supportTolerance>=0,"invalid cut tolerance");
+        }
+        // Candidate discovery and atomic commit share a per-node work counter and hard deadline.
+        // A soft interruption discards an UNCOMMITTED batch; a committed state must be repriced.
+        std::shared_ptr<const CutState> nextCuts(StageSolveSession& session,const RmpLpResult& lp,
+            std::span<const RmpColumn> columns,const CutOptions& o,Clock::time_point deadline,RootCgResult& result) {
+            auto& stats=result.cutStatistics;
+            if(stats.rounds>=o.maxRounds || o.maxUpdatesPerRound==0 || stats.work>=o.maxWorkPerNode)return {};
+            auto budget=[&]{Cuts::SeparationBudget b;b.deadline=deadline;b.maxWork=o.maxWorkPerNode-stats.work;b.maxLibraryBytes=o.maxLibraryBytes;return b;};
+            std::vector<Cuts::CutFamily> families;
+            if(o.mode==CutMode::Rcc || o.mode==CutMode::Both)families.push_back(Cuts::CutFamily::Rcc);
+            if(o.mode==CutMode::LmSrc || o.mode==CutMode::Both)families.push_back(Cuts::CutFamily::LmSrc);
+            // Alternate the first family after a successful batch; no stale mixed-batch commit.
+            if(families.size()==2 && !result.cutRounds.empty() && result.cutRounds.back().updates &&
+                result.cutRounds.back().family==Cuts::CutFamily::Rcc)std::reverse(families.begin(),families.end());
+            for(auto family:families) {
+                if(stats.work>=o.maxWorkPerNode)break;
+                auto& record=result.cutRounds.emplace_back();record.family=family;
+                record.oldRevision=record.newRevision=lp.cuts?lp.cuts->revision:0;
+                ++stats.calls;const auto begin=Clock::now();const auto workBefore=stats.work;
+                std::shared_ptr<const CutState> next;
+                auto process=[&](auto& batch,auto commit) {
+                    stats.work+=batch.statistics.work;record.status=batch.status;record.message=batch.message;
+                    if(batch.status!=Cuts::SeparationStatus::Complete || batch.candidates.empty())return;
+                    std::size_t used=0;
+                    try{next=commit(batch,budget(),&used);}catch(...){stats.work+=used;throw;}
+                    stats.work+=used;record.updates=batch.candidates.size();
+                };
+                try {
+                    if(family==Cuts::CutFamily::Rcc) {
+                        auto options=o.rcc;options.maxNewCuts=std::min(options.maxNewCuts,o.maxUpdatesPerRound);
+                        auto batch=separateRccCuts(session.data(),lp,columns,options,budget());
+                        process(batch,[&](const auto& b,const auto& limit,std::size_t* used){return session.withSeparatedRccCuts(b,lp,columns,limit,used);});
+                    } else {
+                        auto options=o.lm;options.maxUpdates=std::min(options.maxUpdates,o.maxUpdatesPerRound);
+                        auto batch=separateLmSrcCuts(session.data(),lp,columns,options,budget());
+                        process(batch,[&](const auto& b,const auto& limit,std::size_t* used){return session.withSeparatedLmSrcCuts(b,lp,columns,limit,used);});
+                    }
+                } catch(const Cuts::SeparationStop& e) {record.status=e.status;record.message="cut commit interrupted; batch discarded";}
+                  catch(const std::bad_alloc&) {record.status=Cuts::SeparationStatus::ResourceLimit;record.message="cut commit allocation failed";}
+                  catch(const std::exception& e) {record.status=Cuts::SeparationStatus::Error;record.message=e.what();}
+                record.seconds=std::chrono::duration<double>(Clock::now()-begin).count();stats.seconds+=record.seconds;
+                record.work=stats.work-workBefore;
+                if(record.status==Cuts::SeparationStatus::SoftLimit){++stats.softStops;return {};}
+                if(record.status==Cuts::SeparationStatus::Skipped){++stats.skipped;continue;}
+                if(record.status!=Cuts::SeparationStatus::Complete)
+                    throw Stop{record.status==Cuts::SeparationStatus::TimeLimit?RootCgStatus::TimeLimit:
+                        record.status==Cuts::SeparationStatus::ResourceLimit?RootCgStatus::ResourceLimit:RootCgStatus::Error,record.message};
+                if(next) {
+                    require(next!=lp.cuts && next->revision>record.oldRevision,"cut batch made no progress");
+                    record.newRevision=next->revision;++stats.rounds;
+                    for(const auto& c:next->definitions) {
+                        const Cuts::CutDefinition* old=nullptr;
+                        if(lp.cuts)for(const auto& v:lp.cuts->definitions)if(v.id==c.id){old=&v;break;}
+                        if(!old){if(c.family==Cuts::CutFamily::Rcc)++stats.newRcc;else ++stats.newLm;}
+                        else if(c.memory!=old->memory)++stats.memoryUpdates;
+                    }
+                    return next;
+                }
+            }
+            return {};
+        }
+    }
     static RootCgResult solveNode(const StageProblem& s,const BranchContext& context,const RootCgOptions& o,
                                   StageSolveSession* shared,const NodeState* node) {
         const auto began=Clock::now();
@@ -265,6 +335,8 @@ namespace RouteOpt::Application::DVRP {
             result.context=normalizeBranches(s,context);
             nonnegative(o.timeLimitSeconds); nonnegative(o.rmp.timeLimitSeconds); nonnegative(o.pricing.timeLimitSeconds);
             nonnegative(o.absoluteGapTolerance); nonnegative(o.relativeGapTolerance);
+            validateCutOptions(o.cuts);
+            require(o.cuts.mode==CutMode::Off || result.context.strategy!=BranchStrategy::RyanFoster,"RF + cuts is not supported");
             require(o.pricing.level==PricingLevel::Exact,"CG exact fallback must use Exact pricing options");
             if(o.useHeuristicPricing){nonnegative(o.lightTimeLimitSeconds);nonnegative(o.heavyTimeLimitSeconds);}
             require(o.pricing.backend==PricingBackend::PlainLabeling || o.pricing.backend==PricingBackend::BucketGraph,
@@ -276,6 +348,7 @@ namespace RouteOpt::Application::DVRP {
             require(!o.rmp.ng,"CG owns ng domain; configure RootCgOptions.ng instead");
             require(!o.rmp.cuts,"CG owns cut state; use manualRccSets or NodeState.cuts");
             result.cuts=shared->withRccCuts(o.manualRccSets,node?node->cuts:nullptr);
+            result.cutStatistics.inherited=node && node->cuts?node->cuts->definitions.size():0;
             if(result.cuts) {
                 validateCutState(*result.cuts,*shared->data());
                 require(result.context.strategy!=BranchStrategy::RyanFoster,"RF + cuts is not supported");
@@ -429,6 +502,25 @@ namespace RouteOpt::Application::DVRP {
                         level=o.useHeuristicPricing?PricingLevel::Light:PricingLevel::Exact;remaining();continue;
                     }
                 }
+                const bool separationAllowed=o.cuts.mode!=CutMode::Off &&
+                    (o.cuts.scope==CutScope::EveryNode || (node?node->depth==0:result.context.decisions.empty()));
+                if(result.status==RootCgStatus::LpConverged && separationAllowed) {
+                    const auto maxSeconds=std::chrono::duration<double>(Clock::time_point::max()-Clock::now()).count()/2;
+                    const auto deadline=Clock::now()+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(std::min(remaining(),maxSeconds)));
+                    auto next=nextCuts(*shared,lp,rmp.columns(),o.cuts,deadline,result);
+                    if(next) {
+                        std::vector<StageRoute> keep;keep.reserve(rmp.columns().size());
+                        for(const auto& col:rmp.columns()){remaining();keep.push_back(col.route);}
+                        result.cuts=next;ro.cuts=next;
+                        log.action="commit cuts and rebuild Phase-I";log.elapsedSeconds=elapsed();
+                        result.snapshot.reset();result.inheritableRoutes.clear();
+                        result.status=RootCgStatus::Error; // Old closure never describes the new state.
+                        model.reset();remaining();model=shared->makeRmp(result.context,ro);
+                        model->addRoutes(keep);if(o.addInitialRoutes)model->addInitialRoutes();
+                        remember(log);pricing.bindCuts(next);
+                        level=o.useHeuristicPricing?PricingLevel::Light:PricingLevel::Exact;remaining();continue;
+                    }
+                }
                 log.action=result.message; log.elapsedSeconds=elapsed(); remaining(); break;
             }
         } catch (const Stop& e) { result.status=e.status; result.message=e.message; }
@@ -438,6 +530,8 @@ namespace RouteOpt::Application::DVRP {
         catch (const std::exception& e) { result.status=RootCgStatus::Error; result.message=e.what(); }
         // Includes destruction of the local pricing/RMP. Cooperative budget, not hard real-time.
         result.seconds=elapsed();
+        if(result.cuts){result.cutStatistics.active=result.cuts->definitions.size();
+            for(const auto& c:result.cuts->definitions)result.cutStatistics.maxMemory=std::max(result.cutStatistics.maxMemory,c.memory.size());}
         if (std::isfinite(o.timeLimitSeconds) && o.timeLimitSeconds>=0 && result.seconds>=o.timeLimitSeconds
             && (result.status==RootCgStatus::LpConverged || result.status==RootCgStatus::LpInfeasible)) {
             result.status=RootCgStatus::TimeLimit; result.message="root time budget exhausted during result finalization";

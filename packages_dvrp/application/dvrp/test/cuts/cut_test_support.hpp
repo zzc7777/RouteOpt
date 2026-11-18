@@ -34,6 +34,34 @@ inline double costRc(const EnumeratedRoute& r,const RmpDuals& d,const Sets& sets
     for(std::size_t j=0;j<sets.size();++j)result-=internal(r.route,sets[j])*d.cutDuals.at(d.cuts->definitions[j].id);
     return result;
 }
+// A second formulation: split at non-memory customers, then floor each block.
+// No production cutCoefficient/advance/buildMemory or local ID map is called here.
+inline int oracleCut(const StageRoute& r,const CutState& state,const RouteOpt::Cuts::CutDefinition& c) {
+    std::set<int> base,memory;
+    for(int i:c.customers)base.insert(state.data->stage.customers.at(i-1).id);
+    for(int i:c.memory)memory.insert(state.data->stage.customers.at(i-1).id);
+    if(c.family==RouteOpt::Cuts::CutFamily::Rcc)return internal(r,{base.begin(),base.end()});
+    int segment=0,total=0;
+    for(int id:r.customerSequence) {
+        if(!memory.contains(id)){total+=segment/2;segment=0;}
+        else segment+=base.contains(id);
+    }
+    return total+segment/2;
+}
+inline double mixedRc(const EnumeratedRoute& r,const RmpDuals& d) {
+    double rc=NgOracle::rc(r,d);
+    if(d.cuts)for(const auto& c:d.cuts->definitions)rc-=oracleCut(r.route,*d.cuts,c)*d.cutDuals.at(c.id);
+    return rc;
+}
+inline std::vector<RouteOpt::Cuts::LmSrcSpec> lmSpecs(const StageProblem& s,int variant=0) {
+    std::vector<RouteOpt::Cuts::LmSrcSpec> out;
+    for(const auto& base:allSets(s))if(base.size()==1 || base.size()==3) {
+        std::set<int> memory(base.begin(),base.end());
+        for(std::size_t j=0;j<s.customers.size();++j)if((j+variant)%3==0)memory.insert(s.customers[j].id);
+        out.push_back({base,{memory.begin(),memory.end()}});
+    }
+    return out;
+}
 inline std::vector<EnumeratedRoute> universe(const StageProblem& s,const BranchContext& c,
     const std::shared_ptr<const NgState>& ng) {
     if(ng)return walks(*ng,c);

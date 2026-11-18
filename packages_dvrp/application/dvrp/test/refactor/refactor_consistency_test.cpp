@@ -83,10 +83,11 @@ void fixtures(){auto s=base();s.customers={{3,{10,0},1,0,90,0},{8,{10,0},1,0,90,
 }
 // Observational harness compiled against either production version. No oracle supplies columns.
 int performance(int argc,char** argv){
+    const bool cutProfile=argc>1&&std::string(argv[1])=="performance-cuts";
     const bool ngProfile=argc>1&&std::string(argv[1])=="performance-ng";
     const bool layered=ngProfile||(argc>1&&std::string(argv[1])=="performance-layered");
-    const bool scale=argc>1&&(std::string(argv[1])=="performance-scale"||layered);
-    check((!layered&&(argc==6||(scale&&argc==7)))||(layered&&argc==7)||(ngProfile&&argc==11),"performance[-scale|-layered|-ng] file seconds strategy plain|bucket [mode [ngSize rounds heuristic fraction]]");
+    const bool scale=cutProfile||(argc>1&&(std::string(argv[1])=="performance-scale"||layered));
+    check((cutProfile&&argc==8)||(!cutProfile&&((!layered&&(argc==6||(scale&&argc==7)))||(layered&&argc==7)||(ngProfile&&argc==11))),"performance[-scale|-layered|-ng|-cuts] file seconds strategy plain|bucket [mode [scope]]");
     StageProblem s=base();s.originStart.remainingCapacity=0;
     if(std::string(argv[2])=="external20") {
         s.originStart.remainingCapacity=1;
@@ -119,6 +120,11 @@ int performance(int argc,char** argv){
     const auto backend=std::string(argv[5])=="plain"?PricingBackend::PlainLabeling:PricingBackend::BucketGraph;
     BpOptions options(strategy,backend);options.timeLimitSeconds=std::stod(argv[3]);
 #ifndef DVRP_FROZEN_BASELINE
+    if(cutProfile){const std::string cut=argv[6],scope=argv[7];
+        check(cut=="off"||cut=="rcc"||cut=="lm"||cut=="both","unknown cut mode");check(scope=="root"||scope=="tree","unknown cut scope");
+        options.nodeCg.cuts.mode=cut=="off"?CutMode::Off:cut=="rcc"?CutMode::Rcc:cut=="lm"?CutMode::LmSrc:CutMode::Both;
+        options.nodeCg.cuts.scope=scope=="root"?CutScope::RootOnly:CutScope::EveryNode;options.nodeCg.ng.enabled=true;
+    }
     if(ngProfile){const std::string mode=argv[6];check(mode=="ng"||mode=="full","ng/full required");
         options.nodeCg.ng.enabled=true;options.nodeCg.ng.initialSize=mode=="full"?std::max(std::size_t(1),s.customers.size()):8;
         if(argc==11){ // Experiment-only overrides; production defaults and CLI are unchanged.
@@ -179,6 +185,12 @@ int performance(int argc,char** argv){
         <<" registration_seconds="<<registrationSeconds<<" snapshot_seconds="<<snapshotSeconds
         <<" registered_columns="<<registered<<" snapshot_copied_columns="<<copied<<" verified_columns="<<verified
         <<" prepared_columns_peak="<<preparedPeak<<" prepared_row_entries_peak="<<rowEntryPeak;
+    std::cout<<" cut_calls="<<r.cutStatistics.calls<<" cut_rounds="<<r.cutStatistics.rounds<<" cut_work="<<r.cutStatistics.work
+        <<" cut_rcc="<<r.cutStatistics.newRcc<<" cut_lm="<<r.cutStatistics.newLm<<" cut_updates="<<r.cutStatistics.memoryUpdates
+        <<" cut_inherited="<<r.cutStatistics.inherited<<" cut_active_peak="<<r.cutStatistics.active<<" cut_memory_peak="<<r.cutStatistics.maxMemory
+        <<" cut_seconds="<<r.cutStatistics.seconds;
+    std::optional<double> rootLp;if(!r.nodes.empty())rootLp=r.nodes.front().lpObjective;
+    std::cout<<" root_lp="<<number(rootLp);
 #else
     // Old API does not expose graph invocation count; don't invent measurements.
     std::cout<<" graph_builds=null cache_hits=0 inherited_columns=0";
@@ -194,7 +206,7 @@ int performance(int argc,char** argv){
     return r.status==BpStatus::Optimal?0:4;
 }
 }
-int main(int argc,char** argv){try{if(argc>1&&(std::string(argv[1])=="performance"||std::string(argv[1])=="performance-scale"||std::string(argv[1])=="performance-layered"||std::string(argv[1])=="performance-ng"))return performance(argc,argv);check(argc==2,"case required");std::string name=argv[1];
+int main(int argc,char** argv){try{if(argc>1&&(std::string(argv[1])=="performance"||std::string(argv[1])=="performance-scale"||std::string(argv[1])=="performance-layered"||std::string(argv[1])=="performance-ng"||std::string(argv[1])=="performance-cuts"))return performance(argc,argv);check(argc==2,"case required");std::string name=argv[1];
     if(name=="random")randomCases();else if(name=="fixtures")fixtures();else throw std::runtime_error("unknown case");
     std::cout<<"verified BP solves="<<solves<<'\n';return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

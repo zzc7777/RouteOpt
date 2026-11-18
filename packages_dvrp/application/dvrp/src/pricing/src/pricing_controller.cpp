@@ -1,7 +1,7 @@
 /* Copyright (c) 2025 Zhengzhong (Ricky) You. RouteOpt, GPL-3.0.
  * Resource propagation, exact dominance and predecessor recovery adapted from
  * pricing_functors.hpp, dominance.hpp, write_columns_from_pricing.hpp.
- * DVRP: start-specific resources, independent sink, optional ng/manual RCC, stable indices.
+ * DVRP: start-specific resources, independent sink, optional ng/RCC/lm-SRC, stable indices.
  * Stage validation mirrors the independent production RMP boundary. */
 #include "pricing_internal.hpp"
 #include "cut_controller.hpp"
@@ -43,6 +43,18 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
          sourceDistances(p.shared->sourceDistances.at(k.startKey)),
          workspace(memory?*memory:ownedWorkspace),labels(workspace.labels) {
         labels.clear();
+        workspace.lmStates.clear(); // No residue or dual survives a pricing call/start.
+        lmVisits.resize(data.n()+1);
+        if(data.cuts)for(const auto& c:data.cuts->definitions) {
+            budget.check();
+            if(c.family!=Cuts::CutFamily::LmSrc || duals.cutDuals.at(c.id)==0.)continue;
+            const auto slot=lmPenalties.size();
+            lmPenalties.push_back(-duals.cutDuals.at(c.id));
+            for(int j:c.memory) {
+                budget.check();
+                lmVisits.at(j).push_back({slot,std::binary_search(c.customers.begin(),c.customers.end(),j)});
+            }
+        }
         forcedNext.assign(data.n()+2,-1); forcedPrevious.assign(data.n()+2,-1);
         requiredNeighbors.resize(data.n()+2);
         auto rfIndex=[&](RfElement e) {
@@ -104,7 +116,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
     double Work::cutDual(int from,int to) const {
         double sum=0;
         if(data.cuts && from>0 && to<=data.n())for(const auto& c:data.cuts->definitions)
-            if(RCCs::internalConnection(c,from,to))sum=checked(sum+duals.cutDuals.at(c.id));
+            if(c.family==Cuts::CutFamily::Rcc && RCCs::internalConnection(c,from,to))sum=checked(sum+duals.cutDuals.at(c.id));
         return sum;
     }
     bool Work::rfAllowed(const routeOptLong& visited,bool finishing) const {
@@ -147,16 +159,41 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         next.cost=checked(previous.cost+length);
         next.rc=checked(checked(previous.rc+weight*length)-duals.customers.at(c.id)-branchDual(previous.vertex,j));
         if(data.cuts)next.rc=checked(next.rc-cutDual(previous.vertex,j));
+        if(!lmPenalties.empty()) {
+            const auto width=lmPenalties.size(),row=labels.size();
+            if(row>=workspace.lmStates.max_size()/width)
+                throw Interrupted{PricingStatus::ResourceLimit,"lm residue storage limit"};
+            workspace.lmStates.resize((row+1)*width);
+            auto first=workspace.lmStates.begin()+row*width;
+            std::fill(first,first+width,0); // Leaving M resets residue, not accumulated rc.
+            for(const auto& visit:lmVisits.at(j)) {
+                const auto old=residue(previous,visit.cut);
+                first[visit.cut]=visit.base?static_cast<unsigned char>(old^1):old;
+                if(visit.base && old)next.rc=checked(next.rc+lmPenalties[visit.cut]);
+            }
+            next.lmState=row; // insert() consumes the trial row before the next extension.
+        }
         next.visited=visited;next.predecessor=parent;
         return next;
+    }
+    unsigned char Work::residue(const Label& l,std::size_t cut) const {
+        return l.lmState==NO_LABEL?0:workspace.lmStates.at(l.lmState*lmPenalties.size()+cut);
     }
     bool Work::dominates(const Label& a,const Label& b) {
         budget.checkSearch();++stats.dominanceChecks;
         if(a.pendingNext!=b.pendingNext)return false;
         // Preserve the baseline's cheap resource tests BEFORE bitset operations.
-        if(budget.options.level==PricingLevel::Exact)
-            return a.vertex==b.vertex && a.time<=b.time && a.load<=b.load && a.rc<=b.rc
-                && (!data.ng || a.visits<=b.visits) && (a.visited & ~b.visited).none() && (a.visited & rfMask)==(b.visited & rfMask);
+        if(budget.options.level==PricingLevel::Exact) {
+            if(!(a.vertex==b.vertex && a.time<=b.time && a.load<=b.load && a.rc<=b.rc
+                && (!data.ng || a.visits<=b.visits) && (a.visited & ~b.visited).none()
+                && (a.visited & rfMask)==(b.visited & rfMask)))return false;
+            double compensated=a.rc;
+            for(std::size_t c=0;c<lmPenalties.size();++c) {
+                if(residue(a,c)>residue(b,c))compensated=checked(compensated+lmPenalties[c]);
+                if(compensated>b.rc)return false;
+            }
+            return true;
+        }
         // RouteOpt dominance.hpp: LIGHT omits resources/memory, HEAVY omits memory.
         // RF obligations stay identical at ALL levels; expansion validates the selected elementary/ng domain.
         if(a.vertex!=b.vertex || a.rc>b.rc)return false;
@@ -170,6 +207,12 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         if(budget.options.level!=PricingLevel::Exact && labels.size()>=budget.options.heuristicMaxLabels)
             throw HeuristicQuotaReached{};
         const auto id=labels.size();
+        if(!lmPenalties.empty() && l.lmState==NO_LABEL) {
+            if(id>=workspace.lmStates.max_size()/lmPenalties.size())
+                throw Interrupted{PricingStatus::ResourceLimit,"lm residue storage limit"};
+            workspace.lmStates.resize((id+1)*lmPenalties.size(),0);
+            l.lmState=id;
+        }
         labels.push_back(std::move(l));++stats.generatedLabels;
         stats.peakRetainedLabels=std::max(stats.peakRetainedLabels,labels.size());
         return id;

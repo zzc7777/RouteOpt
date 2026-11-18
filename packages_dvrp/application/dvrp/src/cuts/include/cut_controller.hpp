@@ -10,6 +10,9 @@ std::shared_ptr<const CutState> appendRccCuts(std::shared_ptr<const StageData> d
     Cuts::CutId& nextId);
 void validateCutState(const CutState&, const StageData&);
 std::vector<std::pair<Cuts::CutId,int>> evaluateCuts(const CutState&,const StageRoute&);
+int cutCoefficient(const Cuts::CutDefinition&,std::span<const int> localSequence);
+std::shared_ptr<const CutState> appendLmSrcCuts(std::shared_ptr<const StageData>,
+    std::shared_ptr<const CutState>,const std::vector<Cuts::LmSrcSpec>&,Cuts::CutId& nextId);
 void validateCutDuals(const std::shared_ptr<const CutState>&,const RmpDuals&);
 struct RccCutBatch : Cuts::RccSeparationResult {
     std::shared_ptr<const StageData> data;
@@ -21,6 +24,17 @@ RccCutBatch separateRccCuts(std::shared_ptr<const StageData>,const RmpLpResult&,
     std::span<const RmpColumn>,const Cuts::RccSeparationOptions& = {},const Cuts::SeparationBudget& = {});
 std::shared_ptr<const CutState> commitRccBatch(const std::shared_ptr<const StageData>&,
     const RccCutBatch&,const RmpLpResult&,std::span<const RmpColumn>,Cuts::CutId& nextId,
-    const Cuts::SeparationBudget& = {});
+    const Cuts::SeparationBudget& = {},std::size_t* workUsed = nullptr);
+struct LmSrcCutBatch : Cuts::LmSrcSeparationResult {
+    std::shared_ptr<const StageData> data;
+    RmpLpResult sourceLp;
+    std::vector<RmpColumn> sourceColumns;
+    Cuts::LmSrcSeparationOptions options;
+};
+LmSrcCutBatch separateLmSrcCuts(std::shared_ptr<const StageData>,const RmpLpResult&,
+    std::span<const RmpColumn>,const Cuts::LmSrcSeparationOptions& = {},const Cuts::SeparationBudget& = {});
+std::shared_ptr<const CutState> commitLmSrcBatch(const std::shared_ptr<const StageData>&,
+    const LmSrcCutBatch&,const RmpLpResult&,std::span<const RmpColumn>,Cuts::CutId& nextId,
+    const Cuts::SeparationBudget& = {},std::size_t* workUsed = nullptr);
 }
 #endif

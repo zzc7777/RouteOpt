@@ -19,6 +19,7 @@ struct StageBpSummary {
     std::optional<double> lowerBound, upperBound, totalLowerBound, totalUpperBound, absoluteGap, relativeGap;
     std::size_t nodesCreated{}, nodesSolved{}, nodesSplit{}, nodesPruned{}, nodesInfeasible{}, remainingNodes{}, pricingCalls{};
     PricingStatistics pricingStatistics;
+    CutRunStatistics cutStatistics;
     double seconds{};
     std::string message;
 };

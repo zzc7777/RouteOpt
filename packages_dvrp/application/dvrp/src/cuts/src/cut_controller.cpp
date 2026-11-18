@@ -1,6 +1,7 @@
 /* RouteOpt DVRP, GPL-3.0. Multi-start boundary for the internal-set RCC. */
 #include "cut_controller.hpp"
 #include "rcc_controller.hpp"
+#include "lm_src_controller.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -22,14 +23,15 @@ int rhs(const StageData& d,const std::vector<int>& local) {
 void validateCutState(const CutState& s,const StageData& data) {
     require(s.data.get()==&data,"cut belongs to another stage data object");
     require(s.revision>0 && !s.definitions.empty(),"invalid cut revision/empty state");
-    std::set<Cuts::CutId> ids;std::set<std::vector<int>> keys;
+    std::set<Cuts::CutId> ids;std::set<std::pair<Cuts::CutFamily,std::vector<int>>> keys;
     for(const auto& c:s.definitions) {
-        require(c.family==Cuts::CutFamily::Rcc,"unsupported cut family");
+        require(c.family==Cuts::CutFamily::Rcc || c.family==Cuts::CutFamily::LmSrc,"unsupported cut family");
         require(c.id>0 && ids.insert(c.id).second,"invalid/duplicate cut ID");
         require(!c.customers.empty() && std::is_sorted(c.customers.begin(),c.customers.end())
             && std::adjacent_find(c.customers.begin(),c.customers.end())==c.customers.end(),"noncanonical customer set");
-        require(keys.insert(c.customers).second,"duplicate RCC definition");
-        require(c.rhs==rhs(data,c.customers),"RCC RHS must be derived from standard capacity");
+        require(keys.emplace(c.family,c.customers).second,"duplicate cut definition");
+        if(c.family==Cuts::CutFamily::Rcc)require(c.memory.empty() && c.rhs==rhs(data,c.customers),"RCC RHS/memory invalid");
+        else Rank1Cuts::validate(c,data.n());
     }
 }
 std::shared_ptr<const CutState> appendRccCuts(std::shared_ptr<const StageData> data,
@@ -41,7 +43,7 @@ std::shared_ptr<const CutState> appendRccCuts(std::shared_ptr<const StageData> d
     if(previous)next=*previous;
     require(nextId>0,"cut ID counter starts at 1");
     std::set<std::vector<int>> keys;
-    for(const auto& c:next.definitions) {keys.insert(c.customers);require(c.id<nextId,"cut ID counter is stale");}
+    for(const auto& c:next.definitions) {if(c.family==Cuts::CutFamily::Rcc)keys.insert(c.customers);require(c.id<nextId,"cut ID counter is stale");}
     for(const auto& original:sets) {
         std::vector<int> local;local.reserve(original.size());
         for(int id:original) {auto it=data->index.find(id);require(it!=data->index.end(),"unknown customer ID");local.push_back(it->second);}
@@ -62,10 +64,42 @@ std::vector<std::pair<Cuts::CutId,int>> evaluateCuts(const CutState& s,const Sta
     for(int id:route.customerSequence)local.push_back(s.data->index.at(id));
     std::vector<std::pair<Cuts::CutId,int>> out;
     for(const auto& c:s.definitions) {
-        const int value=RCCs::internalCoefficient(c,local);
+        const int value=cutCoefficient(c,local);
         if(value)out.emplace_back(c.id,value);
     }
     return out;
+}
+int cutCoefficient(const Cuts::CutDefinition& c,std::span<const int> local) {
+    if(c.family==Cuts::CutFamily::Rcc)return RCCs::internalCoefficient(c,local);
+    if(c.family==Cuts::CutFamily::LmSrc)return Rank1Cuts::coefficient(c,local);
+    throw std::invalid_argument("unknown cut family");
+}
+std::shared_ptr<const CutState> appendLmSrcCuts(std::shared_ptr<const StageData> data,
+    std::shared_ptr<const CutState> previous,const std::vector<Cuts::LmSrcSpec>& specs,Cuts::CutId& nextId) {
+    require(bool(data),"null lm stage data");if(previous)validateCutState(*previous,*data);
+    if(specs.empty())return previous;
+    CutState next;next.data=data;if(previous)next=*previous;
+    require(nextId>0,"cut ID counter starts at 1");
+    for(const auto& c:next.definitions)require(c.id<nextId,"stale cut ID counter");
+    auto local=[&](const std::vector<int>& original){std::vector<int> ids;
+        for(int id:original){auto it=data->index.find(id);require(it!=data->index.end(),"unknown lm customer ID");ids.push_back(it->second);}
+        std::sort(ids.begin(),ids.end());require(std::adjacent_find(ids.begin(),ids.end())==ids.end(),"duplicate lm customer ID");return ids;};
+    bool changed=false;
+    for(const auto& s:specs) {
+        Cuts::CutDefinition c{0,Cuts::CutFamily::LmSrc,local(s.customers),int(s.customers.size()/2),local(s.memory)};
+        Rank1Cuts::validate(c,data->n());
+        auto found=std::find_if(next.definitions.begin(),next.definitions.end(),[&](const auto& d){return d.family==c.family && d.customers==c.customers;});
+        if(found!=next.definitions.end()) {
+            std::vector<int> joined;std::set_union(c.memory.begin(),c.memory.end(),found->memory.begin(),found->memory.end(),std::back_inserter(joined));
+            if(joined!=found->memory){found->memory=std::move(joined);changed=true;}
+        } else {
+            if(nextId==std::numeric_limits<Cuts::CutId>::max())throw std::overflow_error("cut ID exhausted");
+            c.id=nextId++;next.definitions.push_back(std::move(c));changed=true;
+        }
+    }
+    if(!changed)return previous;
+    if(next.revision==std::numeric_limits<std::size_t>::max())throw std::overflow_error("cut revision exhausted");
+    ++next.revision;return std::make_shared<const CutState>(std::move(next));
 }
 void validateCutDuals(const std::shared_ptr<const CutState>& state,const RmpDuals& d) {
     require(state==d.cuts && d.stamp.cutRevision==(state?state->revision:0),"dual cut state/version mismatch");
@@ -127,7 +161,7 @@ std::vector<std::vector<int>> separationInput(const StageData& data,const RmpLpR
     }
     if(lp.cuts)for(const auto& cut:lp.cuts->definitions) {
         long double value=0;
-        for(std::size_t j=0;j<local.size();++j){work.check();value+=static_cast<long double>(lp.lambda[j])*RCCs::internalCoefficient(cut,local[j]);}
+        for(std::size_t j=0;j<local.size();++j){work.check();value+=static_cast<long double>(lp.lambda[j])*cutCoefficient(cut,local[j]);}
         require(value<=cut.rhs+TOLERANCE,"existing cut not satisfied");
     }
     return local;
@@ -167,9 +201,15 @@ RccCutBatch separateRccCuts(std::shared_ptr<const StageData> data,const RmpLpRes
     result.statistics.work=work.used;result.statistics.accepted=result.candidates.size();
     result.statistics.seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();return result;
 }
+namespace {
+struct CommitWorkReport {
+    Cuts::SeparationWork& work; std::size_t* output;
+    ~CommitWorkReport() {if(output)*output=work.used;}
+};
+}
 std::shared_ptr<const CutState> commitRccBatch(const std::shared_ptr<const StageData>& data,
-    const RccCutBatch& batch,const RmpLpResult& lp,std::span<const RmpColumn> columns,Cuts::CutId& nextId,const Cuts::SeparationBudget& budget) {
-    Cuts::SeparationWork work{budget};work.check();
+    const RccCutBatch& batch,const RmpLpResult& lp,std::span<const RmpColumn> columns,Cuts::CutId& nextId,const Cuts::SeparationBudget& budget,std::size_t* workUsed) {
+    Cuts::SeparationWork work{budget};CommitWorkReport report{work,workUsed};work.check();
     require(data && batch.data==data && batch.status==Cuts::SeparationStatus::Complete,"unusable RCC batch");
     const auto& old=batch.sourceLp;
     require(old.stageId==lp.stageId && old.modelRevision==lp.modelRevision && old.stamp==lp.stamp && old.context==lp.context &&
@@ -180,10 +220,10 @@ std::shared_ptr<const CutState> commitRccBatch(const std::shared_ptr<const Stage
         require(a.id==b.id && a.lpColumn==b.lpColumn && a.cost==b.cost && a.route.startKey==b.route.startKey && a.route.customerSequence==b.route.customerSequence,"different RCC batch columns");
     }
     const auto local=separationInput(*data,lp,columns,work);
-    const auto active=lp.cuts?lp.cuts->definitions.size():0;
+    const auto active=lp.cuts?std::count_if(lp.cuts->definitions.begin(),lp.cuts->definitions.end(),[](const auto& c){return c.family==Cuts::CutFamily::Rcc;}):0;
     require(active<=batch.options.maxActiveCuts && batch.candidates.size()<=batch.options.maxNewCuts && batch.candidates.size()<=batch.options.maxActiveCuts-active,"RCC batch quota exceeded");
     std::vector<std::vector<int>> sets;std::set<std::vector<int>> seen;
-    if(lp.cuts)for(const auto& c:lp.cuts->definitions)seen.insert(c.customers);
+    if(lp.cuts)for(const auto& c:lp.cuts->definitions)if(c.family==Cuts::CutFamily::Rcc)seen.insert(c.customers);
     for(const auto& candidate:batch.candidates) {
         work.check();require(std::is_sorted(candidate.customers.begin(),candidate.customers.end()) &&
             std::adjacent_find(candidate.customers.begin(),candidate.customers.end())==candidate.customers.end() && seen.insert(candidate.customers).second,"noncanonical/duplicate RCC candidate");
@@ -194,5 +234,53 @@ std::shared_ptr<const CutState> commitRccBatch(const std::shared_ptr<const Stage
         sets.emplace_back();for(int i:candidate.customers){work.check();sets.back().push_back(data->stage.customers.at(i-1).id);}
     }
     work.check();auto result=appendRccCuts(data,lp.cuts,sets,nextId);work.check();return result;
+}
+LmSrcCutBatch separateLmSrcCuts(std::shared_ptr<const StageData> data,const RmpLpResult& lp,
+    std::span<const RmpColumn> columns,const Cuts::LmSrcSeparationOptions& o,const Cuts::SeparationBudget& budget) {
+    LmSrcCutBatch out;Cuts::SeparationWork work{budget};const auto began=std::chrono::steady_clock::now();
+    try {
+        work.check();require(bool(data),"null lm separation data");const auto local=separationInput(*data,lp,columns,work);
+        std::vector<Cuts::CutColumnView> views;for(std::size_t j=0;j<local.size();++j){work.check();views.push_back({local[j],lp.lambda[j]});}
+        const auto existing=lp.cuts?std::span<const Cuts::CutDefinition>(lp.cuts->definitions):std::span<const Cuts::CutDefinition>{};
+        static_cast<Cuts::LmSrcSeparationResult&>(out)=Rank1Cuts::separate(data->n(),views,existing,o,work);
+        if(out.status==Cuts::SeparationStatus::Complete){out.data=data;out.sourceLp=lp;out.options=o;
+            for(const auto& c:columns){work.check();out.sourceColumns.push_back(c);}work.check();}
+    }catch(const Cuts::SeparationStop& e){out.status=e.status;out.message="lm snapshot interrupted";}
+     catch(const std::bad_alloc&){out.status=Cuts::SeparationStatus::ResourceLimit;out.message="lm snapshot allocation failed";}
+     catch(const std::exception& e){out.status=Cuts::SeparationStatus::Error;out.message=e.what();}
+    if(out.status!=Cuts::SeparationStatus::Complete){out.candidates.clear();out.sourceColumns.clear();out.data.reset();}
+    out.statistics.work=work.used;out.statistics.accepted=out.candidates.size();
+    out.statistics.seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();return out;
+}
+std::shared_ptr<const CutState> commitLmSrcBatch(const std::shared_ptr<const StageData>& data,const LmSrcCutBatch& batch,
+    const RmpLpResult& lp,std::span<const RmpColumn> columns,Cuts::CutId& nextId,const Cuts::SeparationBudget& budget,std::size_t* workUsed) {
+    Cuts::SeparationWork work{budget};CommitWorkReport report{work,workUsed};work.check();
+    require(data && batch.data==data && batch.status==Cuts::SeparationStatus::Complete,"unusable lm batch");
+    const auto& old=batch.sourceLp;
+    require(old.stageId==lp.stageId && old.modelRevision==lp.modelRevision && old.stamp==lp.stamp && old.context==lp.context &&
+        old.ng==lp.ng && old.cuts==lp.cuts && old.lambda==lp.lambda && old.phase==lp.phase,"stale lm batch LP/domain");
+    require(batch.sourceColumns.size()==columns.size(),"stale lm batch columns");
+    for(std::size_t j=0;j<columns.size();++j){work.check();const auto& a=batch.sourceColumns[j];const auto& b=columns[j];
+        require(a.id==b.id && a.lpColumn==b.lpColumn && a.cost==b.cost && a.route.startKey==b.route.startKey && a.route.customerSequence==b.route.customerSequence,"different lm batch columns");}
+    const auto local=separationInput(*data,lp,columns,work);
+    require(batch.candidates.size()<=batch.options.maxUpdates && std::isfinite(batch.options.violationTolerance) && batch.options.violationTolerance>0,"invalid lm batch options");
+    std::map<std::vector<int>,const Cuts::CutDefinition*> previous;
+    if(lp.cuts)for(const auto& c:lp.cuts->definitions)if(c.family==Cuts::CutFamily::LmSrc)previous[c.customers]=&c;
+    std::size_t active=previous.size();std::set<std::vector<int>> seen;std::vector<Cuts::LmSrcSpec> specs;
+    for(const auto& candidate:batch.candidates) {
+        work.check();const auto& c=candidate.definition;Rank1Cuts::validate(c,data->n());
+        require(seen.insert(c.customers).second && c.memory.size()<=batch.options.maxMemory,"duplicate lm candidate/memory quota");
+        auto found=previous.find(c.customers);
+        if(found!=previous.end()) {const auto& oldCut=*found->second;
+            require(c.id==oldCut.id && c.memory!=oldCut.memory && std::includes(c.memory.begin(),c.memory.end(),oldCut.memory.begin(),oldCut.memory.end()),"lm update shrinks memory or changes ID");
+        } else {require(c.id==0,"new lm candidate already has ID");++active;}
+        long double lhs=0;for(std::size_t j=0;j<local.size();++j){unsigned char residue=0;int count=0;
+            for(int i:local[j]){work.check();count+=Rank1Cuts::advance(c,residue,i);}lhs+=static_cast<long double>(lp.lambda[j])*count;}
+        require(lhs-c.rhs>batch.options.violationTolerance,"lm candidate no longer violated");
+        specs.emplace_back();for(int i:c.customers){work.check();specs.back().customers.push_back(data->stage.customers.at(i-1).id);}
+        for(int i:c.memory){work.check();specs.back().memory.push_back(data->stage.customers.at(i-1).id);}
+    }
+    require(active<=batch.options.maxActiveCuts,"lm active quota exceeded");
+    work.check();auto out=appendLmSrcCuts(data,lp.cuts,specs,nextId);work.check();return out;
 }
 }

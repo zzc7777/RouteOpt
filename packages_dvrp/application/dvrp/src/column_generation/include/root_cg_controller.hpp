@@ -12,11 +12,34 @@ namespace RouteOpt::Application::DVRP {
         LpConverged, LpInfeasible, TimeLimit, ResourceLimit,
         IterationLimit, NumericalUnresolved, Error
     };
+    enum class CutMode { Off, Rcc, LmSrc, Both };
+    enum class CutScope { RootOnly, EveryNode };
+    struct CutOptions {
+        CutMode mode{CutMode::Off};
+        CutScope scope{CutScope::RootOnly};
+        std::size_t maxRounds{3}, maxUpdatesPerRound{8}, maxWorkPerNode{2000000};
+        std::size_t maxLibraryBytes{64*1024*1024};
+        Cuts::RccSeparationOptions rcc;
+        Cuts::LmSrcSeparationOptions lm;
+    };
+    struct CutRunStatistics {
+        std::size_t calls{}, rounds{}, work{}, softStops{}, skipped{};
+        std::size_t newRcc{}, newLm{}, memoryUpdates{}, inherited{}, active{}, maxMemory{};
+        double seconds{}; // Separation plus commit validation, not rebuilding/pricing.
+    };
+    struct CutRoundRecord {
+        Cuts::CutFamily family{Cuts::CutFamily::Rcc};
+        Cuts::SeparationStatus status{Cuts::SeparationStatus::Error};
+        std::size_t oldRevision{}, newRevision{}, updates{}, work{};
+        double seconds{};
+        std::string message;
+    };
     struct RootCgOptions {
         explicit RootCgOptions(PricingBackend backend) { pricing.backend = backend; }
         double timeLimitSeconds{60};
         std::size_t maxIterations{10000}; // Counts LP solves, including Phase-I.
         NgOptions ng;
+        CutOptions cuts;
         RmpOptions rmp;
         PricingOptions pricing;
         bool addInitialRoutes{true};
@@ -77,6 +100,8 @@ namespace RouteOpt::Application::DVRP {
         BranchContext context;
         OptimizationStamp stamp;
         std::shared_ptr<const CutState> cuts;
+        CutRunStatistics cutStatistics;
+        std::vector<CutRoundRecord> cutRounds;
     };
     class DVRP_NodeSolver {
     public:

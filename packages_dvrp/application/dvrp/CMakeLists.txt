@@ -14,6 +14,7 @@ include(CTest)
 include_directories("${CMAKE_CURRENT_SOURCE_DIR}/src/stage/include")
 include_directories("${CMAKE_CURRENT_SOURCE_DIR}/../../common/cuts/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../rounded_cap_cuts/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../rank1_cuts/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/cuts/include")
 
 option(DVRP_BUILD_REFERENCE_SOLVER "Build the small complete-route CPLEX LP/MIP test tool" OFF)
@@ -33,7 +34,8 @@ set(DVRP_BBT_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../branching/bbt/includ
 set(DVRP_BRANCHING_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/branching/src/branching.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ng/src/ng_route.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/cuts/src/cut_controller.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../rounded_cap_cuts/src/rcc_controller.cpp")
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../rounded_cap_cuts/src/rcc_controller.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../rank1_cuts/src/lm_src_controller.cpp")
 include_directories("${CMAKE_CURRENT_SOURCE_DIR}/src/ng/include")
 include_directories("${CMAKE_CURRENT_SOURCE_DIR}/src/branching/include")
 
@@ -128,6 +130,11 @@ if (DVRP_BUILD_PRICING_TESTS)
     endif ()
     add_executable(dvrp_cut_coefficients_test test/cuts/cut_coefficients_test.cpp
         ${DVRP_BRANCHING_SOURCE} ${DVRP_DYNAMIC_SOURCE})
+    add_executable(dvrp_lm_src_test test/cuts/lm_src_test.cpp
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../rank1_cuts/src/lm_src_controller.cpp")
+    foreach(case values memory dominance separation validity)
+        add_test(NAME dvrp_lm_src_${case} COMMAND dvrp_lm_src_test ${case})
+    endforeach()
     add_executable(dvrp_cut_pricing_test test/cuts/cut_pricing_test.cpp ${DVRP_PRICING_SOURCES}
         ${DVRP_DYNAMIC_SOURCE} test/stage_reference/stage_route_enumerator.cpp)
     add_executable(dvrp_cut_separation_test test/cuts/cut_separation_test.cpp
@@ -146,9 +153,13 @@ if (DVRP_BUILD_PRICING_TESTS)
     foreach(case values numeric validity)
         add_test(NAME dvrp_cut_coefficients_${case} COMMAND dvrp_cut_coefficients_test ${case})
     endforeach()
-    foreach(case fixtures random isolation)
+    foreach(case fixtures random isolation lm_random lm_fixtures lm_isolation lm_dominance lm_suffixes)
         add_test(NAME dvrp_cut_pricing_${case} COMMAND dvrp_cut_pricing_test ${case})
         set_tests_properties(dvrp_cut_pricing_${case} PROPERTIES TIMEOUT 600)
+        if(CMAKE_CXX_FLAGS MATCHES "fsanitize=address")
+            # Instrumented exhaustive oracles are not algorithm speed benchmarks.
+            set_tests_properties(dvrp_cut_pricing_${case} PROPERTIES TIMEOUT 1200)
+        endif()
     endforeach()
     add_executable(dvrp_ng_pricing_test test/ng/ng_pricing_test.cpp ${DVRP_PRICING_SOURCES}
         ${DVRP_DYNAMIC_SOURCE} test/stage_reference/stage_route_enumerator.cpp)
@@ -335,6 +346,18 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
         get_target_property(_bp_sources dvrp_bp_solver_test SOURCES)
         list(REMOVE_ITEM _bp_sources test/branch_and_price/bp_solver_test.cpp)
         get_target_property(_bp_includes dvrp_bp_solver_test INCLUDE_DIRECTORIES)
+        add_executable(dvrp_cut_bp_test test/cuts/cut_bp_test.cpp ${_bp_sources} src/simulation/src/simulation_controller.cpp)
+        target_include_directories(dvrp_cut_bp_test PRIVATE ${_bp_includes} src/simulation/include)
+        configure_dvrp_solver_test(dvrp_cut_bp_test)
+        add_executable(dvrp_cut_baseline_test test/cuts/cut_baseline_test.cpp ${_bp_sources})
+        target_include_directories(dvrp_cut_baseline_test PRIVATE ${_bp_includes})
+        configure_dvrp_solver_test(dvrp_cut_baseline_test)
+        add_test(NAME dvrp_cut_baseline COMMAND dvrp_cut_baseline_test)
+        set_tests_properties(dvrp_cut_baseline PROPERTIES TIMEOUT 1200)
+        foreach(case fixtures random boundaries limits dynamic inheritance stopped_dynamic)
+            add_test(NAME dvrp_cut_bp_${case} COMMAND dvrp_cut_bp_test ${case})
+            set_tests_properties(dvrp_cut_bp_${case} PROPERTIES TIMEOUT 1200)
+        endforeach()
         add_executable(dvrp_cg_data_test test/root_cg/cg_data_test.cpp ${_bp_sources} src/simulation/src/simulation_controller.cpp)
         target_include_directories(dvrp_cg_data_test PRIVATE ${_bp_includes} src/simulation/include)
         configure_dvrp_solver_test(dvrp_cg_data_test)
@@ -434,7 +457,8 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
         target_include_directories(dvrp_cut_performance PRIVATE src/column_generation/include src/node/include
             ${DVRP_PRICING_DIR}/include)
         configure_dvrp_solver_target(dvrp_cut_performance)
-        foreach(case matrix fixtures random lifecycle limits numeric phase_one ng_rebuild automatic automatic_random)
+        foreach(case matrix fixtures random lifecycle limits numeric phase_one ng_rebuild automatic automatic_random
+                lm_matrix lm_memory lm_automatic lm_random lm_ng_rebuild)
             add_test(NAME dvrp_cut_cg_${case} COMMAND dvrp_cut_cg_test ${case})
             set_tests_properties(dvrp_cut_cg_${case} PROPERTIES TIMEOUT 900)
         endforeach()

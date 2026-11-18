@@ -1,0 +1,256 @@
+// Independent v4 full-route MIP is the integer oracle, never filtered by production cuts.
+#include "cut_test_support.hpp"
+#include "bp_controller.hpp"
+#include "simulation_controller.hpp"
+#include "cut_dynamic_audit.hpp"
+#include "solver.hpp"
+#include <iostream>
+using namespace CutTest;
+namespace {
+constexpr CutMode modes[]{CutMode::Off,CutMode::Rcc,CutMode::LmSrc,CutMode::Both};
+std::size_t bpCalls{},submitted{},inherited{},ngChanges{};
+void verified(const StageProblem& s,const BpResult& r,const MipReferenceResult& expected) {
+    check(r.solverResources.modelsCreated==r.solverResources.modelsDestroyed,"model leak");
+    if(expected.solution.status==SolveStatus::Infeasible){check(r.status==BpStatus::Infeasible,r.message);return;}
+    check(r.status==BpStatus::Optimal,r.message);
+    check(r.incumbent && r.lowerBound && r.upperBound,"missing certified integer result");
+    close(*r.upperBound,*expected.routeCost);
+    check(*r.lowerBound<=*expected.routeCost+1e-7,"invalid BP lower bound");
+    // Independent route universe membership/cost and exact cover, not the production verifier.
+    auto all=enumerateStage(s);std::map<int,int> coverage,starts;double cost=0;
+    for(const auto& route:r.incumbent->routes){auto it=std::find_if(all.routes().begin(),all.routes().end(),[&](const auto& a){return a.route.startKey==route.startKey && a.route.customerSequence==route.customerSequence;});
+        check(it!=all.routes().end(),"witness absent from independent elementary universe");cost+=it->cost;
+        for(int id:route.customerSequence)++coverage[id];if(route.startKey)++starts[route.startKey];}
+    for(const auto& c:s.customers)check(coverage[c.id]==1,"customer coverage");
+    for(const auto& k:s.externalStarts)check(starts[k.startKey]==1,"external coverage");close(cost,*expected.routeCost);
+}
+double fullCutLp(const StageProblem& s,const RootCgResult& result) {
+    // Elementary sibling fixture: independent full-route matrix and independent cut coefficients.
+    check(!result.ng,"sibling LP oracle is elementary only");
+    struct Owner{RouteOpt::Solver s{};Owner(){s.env=nullptr;s.model=nullptr;}~Owner(){if(s.model)s.freeModel();if(s.env)s.freeEnv();}} owner;
+    auto api=[](int n){check(n==0,"full-cut LP API failure");};auto& solver=owner.s;
+    api(solver.loadEnv(nullptr));api(solver.setEnvOutputFlag(0,true));api(solver.setEnvThreads(1,true));api(solver.setEnvTimeLimit(30));
+    api(solver.newModel("sibling_independent_lp",0,nullptr,nullptr,nullptr,nullptr,nullptr));
+    std::vector<double> rhsValues(s.customers.size()+s.externalStarts.size(),1);
+    std::vector<char> senses(rhsValues.size(),'E');
+    for(const auto& c:result.cuts->definitions){rhsValues.push_back(c.rhs);senses.push_back('L');}
+    std::vector<int> zeros(rhsValues.size());
+    api(solver.addConstraints(int(zeros.size()),0,zeros.data(),nullptr,nullptr,senses.data(),rhsValues.data(),nullptr));
+    std::vector<int> beg,ind;std::vector<double> val,cost;
+    for(const auto& r:universe(s,result.context,nullptr)) {
+        beg.push_back(int(ind.size()));cost.push_back(r.cost);int row=0;
+        auto add=[&](int x){if(x){ind.push_back(row);val.push_back(x);}++row;};
+        for(const auto& c:s.customers)add(covers(r.route,c.id));
+        for(const auto& k:s.externalStarts)add(r.route.startKey==k.startKey);
+        for(const auto& c:result.cuts->definitions)add(oracleCut(r.route,*result.cuts,c));
+    }
+    std::vector<double> lo(cost.size()),hi(cost.size(),RouteOpt::SOLVER_INFINITY);
+    api(solver.addVars(int(cost.size()),int(ind.size()),beg.data(),ind.data(),val.data(),cost.data(),lo.data(),hi.data(),nullptr,nullptr));
+    api(solver.optimize());int raw=0;api(solver.getStatus(&raw));
+    check(RouteOpt::Solver::classifyStatus(raw,false).termination==RouteOpt::SolverTermination::Optimal,"full-cut LP not optimal");
+    double objective=0;api(solver.getObjVal(&objective));return objective;
+}
+void fixtures() {
+    auto s=fractional();auto expected=solveFullMip(enumerateStage(s));
+    for(auto strategy:strategies)for(auto backend:backends)for(auto mode:modes)for(auto scope:{CutScope::RootOnly,CutScope::EveryNode}) {
+        BpOptions o(strategy,backend);o.nodeCg.cuts.mode=mode;o.nodeCg.cuts.scope=scope;
+        auto r=DVRP_BpController{}.solve(s,o);verified(s,r,expected);
+        if(mode==CutMode::Off)check(r.cutStatistics.calls==0,"off did separation");
+        else {check(r.cutStatistics.rounds>0,"automatic cut not submitted");close(*r.nodes[0].lpObjective,40);}
+    }
+}
+void random() {
+    std::mt19937 rng(20261118);
+    for(int trial=0;trial<100;++trial) {
+        auto s=randomStage(rng,trial);const auto expected=solveFullMip(enumerateStage(s));
+        for(auto strategy:strategies)for(auto backend:backends)for(bool ng:{false,true})for(auto mode:modes) {
+            BpOptions o(strategy,backend);o.nodeCg.cuts.mode=mode;
+            o.nodeCg.cuts.scope=trial%2?CutScope::RootOnly:CutScope::EveryNode;
+            o.nodeCg.ng.enabled=ng;o.nodeCg.ng.initialSize=1+trial%2;
+            try {auto r=DVRP_BpController{}.solve(s,o);++bpCalls;verified(s,r,expected);
+                submitted+=r.cutStatistics.rounds;inherited+=r.cutStatistics.inherited;
+                ngChanges+=r.ngAugmentations+r.ngMandatoryAugmentations;
+                if(backend==PricingBackend::PlainLabeling)check(!r.pricingStatistics.graphBuilds,"plain built bucket graph");
+                for(const auto& n:r.nodes){check(n.cutStatistics.rounds<=o.nodeCg.cuts.maxRounds && n.cutStatistics.work<=o.nodeCg.cuts.maxWorkPerNode,"per-node quota reset");
+                    if(o.nodeCg.cuts.scope==CutScope::RootOnly && n.depth)check(n.cutRounds.empty(),"RootOnly separated child");
+                    if(n.parentId && n.cgStatus){auto it=std::find_if(r.nodes.begin(),r.nodes.end(),[&](const auto& p){return p.context.nodeId==*n.parentId;});
+                        check(it!=r.nodes.end() && n.inheritedCuts==it->cuts,"lost parent cut snapshot");}}
+            }catch(const std::exception& e){save(s,trial,e.what());throw std::runtime_error("trial="+std::to_string(trial)+" mode="+std::to_string(int(mode))+" ng="+std::to_string(ng)+" "+e.what());}
+        }
+    }
+    check(bpCalls==6400,"random matrix size");
+}
+void boundaries() {
+    for(auto mode:modes) {
+        BpOptions o(BranchStrategy::StartDirectedArc,PricingBackend::PlainLabeling);o.nodeCg.cuts.mode=mode;
+        auto s=sample();s.customers.clear();verified(s,DVRP_BpController{}.solve(s,o),solveFullMip(enumerateStage(s)));
+        s.externalStarts.clear();verified(s,DVRP_BpController{}.solve(s,o),solveFullMip(enumerateStage(s)));
+        s=sample();s.customers.resize(1);verified(s,DVRP_BpController{}.solve(s,o),solveFullMip(enumerateStage(s)));
+        s.customers[0].dueDate=0;auto r=DVRP_BpController{}.solve(s,o);verified(s,r,solveFullMip(enumerateStage(s)));
+        check(!r.cutStatistics.calls,"separator saw Phase-I artificial mass");
+        o.strategy=BranchStrategy::RyanFoster;check(DVRP_BpController{}.solve(fractional(),o).status==(mode==CutMode::Off?BpStatus::Optimal:BpStatus::Error),"RF cut policy");
+    }
+}
+void inheritance() {
+    // Search a fixed deterministic stream for an actual fractional node AFTER adding a cut.
+    // Save the first witness so this case is not satisfied just by an unused payload field.
+    std::mt19937 rng(20261121);std::optional<StageProblem> fixture;
+    for(int t=0;t<4000 && !fixture;++t) {
+        auto s=sample();s.customers.clear();s.externalStarts.clear();s.originStart.remainingCapacity=3;
+        for(int j=0;j<5;++j)s.customers.push_back({3+j*7,{double(5+rng()%10),double(rng()%10)},1,0,90,0});
+        for(int j=0;j<2;++j)s.externalStarts.push_back({3+j*19,StartKind::External,70+j,{double(rng()%12),double(rng()%8)},double(rng()%12),double(1+rng()%3)});
+        BpOptions o(BranchStrategy::StartDirectedArc,PricingBackend::PlainLabeling);o.nodeCg.cuts.mode=CutMode::LmSrc;
+        o.nodeCg.cuts.maxRounds=1;o.nodeCg.cuts.maxUpdatesPerRound=1;
+        auto r=DVRP_BpController{}.solve(s,o);check(r.status==BpStatus::Optimal,r.message);
+        if(r.cutStatistics.inherited){fixture=s;std::cout<<"inheritance_fixture_trial="<<t<<'\n';}
+    }
+    check(fixture.has_value(),"no actual inherited cut exercised");const auto& s=*fixture;auto expected=solveFullMip(enumerateStage(s));
+    std::size_t inheritedNodes=0,childUpdates=0;
+    for(auto strategy:strategies)for(auto backend:backends)for(auto scope:{CutScope::RootOnly,CutScope::EveryNode})for(bool ng:{false,true}) {
+        BpOptions o(strategy,backend);o.nodeCg.cuts.mode=CutMode::LmSrc;o.nodeCg.cuts.scope=scope;
+        o.nodeCg.cuts.maxRounds=1;o.nodeCg.cuts.maxUpdatesPerRound=1;o.nodeCg.ng.enabled=ng;o.nodeCg.ng.initialSize=1;
+        auto r=DVRP_BpController{}.solve(s,o);verified(s,r,expected);
+        for(const auto& n:r.nodes)if(n.parentId && n.cgStatus) {
+            auto parent=std::find_if(r.nodes.begin(),r.nodes.end(),[&](const auto& p){return p.context.nodeId==*n.parentId;});
+            check(parent!=r.nodes.end() && n.inheritedCuts==parent->cuts,"parent immutable state lost");
+            if(n.inheritedCuts){++inheritedNodes;for(const auto& old:n.inheritedCuts->definitions) {
+                check(n.cuts!=nullptr,"inherited cuts disabled");auto found=std::find_if(n.cuts->definitions.begin(),n.cuts->definitions.end(),[&](const auto& v){return v.id==old.id;});
+                check(found!=n.cuts->definitions.end() && std::includes(found->memory.begin(),found->memory.end(),old.memory.begin(),old.memory.end()),"inherited cut shrunk/deleted");}}
+            if(scope==CutScope::RootOnly)check(n.cutRounds.empty() && n.cuts==n.inheritedCuts,"RootOnly modified child state");
+            else childUpdates+=n.cutStatistics.rounds;
+        }
+    }
+    check(inheritedNodes>0,"cut inheritance not exercised");
+    check(childUpdates>0,"EveryNode did not add a child cut");
+    // One shared session; children are solved left/right/left and right/left, warm and cold.
+    StageSolveSession session(s);NodeState root{{0,BranchStrategy::StartDirectedArc,{}}};
+    RootCgOptions o(PricingBackend::BucketGraph);o.cuts.mode=CutMode::LmSrc;o.cuts.scope=CutScope::EveryNode;
+    o.cuts.maxRounds=1;o.cuts.maxUpdatesPerRound=1;
+    auto parent=DVRP_NodeSolver{}.solve(session,root,o);check(parent.status==RootCgStatus::LpConverged && parent.cuts,parent.message);
+    auto choice=selectCandidate(s,parent.context,parent.snapshot->lp,parent.snapshot->columns);
+    check(choice.status==BranchSelectionStatus::CandidateFound,"fixture root must branch");
+    auto children=makeChildren(s,parent.context,choice,7,8);const auto old=parent.cuts->definitions;std::map<int,double> values;
+    for(bool automatic:{true,false})for(int side:{0,1,0,1,0})for(bool warm:{false,true}) {
+        o.cuts.mode=automatic?CutMode::LmSrc:CutMode::Off;
+        NodeState node{side?children.second:children.first,warm?parent.inheritableRoutes:std::vector<RouteId>{},parent.ng,parent.cuts,1};
+        auto r=DVRP_NodeSolver{}.solve(session,node,o);check(r.status==RootCgStatus::LpConverged,r.message);
+        close(*r.snapshot->lp.objective,fullCutLp(s,r));
+        // New cuts may differ under degenerate LPs. Compare cold/warm values only with SAME cuts.
+        if(!automatic){check(r.cuts==parent.cuts,"off lost inherited cuts");auto [it,inserted]=values.emplace(side,*r.snapshot->lp.objective);if(!inserted)close(*r.snapshot->lp.objective,it->second);}
+        check(parent.cuts->definitions.size()==old.size(),"child appended to parent state");
+        for(std::size_t i=0;i<old.size();++i)check(parent.cuts->definitions[i].memory==old[i].memory,"child enlarged parent memory");
+    }
+    std::cout<<"inherited_nodes="<<inheritedNodes<<" child_updates="<<childUpdates<<'\n';
+}
+void limits() {
+    auto s=fractional();const auto expected=solveFullMip(enumerateStage(s));
+    BpOptions base(BranchStrategy::StartDirectedArc,PricingBackend::PlainLabeling);base.nodeCg.cuts.mode=CutMode::Both;
+    for(int kind=0;kind<9;++kind){auto o=base;
+        if(kind==0)o.nodeCg.cuts.maxRounds=0;
+        if(kind==1)o.nodeCg.cuts.maxUpdatesPerRound=0;
+        if(kind==2)o.nodeCg.cuts.maxWorkPerNode=0;
+        if(kind==3)o.nodeCg.cuts.maxWorkPerNode=1;
+        if(kind==4)o.nodeCg.cuts.rcc.maxActiveCuts=o.nodeCg.cuts.lm.maxActiveCuts=0;
+        if(kind==5){o.nodeCg.cuts.mode=CutMode::LmSrc;o.nodeCg.cuts.lm.maxMemory=1;}
+        if(kind==6)o.nodeCg.cuts.maxRounds=1;
+        if(kind==7)o.nodeCg.cuts.maxUpdatesPerRound=1;
+        if(kind==8)o.inheritParentRoutes=false;
+        auto r=DVRP_BpController{}.solve(s,o);verified(s,r,expected);
+        for(const auto& n:r.nodes)check(n.cutStatistics.work<=o.nodeCg.cuts.maxWorkPerNode,"work quota overflow");
+        if(kind<=5)check(r.cutStatistics.rounds==0,"soft limit still submitted cut");
+    }
+    for(int kind=0;kind<7;++kind){auto o=base;
+        if(kind==0)o.timeLimitSeconds=0;
+        if(kind==1)o.nodeCg.maxIterations=0;
+        if(kind==2)o.nodeCg.pricing.maxLabels=0;
+        if(kind==3)o.maxNodes=0;
+        if(kind==4)o.maxCatalogRoutes=0;
+        if(kind==5){o.nodeCg.pricing.backend=PricingBackend::BucketGraph;o.nodeCg.pricing.maxGraphNodes=0;}
+        if(kind==6)o.nodeCg.cuts.maxLibraryBytes=0;
+        auto r=DVRP_BpController{}.solve(s,o);check(r.status!=BpStatus::Optimal && r.status!=BpStatus::Infeasible,"hard failure claimed proof");
+        if(r.lowerBound)check(*r.lowerBound<=*expected.routeCost+1e-7,"interrupted bound invalid");
+        verified(s,DVRP_BpController{}.solve(s,base),expected);
+    }
+    // Deterministic interruption AFTER the first committed cut but BEFORE repricing.
+    RootCgOptions o(PricingBackend::PlainLabeling);o.cuts.mode=CutMode::LmSrc;
+    auto done=DVRP_RootCgController{}.solve(s,o);check(done.status==RootCgStatus::LpConverged,done.message);
+    BpDetail::validateConverged(s,done);
+    for(int kind=0;kind<4;++kind) {
+        auto stale=done;auto copy=std::make_shared<const CutState>(*done.cuts);
+        if(kind==0)stale.cuts=copy;
+        if(kind==1)stale.snapshot->lp.cuts=copy;
+        if(kind==2)stale.snapshot->bound->cuts=copy;
+        if(kind==3)stale.snapshot->lp.duals->cuts=copy;
+        bool refused=false;try{BpDetail::validateConverged(s,stale);}catch(const std::exception&){refused=true;}
+        check(refused,"same revision foreign cut snapshot accepted at BP boundary");
+    }
+    auto it=std::find_if(done.iterations.begin(),done.iterations.end(),[](const auto& l){return l.action=="commit cuts and rebuild Phase-I";});
+    check(it!=done.iterations.end(),"no committed cut iteration");o.maxIterations=it->iteration;
+    auto stopped=DVRP_RootCgController{}.solve(s,o);check(stopped.status==RootCgStatus::IterationLimit && !stopped.snapshot && stopped.cuts,"stale closed snapshot survived commit");
+    check(stopped.retainedLowerBound && *stopped.retainedLowerBound<=40,"valid scalar lost");
+}
+void dynamic() {
+    using Input=std::vector<std::vector<double>>;
+    const Input three{{0,0,0,0,0,1000,0,0},{1,10,0,10,0,900,20,0},{2,12,0,10,0,900,0,5},{3,14,0,10,0,900,0,15}};
+    const Input clustered{{0,0,0,0,0,1000,0,0},{1,10,0,1,0,900,20,0},{2,10,0,1,0,900,20,0},{3,10,0,1,0,900,20,0},{4,12,0,1,0,900,0,5},{5,14,0,1,0,900,0,15}};
+    for(int example=0;example<2;++example)for(auto strategy:strategies)for(auto backend:backends)for(bool ng:{false,true})for(auto mode:modes) {
+        const auto& data=example?clustered:three;const double cap=example?2:100;
+        BpOptions o(strategy,backend);o.nodeCg.cuts.mode=mode;o.nodeCg.cuts.scope=CutScope::EveryNode;o.nodeCg.ng.enabled=ng;o.nodeCg.ng.initialSize=1;
+        std::size_t calls=0,rounds=0;
+        auto run=SimulationDetail::runWithSolver(DynamicController(data,cap),o,[&](const StageProblem& stage,const BpOptions& options){
+            auto r=DVRP_BpController{}.solve(stage,options);verified(stage,r,solveFullMip(enumerateStage(stage)));++calls;rounds+=r.cutStatistics.rounds;
+            check(r.nodes.front().inheritedCuts==nullptr,"cross-stage cuts reused");return r;});
+        check(run.status==SimulationStatus::Completed && calls==3,run.message);
+        auditDynamic(data,cap,run);
+        if(!example)close(run.finalState.cumulativeActualDistance,28);
+        if(example && mode!=CutMode::Off)check(rounds>0,"dynamic did not exercise cuts");
+        // Replay committed routes in a fresh state machine, and independently check each phase by MIP above.
+        DynamicController replay(data,cap);
+        for(const auto& record:run.stages){replay.acceptSolution(record.solution);if(auto next=replay.nextEventTime())replay.advanceTo(*next);else replay.finish();}
+        close(replay.state().cumulativeActualDistance,run.finalState.cumulativeActualDistance);
+    }
+}
+void stoppedDynamic() {
+    std::vector<std::vector<double>> data{{0,0,0,0,0,1000,0,0},{1,10,0,1,0,900,20,0},{2,10,0,1,0,900,20,0},{3,10,0,1,0,900,20,0},{4,12,0,1,0,900,0,5}};
+    BpOptions o(BranchStrategy::StartDirectedArc,PricingBackend::PlainLabeling);o.nodeCg.cuts.mode=CutMode::LmSrc;
+    for(bool keep:{false,true}) {
+        auto r=SimulationDetail::runWithSolver(DynamicController(data,2),o,[&](const StageProblem& s,const BpOptions& options){
+            auto b=DVRP_BpController{}.solve(s,options);check(b.status==BpStatus::Optimal,b.message);
+            check(b.cutStatistics.rounds>0,"forced timeout must follow actual cut work");b.status=BpStatus::TimeLimit;
+            if(!keep){b.incumbent.reset();b.upperBound.reset();b.totalUpperBound.reset();b.absoluteGap.reset();b.relativeGap.reset();}return b;});
+        check(r.status==SimulationStatus::StoppedTimeLimit && r.stoppedBp && r.stoppedBp->status==BpStatus::TimeLimit,"timeout policy");
+        close(r.finalState.cumulativeActualDistance,0);check(r.finalState.servedCustomerIds.empty(),"failed stage partially executed");
+        if(keep)check(r.stoppedBp->incumbent.has_value(),"incumbent dropped");
+    }
+    auto broken=o;broken.nodeCg.cuts.maxLibraryBytes=0;broken.nodeCg.cuts.mode=CutMode::Rcc;
+    auto r=DVRP_SimulationController{}.run(DynamicController(data,2),broken);
+    check(r.status==SimulationStatus::StoppedError && r.stoppedByBp==BpStatus::ResourceLimit,"real separation resource failure not propagated");
+    close(r.finalState.cumulativeActualDistance,0);
+}
+int dynamicPerformance(int argc,char** argv) {
+    check(argc==9,"performance-dynamic input n seconds plain|bucket off|rcc|lm|both root|tree log");
+    std::ifstream in(argv[2]);check(bool(in),"dynamic input missing");const auto n=std::stoul(argv[3]);check(n>0&&n<=100,"prefix guard");
+    std::vector<std::vector<double>> data;double capacity=0;std::string line;
+    while(std::getline(in,line)){std::istringstream row(line);std::vector<double> v;double x;while(row>>x)v.push_back(x);
+        if(v.size()==2)capacity=v[1];else if(v.size()==8&&v[0]<=n)data.push_back(v);}
+    check(data.size()==n+1,"missing prefix");
+    BpOptions o(BranchStrategy::StartDirectedArc,std::string(argv[5])=="plain"?PricingBackend::PlainLabeling:PricingBackend::BucketGraph);
+    o.timeLimitSeconds=o.nodeCg.timeLimitSeconds=o.nodeCg.rmp.timeLimitSeconds=o.nodeCg.pricing.timeLimitSeconds=std::stod(argv[4]);
+    o.nodeCg.ng.enabled=true;const std::string mode=argv[6],scope=argv[7];
+    check(mode=="off"||mode=="rcc"||mode=="lm"||mode=="both","cut mode");check(scope=="root"||scope=="tree","cut scope");
+    o.nodeCg.cuts.mode=mode=="off"?CutMode::Off:mode=="rcc"?CutMode::Rcc:mode=="lm"?CutMode::LmSrc:CutMode::Both;
+    o.nodeCg.cuts.scope=scope=="root"?CutScope::RootOnly:CutScope::EveryNode;
+    std::ofstream log(argv[8]);check(bool(log),"dynamic log");
+    auto r=DVRP_SimulationController{}.run(DynamicController(data,capacity,"c3_performance"),o,&log);
+    if(r.status==SimulationStatus::Completed)auditDynamic(data,capacity,r);
+    else check(r.status==SimulationStatus::StoppedTimeLimit||r.status==SimulationStatus::StoppedError,r.message);
+    std::size_t ext=0;for(const auto& s:r.stages)ext=std::max(ext,s.problem.externalStarts.size());
+    log<<"AUDIT status="<<simulationStatusName(r.status)<<" stages="<<r.stages.size()<<" max_external="<<ext<<" seconds="<<r.seconds
+       <<" actual="<<r.finalState.cumulativeActualDistance<<" verified="<<(r.status==SimulationStatus::Completed)<<'\n';
+    return r.status==SimulationStatus::Completed?0:4;
+}
+}
+int main(int argc,char** argv){try{if(argc>1&&std::string(argv[1])=="performance-dynamic")return dynamicPerformance(argc,argv);check(argc==2,"case required");std::string name=argv[1];
+    if(name=="fixtures")fixtures();else if(name=="random")random();else if(name=="boundaries")boundaries();else if(name=="limits")limits();else if(name=="dynamic")dynamic();else if(name=="inheritance")inheritance();else if(name=="stopped_dynamic")stoppedDynamic();else throw std::runtime_error("unknown case");
+    std::cout<<"PASS "<<name<<" bp_calls="<<bpCalls<<" cut_rounds="<<submitted<<" inherited="<<inherited<<" ng_changes="<<ngChanges<<'\n';return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

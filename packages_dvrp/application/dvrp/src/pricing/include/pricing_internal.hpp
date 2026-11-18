@@ -55,6 +55,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         double time{}, load{}, rc{}, cost{};
         routeOptLong visited;
         std::size_t predecessor{NO_LABEL};
+        std::size_t lmState{NO_LABEL}; // Row in the workspace's flat, stable-index residue array.
         bool active{true}, extended{false};
     };
     struct Bucket {
@@ -76,6 +77,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
     };
     struct SearchWorkspace {
         std::vector<Label> labels;
+        std::vector<unsigned char> lmStates;
         std::vector<Bucket> buckets;
         std::vector<std::vector<std::size_t>> vertexLabels;
         std::deque<std::size_t> pending;
@@ -95,6 +97,10 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         double bestRc{INF}, bestCost{};
         struct FinishedLabel { std::size_t id; double cost, rc; };
         std::vector<FinishedLabel> negativeLabels;
+        std::vector<double> lmPenalties;
+        struct LmVisit { std::size_t cut; bool base; };
+        std::vector<std::vector<LmVisit>> lmVisits;
+        unsigned char residue(const Label& label,std::size_t cut) const;
         // Compiled per-start rules. RF external truth is constant (-1=true,-2=false).
         struct RfRule { int first, second; bool together; };
         std::vector<RfRule> rfRules;

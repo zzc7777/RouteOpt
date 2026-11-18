@@ -13,6 +13,7 @@ struct NodeState {
     std::vector<RouteId> seedRoutes;
     std::shared_ptr<const NgState> ng;
     std::shared_ptr<const CutState> cuts;
+    std::size_t depth{}; // Tree depth, not node ID; RootOnly still enforces inherited cuts.
 };
 struct RouteCatalogLimit : std::runtime_error { RouteCatalogLimit():std::runtime_error("stage route catalog limit"){} };
 class StageSolveSession {
@@ -29,7 +30,11 @@ public:
     std::shared_ptr<const CutState> withRccCuts(const std::vector<std::vector<int>>& customerSets,
         std::shared_ptr<const CutState> previous = {});
     std::shared_ptr<const CutState> withSeparatedRccCuts(const RccCutBatch&,const RmpLpResult&,
-        std::span<const RmpColumn>,const Cuts::SeparationBudget& = {});
+        std::span<const RmpColumn>,const Cuts::SeparationBudget& = {},std::size_t* workUsed = nullptr);
+    std::shared_ptr<const CutState> withLmSrcCuts(const std::vector<Cuts::LmSrcSpec>&,
+        std::shared_ptr<const CutState> previous = {});
+    std::shared_ptr<const CutState> withSeparatedLmSrcCuts(const LmSrcCutBatch&,const RmpLpResult&,
+        std::span<const RmpColumn>,const Cuts::SeparationBudget& = {},std::size_t* workUsed = nullptr);
     std::size_t routeCount() const {return routes_.size();}
     double preparationSeconds() const {return preparationSeconds_;}
     std::shared_ptr<const SolverResourceStatistics> resources() const {return environment_->statistics();}

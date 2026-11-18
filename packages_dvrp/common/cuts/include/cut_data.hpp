@@ -8,12 +8,14 @@
 #include <vector>
 namespace RouteOpt::Cuts {
 using CutId = std::size_t; // Stage-session identity, NEVER an LP row index. Zero is reserved.
-enum class CutFamily { Rcc };
+enum class CutFamily { Rcc, LmSrc };
 struct CutDefinition {
     CutId id{};
     CutFamily family{CutFamily::Rcc};
     std::vector<int> customers; // Sorted, unique LOCAL indices 1..n; no source/return.
     int rhs{};
+    std::vector<int> memory; // LmSrc only: canonical C subset M subset customers.
+    int numerator{1}, denominator{2}; // C2 supports unit multipliers / 2 only.
 };
 struct CutColumnView { std::span<const int> customers; double weight{}; };
 enum class SeparationStatus { Complete, Skipped, SoftLimit, TimeLimit, ResourceLimit, Error };
@@ -46,6 +48,18 @@ struct SeparationStatistics {
 struct RccSeparationResult {
     SeparationStatus status{SeparationStatus::Error};
     std::vector<RccCandidate> candidates;
+    SeparationStatistics statistics;
+    std::string message;
+};
+struct LmSrcSpec { std::vector<int> customers, memory; }; // IDs interpreted at the API boundary.
+struct LmSrcSeparationOptions {
+    std::size_t maxCandidates{256}, maxUpdates{8}, maxActiveCuts{16}, maxMemory{32};
+    double violationTolerance{1e-6}, supportTolerance{1e-8};
+};
+struct LmSrcCandidate { CutDefinition definition; double violation{}; };
+struct LmSrcSeparationResult {
+    SeparationStatus status{SeparationStatus::Error};
+    std::vector<LmSrcCandidate> candidates;
     SeparationStatistics statistics;
     std::string message;
 };

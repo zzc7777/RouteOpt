@@ -2,11 +2,13 @@
 
 > 状态：已完成（DVRP功能及对照验证通过；原版回归状态单列于报告）
 >
-> 最后更新：2026-11-15；无ng冻结对照：`93f0c08`
+> 最后更新：2026-11-18；无ng冻结对照：`93f0c08`
 
 ## 1. 能力与启用方式
 
 四种弧策略、普通标签和桶图共用一套可选ng定价。默认仍为原来的elementary；RF不支持ng，误配返回Error。不改变reader、CLI、v4阶段接口或动态执行规则。
+
+[C3割调度](DVRP生产割调度模块.md)已可与ng共用：ng记忆控制路线域，lm记忆控制割系数，二者不是同一对象。节点先处理已有ng加强，再尝试割分离；任一变化都重建模型并作废旧闭合证明，不重新授予节点时限或分离额度。继承与动态闭环实测见[C3报告](DVRP生产割调度验证与速度结果.md)，默认ng/cuts仍各自关闭。
 
 ```cpp
 BpOptions options(BranchStrategy::StartDirectedArc, PricingBackend::BucketGraph);

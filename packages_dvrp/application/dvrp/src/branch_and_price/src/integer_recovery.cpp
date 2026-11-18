@@ -77,7 +77,8 @@ void validateConverged(const StageProblem& s,const RootCgResult& r) {
     require(p.stageId==s.stageId&&p.context==r.context&&p.phase==RmpPhase::Cost&&p.status==RmpLpStatus::OptimalRmp
         &&p.objective&&p.artificialSum&&std::abs(*p.artificialSum)<=TOLERANCE,"invalid real LP");
     require(b.stageId==s.stageId&&b.context==r.context&&b.modelRevision==p.modelRevision&&b.phase==RmpPhase::Cost
-        &&b.stamp==p.stamp&&p.duals
+        &&b.stamp==p.stamp&&p.duals && b.cuts==p.cuts && p.cuts==r.cuts && p.duals->cuts==p.cuts
+        &&p.stamp.cutRevision==(p.cuts?p.cuts->revision:0)
         &&b.rowCount==s.customers.size()+s.externalStarts.size()+p.duals->branches.size(),"stale node bound");
     require(near(b.rmpObjective,*p.objective)&&finite(b.gap)>=0&&finite(b.lowerBound)<=b.rmpObjective
         &&near(b.gap,b.rmpObjective-b.lowerBound),"inconsistent node bound");

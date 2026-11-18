@@ -1,6 +1,6 @@
 /* Copyright (c) 2025 Zhengzhong (Ricky) You. RouteOpt, GPL-3.0.
  * Adapted from packages/branching/bbt/include/workflow.hpp: pricing, branch,
- * children, bounds. No cuts/BKF/MIP. Node LPs use the existing DVRP CG service. */
+ * children, bounds. Optional cuts use the same node CG service; no BKF/MIP. */
 #include "bp_controller.hpp"
 #include "bbt_controller.hpp"
 #include "route_opt_macro.hpp"
@@ -85,7 +85,8 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
         nonnegative(o.nodeCg.absoluteGapTolerance); nonnegative(o.nodeCg.relativeGapTolerance);
         require(o.strategy==BranchStrategy::RyanFoster||isArcStrategy(o.strategy),"choose RF or a supported arc strategy");
         require(!o.nodeCg.ng.enabled || isArcStrategy(o.strategy),"RF + ng is not supported");
-        require(o.nodeCg.manualRccSets.empty() && !o.nodeCg.rmp.cuts,"C0 manual RCC is a root/node CG interface; BP cut integration is not enabled yet");
+        require(o.nodeCg.manualRccSets.empty() && !o.nodeCg.rmp.cuts,"BP owns cut state; configure nodeCg.cuts instead of manual cuts");
+        require(o.nodeCg.cuts.mode==CutMode::Off || isArcStrategy(o.strategy),"RF + cuts is not supported");
         require(result.backend==PricingBackend::PlainLabeling||result.backend==PricingBackend::BucketGraph,"unknown pricing backend");
         require(result.backend!=PricingBackend::BucketGraph||o.nodeCg.pricing.bucketCount>0,"bucketCount must be positive");
         tree.emplace(); tree->addRoot(NodeState{BranchContext{0,o.strategy,{}},{}},0); result.nodesCreated=1;
@@ -105,6 +106,7 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
             require(node.id==node.payload.context.nodeId,"tree/context node identity mismatch");
             auto& log=result.nodes.emplace_back(); log.context=node.payload.context; log.parentId=node.parentId;
             log.depth=node.depth; log.inheritedLowerBound=node.lowerBound;
+            log.inheritedCuts=node.payload.cuts;
             const auto nodeBegan=Clock::now();
             auto logTime=[&]{log.seconds=std::chrono::duration<double>(Clock::now()-nodeBegan).count();};
             if(result.upperBound&&node.lowerBound>=*result.upperBound-tolerance(*result.upperBound,o)) {
@@ -118,6 +120,11 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
             add(result.inheritedColumns,cg.inheritedColumns);
             add(result.ngAugmentations,cg.ngAugmentations);add(result.ngMandatoryAugmentations,cg.ngMandatoryAugmentations);
             add(result.ngFullFallbacks,cg.ngFullFallbacks);add(result.ngFilteredColumns,cg.ngFilteredColumns);
+            log.cuts=cg.cuts;log.cutStatistics=cg.cutStatistics;log.cutRounds=std::move(cg.cutRounds);
+            auto& cs=result.cutStatistics;const auto& ns=cg.cutStatistics;
+            add(cs.calls,ns.calls);add(cs.rounds,ns.rounds);add(cs.work,ns.work);add(cs.softStops,ns.softStops);add(cs.skipped,ns.skipped);
+            add(cs.newRcc,ns.newRcc);add(cs.newLm,ns.newLm);add(cs.memoryUpdates,ns.memoryUpdates);add(cs.inherited,ns.inherited);
+            cs.active=std::max(cs.active,ns.active);cs.maxMemory=std::max(cs.maxMemory,ns.maxMemory);cs.seconds+=ns.seconds;
             log.cgStatus=cg.status; log.iterations=std::move(cg.iterations); logTime();
             for(const auto& it:log.iterations) {
                 add(result.cgIterations,1);add(result.addedColumns,it.addedColumns);result.lpSeconds+=it.lpSeconds;
@@ -167,8 +174,8 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
             const auto [leftId,rightId]=tree->nextChildIds();
             auto children=makeChildren(s,node.payload.context,selection,leftId,rightId);
             log.candidate=selection.selected; remaining();
-            tree->replaceActive(NodeState{std::move(children.first),o.inheritParentRoutes?cg.inheritableRoutes:std::vector<RouteId>{},cg.ng},
-                                NodeState{std::move(children.second),o.inheritParentRoutes?cg.inheritableRoutes:std::vector<RouteId>{},cg.ng});
+            tree->replaceActive(NodeState{std::move(children.first),o.inheritParentRoutes?cg.inheritableRoutes:std::vector<RouteId>{},cg.ng,cg.cuts,node.depth+1},
+                                NodeState{std::move(children.second),o.inheritParentRoutes?cg.inheritableRoutes:std::vector<RouteId>{},cg.ng,cg.cuts,node.depth+1});
             add(result.nodesCreated,2); ++result.nodesSplit; log.action="branch into two restricted CG nodes"; logTime();
         }
     } catch(const Stop& e) { result.status=e.status; result.message=e.why; }
