@@ -1,0 +1,200 @@
+#include "cut_test_support.hpp"
+#include "root_cg_controller.hpp"
+#include "bp_controller.hpp"
+#include "solver.hpp"
+#include <iostream>
+using namespace CutTest;
+using namespace RouteOpt;
+namespace RouteOpt::Application::DVRP::RootCgDetail {
+    RootCgBound computeBound(const StageProblem&,const RmpLpResult&,const PricingResult&);
+    void validatePricingResult(const StageProblem&,const RmpLpResult&,const PricingResult&,PricingBackend);
+}
+namespace RouteOpt::Application::DVRP::RmpDetail {double feasibleCutDual(double);}
+namespace {
+std::size_t cgCalls=0;
+void api(int code){check(code==0,"oracle CPLEX API code="+std::to_string(code));}
+struct Owner{Solver s{};Owner(){s.env=nullptr;s.model=nullptr;}~Owner(){if(s.model)s.freeModel();if(s.env)s.freeEnv();}};
+std::optional<double> full(const StageProblem& s,const BranchContext& ctx,const std::shared_ptr<const NgState>& ng,
+    const Sets& sets,bool phaseOne=false) {
+    const auto routes=universe(s,ctx,ng);
+    const std::size_t ne=s.customers.size()+s.externalStarts.size()+(ng?ctx.decisions.size():0);
+    const int nr=int(ne+sets.size());if(!nr)return 0;
+    Owner owner;auto& solver=owner.s;api(solver.loadEnv(nullptr));api(solver.setEnvOutputFlag(0,true));api(solver.setEnvThreads(1,true));
+    api(solver.setEnvFeasibilityTol(1e-8,true));api(solver.setEnvTimeLimit(30));
+    api(solver.newModel("independent_rcc_full_lp",0,nullptr,nullptr,nullptr,nullptr,nullptr));api(solver.setModelSense(SOLVER_MIN_SENSE));
+    std::vector<double> rhsValues(s.customers.size()+s.externalStarts.size(),1);
+    if(ng)for(const auto& d:ctx.decisions)rhsValues.push_back(std::get<ArcDecision>(d).use?1:0);
+    for(const auto& set:sets)rhsValues.push_back(rhs(s,set));
+    std::vector<char>senses(nr,'E');for(std::size_t j=ne;j<senses.size();++j)senses[j]='L';
+    std::vector<int>zero(nr);api(solver.addConstraints(nr,0,zero.data(),nullptr,nullptr,senses.data(),rhsValues.data(),nullptr));
+    std::vector<int>beg,ind;std::vector<double>val,cost;
+    for(const auto& r:routes) {
+        beg.push_back(int(ind.size()));cost.push_back(phaseOne?0:r.cost);int row=0;
+        auto add=[&](int coefficient){if(coefficient){ind.push_back(row);val.push_back(coefficient);}++row;};
+        for(const auto& c:s.customers)add(covers(r.route,c.id));
+        for(const auto& k:s.externalStarts)add(r.route.startKey==k.startKey);
+        if(ng)for(const auto& d:ctx.decisions)add(coefficient(r.route,std::get<ArcDecision>(d),ctx.strategy));
+        for(const auto& set:sets)add(internal(r.route,set));
+    }
+    if(phaseOne)for(std::size_t h=0;h<ne;++h){beg.push_back(int(ind.size()));ind.push_back(int(h));val.push_back(1);cost.push_back(1);}
+    const int nc=int(cost.size());std::vector<double>lo(nc),hi(nc,SOLVER_INFINITY);
+    if(nc)api(solver.addVars(nc,int(ind.size()),beg.data(),ind.data(),val.data(),cost.data(),lo.data(),hi.data(),nullptr,nullptr));
+    api(solver.updateModel());api(solver.optimize());int raw=0;api(solver.getStatus(&raw));const auto status=Solver::classifyStatus(raw,false);
+    if(status.termination==SolverTermination::Infeasible)return {};
+    check(status.termination==SolverTermination::Optimal,"oracle did not prove LP optimal");double objective=0;api(solver.getObjVal(&objective));return objective;
+}
+double coefficientAt(const RmpModelSnapshot& s,int column,int row) {for(auto [h,v]:s.columns.at(column).coefficients)if(h==row)return v;return 0;}
+void matrix() {
+    close(RmpDetail::feasibleCutDual(7.9936057773011271e-15),0);
+    check(RmpDetail::feasibleCutDual(-1e-15)==-1e-15,"small negative dual was discarded");
+    bool rejectedPositive=false;try{RmpDetail::feasibleCutDual(1e-3);}catch(...){rejectedPositive=true;}check(rejectedPositive,"material positive dual accepted");
+    auto s=fractional();StageSolveSession session(s);auto cuts=session.withRccCuts({{3,5,8}});RmpOptions o;o.cuts=cuts;
+    auto model=session.makeRmp({},o);model->addInitialRoutes();auto snapshot=model->inspectModel();
+    check(snapshot.rows.size()==4 && snapshot.columns.size()==6,"cut incorrectly added an artificial column");
+    check(snapshot.senses.back()=='L' && snapshot.rhs.back()==1 && snapshot.rows.back().cutId==cuts->definitions[0].id,"mixed row metadata");
+    for(int j=0;j<3;++j)check(snapshot.columns[j].coefficients==std::vector<std::pair<int,double>>{{j,1}},"artificial touches cut");
+    check(snapshot.columns[3].routeId==0 && model->columns()[0].lpColumn==3,"real column offset uses total row count");
+    auto phase=model->solveLp();check(phase.status==RmpLpStatus::OptimalRmp,phase.message);close(*phase.artificialSum,0);
+    check(phase.artificial.size()==4 && phase.artificial[3]==0,"artificial-by-row compatibility");model->enterCostPhase();
+    model->addRoutes({{0,{3,5}},{0,{3,8}},{0,{5,8}}});auto lp=model->solveLp();check(lp.status==RmpLpStatus::OptimalRmp,lp.message);close(*lp.objective,40);
+    snapshot=model->inspectModel();for(int j=6;j<9;++j)close(coefficientAt(snapshot,j,3),1);
+    check(lp.duals->cutDuals.size()==1 && lp.duals->cutDuals.begin()->second<0,"negative cut dual not exercised");
+    auto& pricing=session.pricing();pricing.bindCuts(cuts);auto priced=pricing.price(*lp.duals,{});check(priced.status==PricingStatus::Complete,priced.message);
+    auto b=RootCgDetail::computeBound(s,lp,priced);check(b.rowCount==3,"cut counted as mass equality");close(b.dualSum,40);check(b.lowerBound<=40 && b.lowerBound>39.999,"weighted dual bound");
+    auto stale=priced;stale.cuts=std::make_shared<const CutState>(*cuts);bool rejected=false;
+    try{RootCgDetail::validatePricingResult(s,lp,stale,PricingBackend::PlainLabeling);}catch(...){rejected=true;}check(rejected,"same version different cut object accepted");
+    // Non-elementary coefficients greater than RHS must enter the matrix, not be silently filtered.
+    auto relaxed=sample();relaxed.externalStarts.clear();relaxed.originStart.remainingCapacity=3;
+    StageSolveSession more(relaxed);o.cuts=more.withRccCuts({{3,5}});o.ng=makeNgState(more.data(),1);
+    auto rmp=more.makeRmp({},o);auto ids=rmp->addRoutes({{0,{3,5,3}},{0,{8}}});auto raw=rmp->inspectModel();
+    close(coefficientAt(raw,rmp->columns().at(ids[0]).lpColumn,3),2);
+    auto p1=rmp->solveLp();check(p1.status==RmpLpStatus::OptimalRmp,p1.message);
+    // Row RHS is 1, so a column of coefficient 2 may still have positive LP weight <= 1/2.
+    check(p1.lambda[0]>0 && p1.lambda[0]<=.5+1e-7,"large-coefficient fractional column incorrectly removed");
+}
+void numericalFixture() {
+    // Persisted seed 20261118 trial 50: redundant RCCs can yield a +8e-15 CPLEX dual.
+    StageProblem s;s.stageId=73;s.fixedCostAfterTau=.85;s.originStart={0,StartKind::Origin,0,{0,0},0,2};s.returnDepot={{0,0},100};
+    s.customers={{3,{3,2},0,0,44,1},{10,{6,3},1,2,27,0},{17,{2,5},1,2,19,2},{24,{9,3},0,0,29,0},{31,{4,3},1,0,24,0}};
+    const auto sets=allSets(s);
+    for(auto strategy:strategies)for(auto backend:backends)for(bool ng:{false,true}) {
+        RootCgOptions o(backend);o.manualRccSets=sets;o.ng.enabled=ng;o.ng.initialSize=1;o.ng.maxAugmentationRounds=0;
+        auto r=DVRP_RootCgController{}.solve(s,{9,strategy,{}},o);check(r.status==RootCgStatus::LpConverged,r.message);
+        auto expected=full(s,r.context,r.ng,sets);check(expected.has_value(),"numerical regression oracle infeasible");
+        close(*r.snapshot->lp.objective,*expected);check(r.snapshot->bound->lowerBound<=*expected,"projected dual bound invalid");
+    }
+}
+void fixtures() {
+    auto s=fractional();s.fixedCostAfterTau=7;
+    for(auto backend:backends) {
+        RootCgOptions o(backend);auto base=DVRP_RootCgController{}.solve(s,o);check(base.status==RootCgStatus::LpConverged,base.message);close(*base.snapshot->lp.objective,30);
+        o.manualRccSets={{3,5,8}};auto r=DVRP_RootCgController{}.solve(s,o);++cgCalls;
+        check(r.status==RootCgStatus::LpConverged && r.cuts,r.message);close(*r.snapshot->lp.objective,40);close(*r.snapshot->bound->totalRmpObjective,47);
+        auto expected=full(s,{},nullptr,o.manualRccSets);check(expected.has_value(),"full cut LP infeasible");close(*expected,*r.snapshot->lp.objective);
+        o.useHeuristicPricing=true;auto h=DVRP_RootCgController{}.solve(s,o);check(h.status==RootCgStatus::LpConverged,h.message);close(*h.snapshot->lp.objective,40);
+        for(auto& c:s.customers)c.dueDate=0;auto infeasible=DVRP_RootCgController{}.solve(s,o);
+        check(infeasible.status==RootCgStatus::LpInfeasible && infeasible.snapshot->bound->phase==RmpPhase::Feasibility,infeasible.message);
+        check(!infeasible.snapshot->bound->totalLowerBound && !infeasible.retainedLowerBound,"Phase-I proof used as distance lower bound");
+        const auto phase=full(s,{},nullptr,o.manualRccSets,true);check(phase && *phase>0,"independent phase-I contradiction");
+        check(infeasible.snapshot->bound->lowerBound<=*phase+1e-7,"invalid feasibility bound");s=fractional();s.fixedCostAfterTau=7;
+    }
+}
+void phaseOne() {
+    auto s=fractional();StageSolveSession session(s);RmpOptions o;o.cuts=session.withRccCuts({{3,5,8}});
+    auto rmp=session.makeRmp({},o);rmp->addRoutes({{0,{3,5}},{0,{3,8}},{0,{5,8}}});
+    auto p=rmp->solveLp();check(p.status==RmpLpStatus::OptimalRmp,p.message);close(*p.artificialSum,1);
+    check(p.duals->cutDuals.begin()->second<0,"Phase-I cut dual not exercised");
+    auto& pricing=session.pricing();pricing.bindCuts(o.cuts);auto priced=pricing.price(*p.duals,{});
+    check(priced.status==PricingStatus::Complete&&!priced.candidates.empty(),priced.message);
+    auto bound=RootCgDetail::computeBound(s,p,priced);check(bound.lowerBound<=0 && !bound.totalLowerBound,"restricted Phase-I misreported complete infeasibility/distance");
+    std::vector<StageRoute> routes;for(const auto& r:priced.candidates)routes.push_back(r.route);rmp->addRoutes(routes);
+    rmp->addInitialRoutes();p=rmp->solveLp();close(*p.artificialSum,0);rmp->enterCostPhase();p=rmp->solveLp();close(*p.objective,40);
+}
+void random() {
+    std::mt19937 rng(20261118);
+    for(int t=0;t<100;++t) {
+        const auto s=randomStage(rng,t);const auto sets=allSets(s);const auto all=enumerateStage(s);
+        const auto integerOracle=solveFullMip(all); // Original v4 model, no production cuts/filtering.
+        try{for(auto strategy:strategies) {
+            BranchContext ctx{9,strategy,{}};const auto choices=candidates(all,strategy);
+            for(int j=0;j<t%4 && !choices.empty();++j){auto a=choices[rng()%choices.size()];a.use=rng()%2;ctx.decisions.push_back(a);}ctx=normalizeBranches(s,ctx);
+            for(bool ng:{false,true})for(auto backend:backends) {
+                RootCgOptions o(backend);o.manualRccSets=sets;o.ng.enabled=ng;o.ng.initialSize=1+t%2;o.ng.maxAugmentationRounds=0;
+                o.useHeuristicPricing=t%2;o.pricing.maxNegativeRoutesPerStart=t%3?16:1;
+                auto r=DVRP_RootCgController{}.solve(s,ctx,o);++cgCalls;
+                auto expected=full(s,ctx,r.ng,sets);
+                if(expected) {
+                    check(r.status==RootCgStatus::LpConverged && r.snapshot && r.snapshot->bound,r.message);
+                    close(*r.snapshot->lp.objective,*expected,"full cut LP differs from CG");
+                    check(r.snapshot->bound->lowerBound<=*expected+1e-7,"cut CG bound exceeds full LP");
+                    if(ctx.decisions.empty() && integerOracle.routeCost)
+                        check(r.snapshot->bound->lowerBound<=*integerOracle.routeCost+1e-7,"root cut bound exceeds independent integer optimum");
+                    if(r.cuts)check(r.snapshot->lp.cuts==r.cuts && r.snapshot->bound->cuts==r.cuts,"lost cut snapshot");
+                } else check(r.status==RootCgStatus::LpInfeasible,r.message);
+            }
+        }}catch(const std::exception& e){save(s,t,e.what());throw std::runtime_error("trial="+std::to_string(t)+" "+e.what());}
+    }
+}
+void lifecycle() {
+    auto s=sample();std::shared_ptr<const SolverResourceStatistics> resources;
+    for(int trial=0;trial<6;++trial) {
+        StageSolveSession session(s);resources=session.resources();auto parent=session.withRccCuts({{3,5}});
+        for(auto backend:backends)for(auto strategy:strategies) {
+            RootCgOptions o(backend);o.ng.enabled=true;o.ng.initialSize=1;
+            NodeState root{{0,strategy,{}},{},nullptr,parent};auto r=DVRP_NodeSolver{}.solve(session,root,o);check(r.status==RootCgStatus::LpConverged,r.message);
+            for(bool side:{true,false,true}) {
+                auto ctx=normalizeBranches(s,{4,strategy,{ArcDecision{{aggregate(strategy)?-1:0,C(3),C(5)},side}}});
+                auto extra=side?session.withRccCuts({{3,5,8}},parent):parent;
+                NodeState node{ctx,r.inheritableRoutes,r.ng,extra};auto warm=DVRP_NodeSolver{}.solve(session,node,o);
+                node.seedRoutes.clear();auto cold=DVRP_NodeSolver{}.solve(session,node,o);check(warm.status==cold.status,"sibling warm/cold status");
+                if(warm.status==RootCgStatus::LpConverged)close(*warm.snapshot->lp.objective,*cold.snapshot->lp.objective);
+                check(parent->definitions.size()==1 && parent->revision==1,"sibling mutates parent cut state");
+            }
+            check(resources->modelsCreated==resources->modelsDestroyed,"active model leaked");
+        }
+    }
+    check(resources->environmentsCreated==resources->environmentsDestroyed && resources->modelsCreated==resources->modelsDestroyed,"session resource leak");
+}
+void limits() {
+    auto s=fractional();RootCgOptions o(PricingBackend::BucketGraph);o.manualRccSets={{3,5,8}};
+    auto base=DVRP_RootCgController{}.solve(s,o);check(base.status==RootCgStatus::LpConverged,base.message);
+    for(std::size_t limit=0;limit<base.iterations.size();++limit) {
+        o.maxIterations=limit;auto r=DVRP_RootCgController{}.solve(s,o);check(r.status==RootCgStatus::IterationLimit,"iteration limit ignored");
+        if(r.retainedLowerBound)check(*r.retainedLowerBound<=40,"interrupted scalar bound invalid");
+        if(r.snapshot&&r.snapshot->bound && r.snapshot->bound->phase==RmpPhase::Cost)check(r.snapshot->bound->lowerBound<=40,"interrupted bound invalid");
+    }
+    o.maxIterations=10000;o.timeLimitSeconds=0;check(DVRP_RootCgController{}.solve(s,o).status==RootCgStatus::TimeLimit,"zero time limit");
+    o.timeLimitSeconds=60;o.pricing.maxLabels=0;auto r=DVRP_RootCgController{}.solve(s,o);check(r.status==RootCgStatus::ResourceLimit,"label limit");
+    o.pricing.maxLabels=200000;o.pricing.maxGraphNodes=0;check(DVRP_RootCgController{}.solve(s,o).status==RootCgStatus::ResourceLimit,"graph limit");
+    o.pricing.maxGraphNodes=100000;check(DVRP_RootCgController{}.solve(s,o).status==RootCgStatus::LpConverged,"retry after failure");
+    check(DVRP_RootCgController{}.solve(s,{1,BranchStrategy::RyanFoster,{}},o).status==RootCgStatus::Error,"RF cuts silently accepted");
+    StageSolveSession session(s);auto before=session.resources()->modelsCreated;
+    auto corrupt=std::make_shared<CutState>(*session.withRccCuts({{3,5,8}}));corrupt->definitions[0].rhs=-1;
+    RmpOptions bad;bad.cuts=corrupt;bool rejected=false;try{session.makeRmp({},bad);}catch(...){rejected=true;}
+    check(rejected && session.resources()->modelsCreated==before,"bad cut constructed solver model");
+    auto foreign=session.withRccCuts({{3,5}});StageSolveSession another(s);
+    NodeState node{{},{},nullptr,foreign};check(DVRP_NodeSolver{}.solve(another,node,RootCgOptions(PricingBackend::PlainLabeling)).status==RootCgStatus::Error,"same stage ID accepted foreign state");
+    StageSolveSession tiny(s,0);RootCgOptions options(PricingBackend::PlainLabeling);options.manualRccSets={{3,5,8}};
+    check(DVRP_NodeSolver{}.solve(tiny,{},options).status==RootCgStatus::ResourceLimit,"catalog limit lost");
+    BpOptions bp(BranchStrategy::StartDirectedArc,PricingBackend::PlainLabeling);bp.nodeCg.manualRccSets={{3,5,8}};
+    check(DVRP_BpController{}.solve(s,bp).status==BpStatus::Error,"C0 falsely advertised full BP cuts integration");
+}
+void ngRebuild() {
+    auto s=sample();s.externalStarts.clear();s.originStart.remainingCapacity=4;s.customers.push_back({17,{10,0},1,0,90,0});
+    for(auto& c:s.customers)c.location={10,0};
+    for(auto backend:backends) {
+        StageSolveSession session(s);auto cuts=session.withRccCuts({{3,8}});auto ng=makeNgState(session.data(),1);
+        NodeState node{{0,BranchStrategy::StartDirectedArc,{}},session.remember({{0,{0,{3,5,3,5}},20,0},{1,{0,{8,17,8,17}},20,1}}),ng,cuts};
+        RootCgOptions o(backend);o.addInitialRoutes=false;o.ng.enabled=true;o.ng.initialSize=1;o.ng.augmentationTimeFraction=1;o.ng.minimumRelativeImprovement=0;
+        auto r=DVRP_NodeSolver{}.solve(session,node,o);check(r.status==RootCgStatus::LpConverged,r.message);
+        check(r.ngAugmentations>0 && r.ngFilteredColumns>0,"ng rebuild with cuts not exercised");
+        check(r.cuts==cuts && r.snapshot->lp.cuts==cuts && r.snapshot->lp.stamp.cutRevision==cuts->revision,"ng rebuild dropped cuts");
+        auto expected=full(s,node.context,r.ng,{{3,8}});check(expected.has_value(),"ng rebuild oracle infeasible");close(*r.snapshot->lp.objective,*expected);
+        const auto change=std::find_if(r.iterations.begin(),r.iterations.end(),[](const auto& i){return i.action=="selective ng augmentation";});
+        check(change!=r.iterations.end(),"ng change log absent");o.maxIterations=change->iteration;
+        auto stop=DVRP_NodeSolver{}.solve(session,node,o);check(stop.status==RootCgStatus::IterationLimit && !stop.snapshot && stop.retainedLowerBound && *stop.retainedLowerBound<=*expected,"rebuild interruption evidence invalid");
+        check(cuts->revision==1 && ng->revision==1,"parent state mutated");
+    }
+}
+}
+int main(int argc,char** argv){try{const std::string c=argc>1?argv[1]:"";if(c=="matrix")matrix();else if(c=="fixtures")fixtures();else if(c=="random")random();else if(c=="lifecycle")lifecycle();else if(c=="limits")limits();else if(c=="numeric")numericalFixture();else if(c=="phase_one")phaseOne();else if(c=="ng_rebuild")ngRebuild();else throw std::runtime_error("unknown case");std::cout<<"PASS "<<c<<" cg_calls="<<cgCalls<<'\n';return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

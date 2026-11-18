@@ -1,8 +1,10 @@
 /* Copyright (c) 2025 Zhengzhong (Ricky) You. RouteOpt, GPL-3.0.
  * DVRP adaptation of the LP -> pricing -> add-column loop in
- * packages/application/cvrp/src/main/src/cg.cpp. No cuts, ng, or tree state.
+ * packages/application/cvrp/src/main/src/cg.cpp. Shared node loop with ng and
+ * immutable manual RCC state; automatic cut separation and tree scheduling live elsewhere.
  * The independent test oracle is NOT a dependency of this production file. */
 #include "root_cg_controller.hpp"
+#include "cut_controller.hpp"
 #include "route_opt_macro.hpp"
 #include <algorithm>
 #include <chrono>
@@ -39,7 +41,8 @@ namespace RouteOpt::Application::DVRP {
             const auto& d=*lp.duals;
             require(lp.stageId==s.stageId && d.stageId==lp.stageId
                     && d.modelRevision==lp.modelRevision && d.phase==lp.phase && d.context==lp.context
-                    && d.stamp==lp.stamp && d.ng==lp.ng,"stale LP/dual context");
+                    && d.stamp==lp.stamp && d.ng==lp.ng && d.cuts==lp.cuts,"stale LP/dual context");
+            validateCutDuals(lp.cuts,d);
             require(normalizeBranches(s,lp.context)==lp.context,"noncanonical LP branch context");
             require(lp.stamp.ngRevision==(lp.ng?lp.ng->revision:0),"LP ng revision mismatch");
             if(lp.ng) {
@@ -90,6 +93,7 @@ namespace RouteOpt::Application::DVRP {
             if (r.route.startKey) rc=finite(rc-duals.externalStarts.at(r.route.startKey));
             if(duals.ng && !duals.branches.empty())for(const auto& a:routeBranchArcs(r.route,duals.context.strategy))
                 if(auto it=duals.branches.find(a);it!=duals.branches.end())rc=finite(rc-it->second);
+            if(duals.cuts)for(auto [id,value]:evaluateCuts(*duals.cuts,r.route))rc=finite(rc-value*duals.cutDuals.at(id));
             require(near(cost,r.cost) && near(rc,r.reducedCost),"witness cost/reduced cost mismatch");
         }
     }
@@ -116,7 +120,7 @@ namespace RouteOpt::Application::DVRP {
             validateLp(s,lp);
             require(p.status==PricingStatus::Complete && p.level==PricingLevel::Exact,"incomplete/heuristic pricing cannot supply a certificate");
             require(p.stageId==lp.stageId && p.modelRevision==lp.modelRevision && p.phase==lp.phase
-                    && p.backend==backend && p.context==lp.context && p.stamp==lp.stamp,"pricing context/backend mismatch");
+                    && p.backend==backend && p.context==lp.context && p.stamp==lp.stamp && p.cuts==lp.cuts,"pricing context/backend mismatch");
             std::set<int> expected{0}, actual, witnessed;
             std::set<std::pair<int,std::vector<int>>> candidateRoutes;
             for (const auto& k:s.externalStarts) expected.insert(k.startKey);
@@ -152,7 +156,7 @@ namespace RouteOpt::Application::DVRP {
             validateLp(s,lp);
             require((p.level==PricingLevel::Light||p.level==PricingLevel::Heavy) && p.starts.empty(),"heuristic published exact evidence");
             require(p.status==PricingStatus::HeuristicFinished||p.status==PricingStatus::HeuristicLimit,"invalid heuristic status");
-            require(p.stageId==lp.stageId&&p.modelRevision==lp.modelRevision&&p.phase==lp.phase&&p.context==lp.context&&p.backend==backend&&p.stamp==lp.stamp,"heuristic context mismatch");
+            require(p.stageId==lp.stageId&&p.modelRevision==lp.modelRevision&&p.phase==lp.phase&&p.context==lp.context&&p.backend==backend&&p.stamp==lp.stamp&&p.cuts==lp.cuts,"heuristic context mismatch");
             std::set<std::pair<int,std::vector<int>>> seen;
             for(const auto& c:p.candidates){
                 require(c.reducedCost<RC_TOLERANCE && seen.emplace(c.route.startKey,c.route.customerSequence).second,"invalid/duplicate heuristic column");
@@ -162,7 +166,7 @@ namespace RouteOpt::Application::DVRP {
         RootCgBound computeBound(const StageProblem& s, const RmpLpResult& lp, const PricingResult& p) {
             validatePricingResult(s,lp,p,p.backend);
             RootCgBound b; b.stageId=s.stageId; b.modelRevision=lp.modelRevision; b.phase=lp.phase;
-            b.context=lp.context;b.stamp=lp.stamp;
+            b.context=lp.context;b.stamp=lp.stamp;b.cuts=lp.cuts;
             b.rowCount=s.customers.size()+s.externalStarts.size()+lp.duals->branches.size(); b.rmpObjective=*lp.objective;
             double absDualSum=0, witnessScale=0;
             auto addDual=[&](double y) {
@@ -172,6 +176,13 @@ namespace RouteOpt::Application::DVRP {
             for (const auto& [id,y]:lp.duals->customers) addDual(y);
             for (const auto& [key,y]:lp.duals->externalStarts) addDual(y);
             for (const auto& [a,y]:lp.duals->branches) addDual(y);
+            if(lp.cuts)for(const auto& c:lp.cuts->definitions) {
+                const double y=lp.duals->cutDuals.at(c.id);
+                // Cuts have no artificial variable; do NOT put 1-y into the Phase-I minimum.
+                b.dualSum=finite(b.dualSum+finite(c.rhs*y));
+                // Includes zero-RHS/nonzero-dual cuts and per-route repeated coefficients.
+                absDualSum=finite(absDualSum+finite(std::abs(y)*std::max({1.,double(c.rhs),double(s.customers.size())})));
+            }
             for (const auto& k:p.starts) if (k.minimumReducedCost) {
                 b.minimumReducedCost=std::min(b.minimumReducedCost,finite(*k.minimumReducedCost));
                 witnessScale=std::max({witnessScale,std::abs(*k.minimumReducedCost),k.bestRoute->cost});
@@ -182,7 +193,7 @@ namespace RouteOpt::Application::DVRP {
             const double m=static_cast<double>(b.rowCount), eps=std::numeric_limits<double>::epsilon();
             if (b.rowCount) {
                 const double scale=finite(1+std::abs(b.rmpObjective)+absDualSum+witnessScale);
-                b.rcRoundingGuard=finite(64*eps*(static_cast<double>(s.customers.size())+2+lp.duals->branches.size())*scale);
+                b.rcRoundingGuard=finite(64*eps*(static_cast<double>(s.customers.size())+2+lp.duals->branches.size()+lp.duals->cutDuals.size())*scale);
                 const double correction=finite(m*finite(b.minimumReducedCost-b.rcRoundingGuard));
                 b.sumRoundingGuard=finite(64*eps*(m+2)*finite(1+absDualSum+std::abs(correction)));
                 b.lowerBound=finite(std::nextafter(finite(b.dualSum+correction-b.sumRoundingGuard),
@@ -198,7 +209,7 @@ namespace RouteOpt::Application::DVRP {
         }
         RootCgStatus classifyBound(const RmpLpResult& lp, const RootCgBound& b, double absolute, double relative) {
             nonnegative(absolute); nonnegative(relative);
-            require(b.stageId==lp.stageId && b.modelRevision==lp.modelRevision && b.phase==lp.phase && b.context==lp.context && b.stamp==lp.stamp,
+            require(b.stageId==lp.stageId && b.modelRevision==lp.modelRevision && b.phase==lp.phase && b.context==lp.context && b.stamp==lp.stamp && b.cuts==lp.cuts,
                     "stale bound");
             finite(b.lowerBound); finite(b.gap); finite(b.rmpObjective);
             require(b.gap>=0,"negative gap");
@@ -220,7 +231,7 @@ namespace RouteOpt::Application::DVRP {
             }
             const auto& old=snapshot->lp;
             require(old.stageId==lp.stageId && old.context==lp.context && old.stamp==lp.stamp
-                    && old.ng==lp.ng && old.modelRevision<=lp.modelRevision,"snapshot from another model/domain");
+                    && old.ng==lp.ng && old.cuts==lp.cuts && old.modelRevision<=lp.modelRevision,"snapshot from another model/domain");
             const auto prefix=snapshot->columns.size();
             require(prefix==old.lambda.size() && prefix<=columns.size(),"invalid snapshot prefix");
             // Prepare new route copies before touching the old logical snapshot.
@@ -263,15 +274,21 @@ namespace RouteOpt::Application::DVRP {
             std::unique_ptr<StageSolveSession> local;
             if(!shared){local=std::make_unique<StageSolveSession>(s);shared=local.get();} remaining();
             require(!o.rmp.ng,"CG owns ng domain; configure RootCgOptions.ng instead");
+            require(!o.rmp.cuts,"CG owns cut state; use manualRccSets or NodeState.cuts");
+            result.cuts=shared->withRccCuts(o.manualRccSets,node?node->cuts:nullptr);
+            if(result.cuts) {
+                validateCutState(*result.cuts,*shared->data());
+                require(result.context.strategy!=BranchStrategy::RyanFoster,"RF + cuts is not supported");
+            }
             if(o.ng.enabled) {
                 ngBranchRows(result.context);nonnegative(o.ng.augmentationTimeFraction);nonnegative(o.ng.minimumRelativeImprovement);
                 require(o.ng.augmentationTimeFraction<=1 && o.ng.initialSize>0 && o.ng.softMaxSize>0,"invalid ng options");
                 result.ng=node&&node->ng?node->ng:makeNgState(shared->data(),o.ng.initialSize);
                 validateNgState(*result.ng,*shared->data());
             } else require(!node || !node->ng,"inherited ng domain with ng disabled");
-            auto ro=o.rmp;ro.ng=result.ng;
+            auto ro=o.rmp;ro.ng=result.ng;ro.cuts=result.cuts;
             auto model=shared->makeRmp(result.context,ro); remaining();
-            auto& pricing=shared->pricing();pricing.bindContext(result.context);pricing.bindNg(result.ng);remaining();
+            auto& pricing=shared->pricing();pricing.bindContext(result.context);pricing.bindNg(result.ng);pricing.bindCuts(result.cuts);remaining();
             if(node){auto seed=*node;seed.ng=result.ng;model->addRoutes(shared->seeds(seed));result.inheritedColumns=model->columns().size();remaining();}
             if (o.addInitialRoutes) { model->addInitialRoutes(); remaining(); }
             auto registrationBegan=Clock::now();

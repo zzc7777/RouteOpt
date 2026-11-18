@@ -4,19 +4,28 @@
 #include "stage_data.hpp"
 #include "branching.hpp"
 #include "ng_route.hpp"
+#include "cut_data.hpp"
 #include <map>
 #include <optional>
 #include <utility>
 namespace RouteOpt::Application::DVRP {
+    struct CutState {
+        std::shared_ptr<const StageData> data;
+        std::vector<Cuts::CutDefinition> definitions;
+        std::size_t revision{};
+    };
     enum class RmpPhase { Feasibility, Cost };
     enum class RmpLpStatus { OptimalRmp, TimeLimit, Error };
-    enum class RmpRowKind { Customer, ExternalStart, Branch };
+    enum class RmpRowKind { Customer, ExternalStart, Branch, Cut };
 
     struct RmpRow {
         RmpRowKind kind{};
         int key{}; // Customer ID or external start key, in separate namespaces.
         int lpRow{};
         std::optional<DirectedArc> branch;
+        std::optional<Cuts::CutId> cutId;
+        double rhs{1};
+        char sense{'E'};
     };
     struct RmpColumn {
         std::size_t id{}; // Model-local real-column ID; NOT stage RouteId or solver column index.
@@ -32,11 +41,15 @@ namespace RouteOpt::Application::DVRP {
         OptimizationStamp stamp;
         std::shared_ptr<const NgState> ng;
         std::map<DirectedArc,double> branches;
+        std::shared_ptr<const CutState> cuts;
+        std::map<Cuts::CutId,double> cutDuals;
     };
     struct RmpReadStatistics {
         double optimizeSeconds{}, readSeconds{}, verificationSeconds{}; // Per solve, contained in solveSeconds.
         std::size_t preparedColumns{}, preparedRowEntries{}; // Cumulative for this model, NOT per solve.
         std::size_t verifiedColumns{}; // This solve, including zero-valued columns.
+        std::size_t projectedCutDuals{}; // Tiny positive solver duals projected to the <= cone, then reverified.
+        double largestProjectedCutDual{};
     };
     struct RmpLpResult {
         std::size_t stageId{}, modelRevision{};
@@ -53,8 +66,13 @@ namespace RouteOpt::Application::DVRP {
         OptimizationStamp stamp;
         std::shared_ptr<const NgState> ng;
         RmpReadStatistics dataStatistics;
+        std::shared_ptr<const CutState> cuts;
     };
-    struct RmpOptions { double timeLimitSeconds{60.0}; std::shared_ptr<const NgState> ng; }; // Per LP, not a BP time budget.
+    struct RmpOptions {
+        double timeLimitSeconds{60.0}; // Per LP, not a BP time budget.
+        std::shared_ptr<const NgState> ng;
+        std::shared_ptr<const CutState> cuts; // Null means OFF. Shared StageData overload required.
+    };
 
     struct RmpSnapshotColumn {
         int lpColumn{};
@@ -73,6 +91,7 @@ namespace RouteOpt::Application::DVRP {
         BranchContext context;
         OptimizationStamp stamp;
         std::shared_ptr<const NgState> ng;
+        std::shared_ptr<const CutState> cuts;
     };
 
 }

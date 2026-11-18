@@ -10,6 +10,9 @@ endif ()
 
 include(CTest)
 include_directories("${CMAKE_CURRENT_SOURCE_DIR}/src/stage/include")
+include_directories("${CMAKE_CURRENT_SOURCE_DIR}/../../common/cuts/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../rounded_cap_cuts/include"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/cuts/include")
 
 option(DVRP_BUILD_REFERENCE_SOLVER "Build the small complete-route CPLEX LP/MIP test tool" OFF)
 option(DVRP_BUILD_RMP_TESTS "Build the multi-start RMP tests (CPLEX)" OFF)
@@ -26,7 +29,9 @@ set(DVRP_BP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/branch_and_price")
 set(DVRP_BBT_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../branching/bbt/include")
 
 set(DVRP_BRANCHING_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/branching/src/branching.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/src/ng/src/ng_route.cpp")
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/ng/src/ng_route.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/cuts/src/cut_controller.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../rounded_cap_cuts/src/rcc_controller.cpp")
 include_directories("${CMAKE_CURRENT_SOURCE_DIR}/src/ng/include")
 include_directories("${CMAKE_CURRENT_SOURCE_DIR}/src/branching/include")
 
@@ -119,6 +124,24 @@ if (DVRP_BUILD_PRICING_TESTS)
     if (NOT BUILD_TESTING)
         message(FATAL_ERROR "DVRP pricing tests require BUILD_TESTING=ON")
     endif ()
+    add_executable(dvrp_cut_coefficients_test test/cuts/cut_coefficients_test.cpp
+        ${DVRP_BRANCHING_SOURCE} ${DVRP_DYNAMIC_SOURCE})
+    add_executable(dvrp_cut_pricing_test test/cuts/cut_pricing_test.cpp ${DVRP_PRICING_SOURCES}
+        ${DVRP_DYNAMIC_SOURCE} test/stage_reference/stage_route_enumerator.cpp)
+    foreach(target dvrp_cut_coefficients_test dvrp_cut_pricing_test)
+        target_include_directories(${target} PRIVATE ${DVRP_PRICING_DIR}/include src/node/include
+            test/stage_reference ${DVRP_DYNAMIC_INCLUDE_DIR} ${ROUTEOPT_CONFIG_INCLUDE_DIR})
+        if(MSVC)
+            target_compile_options(${target} PRIVATE /utf-8)
+        endif()
+    endforeach()
+    foreach(case values numeric validity)
+        add_test(NAME dvrp_cut_coefficients_${case} COMMAND dvrp_cut_coefficients_test ${case})
+    endforeach()
+    foreach(case fixtures random isolation)
+        add_test(NAME dvrp_cut_pricing_${case} COMMAND dvrp_cut_pricing_test ${case})
+        set_tests_properties(dvrp_cut_pricing_${case} PROPERTIES TIMEOUT 600)
+    endforeach()
     add_executable(dvrp_ng_pricing_test test/ng/ng_pricing_test.cpp ${DVRP_PRICING_SOURCES}
         ${DVRP_DYNAMIC_SOURCE} test/stage_reference/stage_route_enumerator.cpp)
     target_include_directories(dvrp_ng_pricing_test PRIVATE ${DVRP_PRICING_DIR}/include src/node/include test/stage_reference
@@ -388,6 +411,17 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
         target_include_directories(dvrp_root_cg_test PRIVATE
             src/column_generation/include src/node/include ${DVRP_PRICING_DIR}/include)
         configure_dvrp_solver_test(dvrp_root_cg_test)
+        get_target_property(_cut_cg_sources dvrp_root_cg_test SOURCES)
+        list(REMOVE_ITEM _cut_cg_sources test/root_cg/root_cg_test.cpp)
+        add_executable(dvrp_cut_cg_test test/cuts/cut_cg_test.cpp ${_cut_cg_sources}
+            ${DVRP_BP_DIR}/src/bp_controller.cpp ${DVRP_BP_DIR}/src/integer_recovery.cpp)
+        target_include_directories(dvrp_cut_cg_test PRIVATE src/column_generation/include src/node/include
+            ${DVRP_PRICING_DIR}/include ${DVRP_BP_DIR}/include ${DVRP_BBT_INCLUDE_DIR})
+        configure_dvrp_solver_test(dvrp_cut_cg_test)
+        foreach(case matrix fixtures random lifecycle limits numeric phase_one ng_rebuild)
+            add_test(NAME dvrp_cut_cg_${case} COMMAND dvrp_cut_cg_test ${case})
+            set_tests_properties(dvrp_cut_cg_${case} PROPERTIES TIMEOUT 900)
+        endforeach()
         foreach (case hand phases fractional infeasible empty random bounds numeric context
                 duplicate limits status validation lifecycle size)
             add_test(NAME dvrp_root_cg_${case} COMMAND dvrp_root_cg_test ${case})

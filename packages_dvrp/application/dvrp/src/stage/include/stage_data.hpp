@@ -8,7 +8,7 @@
 #include <memory>
 namespace RouteOpt::Application::DVRP {
     struct OptimizationStamp {
-        std::size_t modelGeneration{}, ngRevision{};
+        std::size_t modelGeneration{}, ngRevision{}, cutRevision{};
         bool operator==(const OptimizationStamp&) const = default;
     };
     struct Location {

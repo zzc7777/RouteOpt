@@ -1,9 +1,11 @@
 /* Copyright (c) 2025 Zhengzhong (Ricky) You. RouteOpt, GPL-3.0.
  * Resource propagation, exact dominance and predecessor recovery adapted from
  * pricing_functors.hpp, dominance.hpp, write_columns_from_pricing.hpp.
- * DVRP: start-specific resources, independent sink, no ng/cuts, stable indices.
+ * DVRP: start-specific resources, independent sink, optional ng/manual RCC, stable indices.
  * Stage validation mirrors the independent production RMP boundary. */
 #include "pricing_internal.hpp"
+#include "cut_controller.hpp"
+#include "rcc_controller.hpp"
 #include <iterator>
 #include <algorithm>
 #include <cmath>
@@ -99,6 +101,12 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         auto it=duals.branches.find(projectArc(start.startKey,ep(from),ep(to),data.context.strategy));
         return it==duals.branches.end()?0:it->second;
     }
+    double Work::cutDual(int from,int to) const {
+        double sum=0;
+        if(data.cuts && from>0 && to<=data.n())for(const auto& c:data.cuts->definitions)
+            if(RCCs::internalConnection(c,from,to))sum=checked(sum+duals.cutDuals.at(c.id));
+        return sum;
+    }
     bool Work::rfAllowed(const routeOptLong& visited,bool finishing) const {
         auto seen=[&](int i){return i==-1 || (i>=0 && visited.test(i));};
         for(const auto& r:rfRules) {
@@ -138,6 +146,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         Label next;next.visits=previous.visits+1;next.vertex=j;next.pendingNext=pending;next.time=time;next.load=load;
         next.cost=checked(previous.cost+length);
         next.rc=checked(checked(previous.rc+weight*length)-duals.customers.at(c.id)-branchDual(previous.vertex,j));
+        if(data.cuts)next.rc=checked(next.rc-cutDual(previous.vertex,j));
         next.visited=visited;next.predecessor=parent;
         return next;
     }
@@ -220,6 +229,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         if(start.kind==StartKind::External)rc=checked(rc-duals.externalStarts.at(start.startKey));
         if(data.ng && !duals.branches.empty())for(const auto& a:routeBranchArcs(witness.route,data.context.strategy))
             if(auto it=duals.branches.find(a);it!=duals.branches.end())rc=checked(rc-it->second);
+        if(data.cuts)for(auto [cut,value]:evaluateCuts(*data.cuts,witness.route))rc=checked(rc-value*duals.cutDuals.at(cut));
         require(near(cost,expectedCost) && near(rc,expectedRc),"recovered cost/rc mismatch");
         witness.cost=cost;witness.reducedCost=rc;
         return witness;
@@ -271,6 +281,10 @@ namespace RouteOpt::Application::DVRP {
         if(state)validateNgState(*state,*impl_->data.shared);
         impl_->data.ng=std::move(state);
     }
+    void DVRP_PricingController::bindCuts(std::shared_ptr<const CutState> state) {
+        if(state)validateCutState(*state,*impl_->data.shared);
+        impl_->data.cuts=std::move(state);
+    }
     void DVRP_PricingController::bindContext(const BranchContext& c) {
         impl_->data.context=normalizeBranches(impl_->data.stage,c);
     }
@@ -278,7 +292,7 @@ namespace RouteOpt::Application::DVRP {
     PricingResult DVRP_PricingController::price(const RmpDuals& d,const PricingOptions& o) const {
         const auto began=Clock::now();
         PricingResult r;r.stageId=impl_->data.stage.stageId;r.modelRevision=d.modelRevision;r.phase=d.phase;r.backend=o.backend;
-        r.context=impl_->data.context;r.level=o.level;r.stamp=d.stamp;
+        r.context=impl_->data.context;r.level=o.level;r.stamp=d.stamp;r.cuts=impl_->data.cuts;
         try {
             auto require=[](bool ok,const char* why){if(!ok)throw std::invalid_argument(why);};
             require(o.backend==PricingBackend::PlainLabeling || o.backend==PricingBackend::BucketGraph,"unknown pricing backend");
@@ -291,6 +305,8 @@ namespace RouteOpt::Application::DVRP {
             require(d.phase==RmpPhase::Feasibility || d.phase==RmpPhase::Cost,"invalid RMP phase");
             const auto& data=impl_->data;const auto& s=data.stage;
             require(d.stageId==s.stageId,"dual stage mismatch");
+            validateCutDuals(data.cuts,d);
+            require(!data.cuts || data.context.strategy!=BranchStrategy::RyanFoster,"RF + cuts is not supported");
             require(data.ng==d.ng && d.stamp.ngRevision==(data.ng?data.ng->revision:0),"dual ng domain mismatch");
             if(data.ng) {
                 const auto rows=ngBranchRows(data.context);

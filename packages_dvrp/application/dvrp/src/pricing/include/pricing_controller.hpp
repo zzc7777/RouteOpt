@@ -55,6 +55,7 @@ namespace RouteOpt::Application::DVRP {
         BranchContext context;
         OptimizationStamp stamp;
         PricingLevel level{PricingLevel::Exact}; // Only Complete + Exact may carry starts/minima.
+        std::shared_ptr<const CutState> cuts;
     };
     class DVRP_PricingController {
     public:
@@ -62,6 +63,7 @@ namespace RouteOpt::Application::DVRP {
         DVRP_PricingController(const StageProblem& stage, const BranchContext& context);
         DVRP_PricingController(std::shared_ptr<const StageData> stage, const BranchContext& context = {});
         void bindNg(std::shared_ptr<const NgState> state);
+        void bindCuts(std::shared_ptr<const CutState> state);
         void bindContext(const BranchContext& context); // Serial session; resets node-specific rules.
         ~DVRP_PricingController();
         DVRP_PricingController(const DVRP_PricingController&) = delete;

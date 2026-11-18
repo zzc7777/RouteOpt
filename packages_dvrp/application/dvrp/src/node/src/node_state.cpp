@@ -1,5 +1,6 @@
 /* Stage-local route catalog and solver ownership. RouteOpt DVRP GPL-3.0. */
 #include "node_state.hpp"
+#include "cut_controller.hpp"
 #include <set>
 #include <chrono>
 namespace RouteOpt::Application::DVRP {
@@ -11,6 +12,10 @@ StageSolveSession::StageSolveSession(const StageProblem& s,std::size_t limit)
      pricing_(data_),maxRoutes_(limit){}
 std::unique_ptr<DVRP_RmpController> StageSolveSession::makeRmp(const BranchContext& c,RmpOptions o) {
     return std::make_unique<DVRP_RmpController>(data_,c,o,environment_);
+}
+std::shared_ptr<const CutState> StageSolveSession::withRccCuts(const std::vector<std::vector<int>>& sets,
+    std::shared_ptr<const CutState> previous) {
+    return appendRccCuts(data_,std::move(previous),sets,nextCutId_);
 }
 std::vector<RouteId> StageSolveSession::remember(const std::vector<RmpColumn>& columns) {
     return remember(std::span<const RmpColumn>(columns));

@@ -85,6 +85,7 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
         nonnegative(o.nodeCg.absoluteGapTolerance); nonnegative(o.nodeCg.relativeGapTolerance);
         require(o.strategy==BranchStrategy::RyanFoster||isArcStrategy(o.strategy),"choose RF or a supported arc strategy");
         require(!o.nodeCg.ng.enabled || isArcStrategy(o.strategy),"RF + ng is not supported");
+        require(o.nodeCg.manualRccSets.empty() && !o.nodeCg.rmp.cuts,"C0 manual RCC is a root/node CG interface; BP cut integration is not enabled yet");
         require(result.backend==PricingBackend::PlainLabeling||result.backend==PricingBackend::BucketGraph,"unknown pricing backend");
         require(result.backend!=PricingBackend::BucketGraph||o.nodeCg.pricing.bucketCount>0,"bucketCount must be positive");
         tree.emplace(); tree->addRoot(NodeState{BranchContext{0,o.strategy,{}},{}},0); result.nodesCreated=1;

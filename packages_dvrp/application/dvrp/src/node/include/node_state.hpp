@@ -11,6 +11,7 @@ struct NodeState {
     BranchContext context;
     std::vector<RouteId> seedRoutes;
     std::shared_ptr<const NgState> ng;
+    std::shared_ptr<const CutState> cuts;
 };
 struct RouteCatalogLimit : std::runtime_error { RouteCatalogLimit():std::runtime_error("stage route catalog limit"){} };
 class StageSolveSession {
@@ -24,6 +25,8 @@ public:
     std::vector<RouteId> remember(const std::vector<RmpColumn>&);
     std::vector<RouteId> remember(std::span<const RmpColumn>); // Borrowed for this call only.
     std::vector<StageRoute> seeds(const NodeState&) const;
+    std::shared_ptr<const CutState> withRccCuts(const std::vector<std::vector<int>>& customerSets,
+        std::shared_ptr<const CutState> previous = {});
     std::size_t routeCount() const {return routes_.size();}
     double preparationSeconds() const {return preparationSeconds_;}
     std::shared_ptr<const SolverResourceStatistics> resources() const {return environment_->statistics();}
@@ -35,6 +38,7 @@ private:
     std::size_t maxRoutes_;
     std::vector<StageRoute> routes_;
     std::map<std::pair<int,std::vector<int>>,RouteId> ids_;
+    Cuts::CutId nextCutId_{1};
 };
 }
 #endif

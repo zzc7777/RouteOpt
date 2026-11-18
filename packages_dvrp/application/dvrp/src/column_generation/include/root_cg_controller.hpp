@@ -24,9 +24,10 @@ namespace RouteOpt::Application::DVRP {
         bool useHeuristicPricing{false}; // BP opts in; standalone root/exact oracle API stays unchanged.
         double lightTimeLimitSeconds{0.25}, heavyTimeLimitSeconds{1};
         std::size_t lightMaxLabels{5000}, heavyMaxLabels{20000};
+        std::vector<std::vector<int>> manualRccSets; // C0 root/node experiments, original IDs. Empty = OFF.
     };
     struct RootCgBound {
-        std::size_t stageId{}, modelRevision{}, rowCount{};
+        std::size_t stageId{}, modelRevision{}, rowCount{}; // rowCount = RHS-one equality count, NOT all rows.
         RmpPhase phase{RmpPhase::Feasibility};
         double dualSum{}, minimumReducedCost{}; // delta includes 0 and Phase-I artificials.
         double rcRoundingGuard{}, sumRoundingGuard{};
@@ -34,6 +35,7 @@ namespace RouteOpt::Application::DVRP {
         std::optional<double> totalLowerBound, totalRmpObjective; // Cost phase only.
         BranchContext context;
         OptimizationStamp stamp;
+        std::shared_ptr<const CutState> cuts;
     };
     struct RootCgSnapshot {
         RmpLpResult lp;
@@ -74,6 +76,7 @@ namespace RouteOpt::Application::DVRP {
         std::string message;
         BranchContext context;
         OptimizationStamp stamp;
+        std::shared_ptr<const CutState> cuts;
     };
     class DVRP_NodeSolver {
     public:

@@ -37,6 +37,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         const std::vector<std::vector<double>>& distances;
         BranchContext context;
         std::shared_ptr<const NgState> ng;
+        std::shared_ptr<const CutState> cuts;
         explicit PreparedStage(const StageProblem& source,const BranchContext& branches = {})
             :PreparedStage(std::make_shared<const StageData>(source),branches) {}
         PreparedStage(std::shared_ptr<const StageData> source,const BranchContext& branches)
@@ -107,6 +108,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         Bucket& bucket(int i,std::size_t b) {return workspace.buckets.at(b*data.n()+i-1);}
         double arc(int from, int to) const;
         double branchDual(int from,int to) const;
+        double cutDual(int from,int to) const;
         std::optional<Label> extend(std::size_t parent, int customer);
         bool dominates(const Label& a, const Label& b);
         std::size_t retain(Label label);
