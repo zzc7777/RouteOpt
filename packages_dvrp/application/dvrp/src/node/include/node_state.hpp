@@ -3,6 +3,7 @@
 #define ROUTEOPT_DVRP_NODE_STATE_HPP
 #include "rmp_controller.hpp"
 #include "pricing_controller.hpp"
+#include "cut_controller.hpp"
 #include <stdexcept>
 #include <span>
 namespace RouteOpt::Application::DVRP {
@@ -27,6 +28,8 @@ public:
     std::vector<StageRoute> seeds(const NodeState&) const;
     std::shared_ptr<const CutState> withRccCuts(const std::vector<std::vector<int>>& customerSets,
         std::shared_ptr<const CutState> previous = {});
+    std::shared_ptr<const CutState> withSeparatedRccCuts(const RccCutBatch&,const RmpLpResult&,
+        std::span<const RmpColumn>,const Cuts::SeparationBudget& = {});
     std::size_t routeCount() const {return routes_.size();}
     double preparationSeconds() const {return preparationSeconds_;}
     std::shared_ptr<const SolverResourceStatistics> resources() const {return environment_->statistics();}

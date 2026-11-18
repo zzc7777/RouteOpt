@@ -20,6 +20,10 @@ std::shared_ptr<const CutState> StageSolveSession::withRccCuts(const std::vector
 std::vector<RouteId> StageSolveSession::remember(const std::vector<RmpColumn>& columns) {
     return remember(std::span<const RmpColumn>(columns));
 }
+std::shared_ptr<const CutState> StageSolveSession::withSeparatedRccCuts(const RccCutBatch& batch,const RmpLpResult& lp,
+    std::span<const RmpColumn> columns,const Cuts::SeparationBudget& budget) {
+    return commitRccBatch(data_,batch,lp,columns,nextCutId_,budget);
+}
 std::vector<RouteId> StageSolveSession::remember(std::span<const RmpColumn> columns) {
     using Key=std::pair<int,std::vector<int>>;
     std::set<Key> missing;

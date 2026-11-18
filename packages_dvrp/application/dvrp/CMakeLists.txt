@@ -1,6 +1,8 @@
 cmake_minimum_required(VERSION 3.15)
 project(dvrp VERSION 1.0 LANGUAGES CXX)
 
+# Registered below only for targets that compile the RCC adaptation, not the default reader.
+
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
@@ -128,12 +130,18 @@ if (DVRP_BUILD_PRICING_TESTS)
         ${DVRP_BRANCHING_SOURCE} ${DVRP_DYNAMIC_SOURCE})
     add_executable(dvrp_cut_pricing_test test/cuts/cut_pricing_test.cpp ${DVRP_PRICING_SOURCES}
         ${DVRP_DYNAMIC_SOURCE} test/stage_reference/stage_route_enumerator.cpp)
-    foreach(target dvrp_cut_coefficients_test dvrp_cut_pricing_test)
+    add_executable(dvrp_cut_separation_test test/cuts/cut_separation_test.cpp
+        ${DVRP_BRANCHING_SOURCE} ${DVRP_DYNAMIC_SOURCE})
+    foreach(target dvrp_cut_coefficients_test dvrp_cut_pricing_test dvrp_cut_separation_test)
         target_include_directories(${target} PRIVATE ${DVRP_PRICING_DIR}/include src/node/include
             test/stage_reference ${DVRP_DYNAMIC_INCLUDE_DIR} ${ROUTEOPT_CONFIG_INCLUDE_DIR})
         if(MSVC)
             target_compile_options(${target} PRIVATE /utf-8)
         endif()
+    endforeach()
+    foreach(case projection candidates limits allocations random)
+        add_test(NAME dvrp_cut_separation_${case} COMMAND dvrp_cut_separation_test ${case})
+        set_tests_properties(dvrp_cut_separation_${case} PROPERTIES TIMEOUT 180)
     endforeach()
     foreach(case values numeric validity)
         add_test(NAME dvrp_cut_coefficients_${case} COMMAND dvrp_cut_coefficients_test ${case})
@@ -418,7 +426,15 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
         target_include_directories(dvrp_cut_cg_test PRIVATE src/column_generation/include src/node/include
             ${DVRP_PRICING_DIR}/include ${DVRP_BP_DIR}/include ${DVRP_BBT_INCLUDE_DIR})
         configure_dvrp_solver_test(dvrp_cut_cg_test)
-        foreach(case matrix fixtures random lifecycle limits numeric phase_one ng_rebuild)
+        # Explicit performance probe; not a production cut scheduler or an automatic slow CTest.
+        set(_cut_perf_sources ${_cut_cg_sources})
+        list(REMOVE_ITEM _cut_perf_sources "${DVRP_REFERENCE_DIR}/stage_route_enumerator.cpp"
+            "${DVRP_REFERENCE_DIR}/stage_reference_solver.cpp")
+        add_executable(dvrp_cut_performance test/cuts/cut_performance.cpp ${_cut_perf_sources})
+        target_include_directories(dvrp_cut_performance PRIVATE src/column_generation/include src/node/include
+            ${DVRP_PRICING_DIR}/include)
+        configure_dvrp_solver_target(dvrp_cut_performance)
+        foreach(case matrix fixtures random lifecycle limits numeric phase_one ng_rebuild automatic automatic_random)
             add_test(NAME dvrp_cut_cg_${case} COMMAND dvrp_cut_cg_test ${case})
             set_tests_properties(dvrp_cut_cg_${case} PROPERTIES TIMEOUT 900)
         endforeach()
@@ -485,3 +501,15 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
         endif ()
     endif ()
 endif ()
+
+# Use our isolated library only where RCC code is actually compiled.
+get_property(dvrp_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
+foreach(t IN LISTS dvrp_targets)
+    get_target_property(srcs ${t} SOURCES)
+    if("${CMAKE_CURRENT_SOURCE_DIR}/../../rounded_cap_cuts/src/rcc_controller.cpp" IN_LIST srcs)
+        if(NOT TARGET dvrp_cvrpsep)
+            add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../../external/cvrpsep" "dvrp-cvrpsep")
+        endif()
+        target_link_libraries(${t} PRIVATE dvrp_cvrpsep)
+    endif()
+endforeach()

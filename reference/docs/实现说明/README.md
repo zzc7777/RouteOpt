@@ -4,7 +4,9 @@
 
 本目录记录已经落地并完成验证的 DVRP 模块和测试工具，明确区分生产入口与测试入口。
 
-最新：[手工RCC与割接口（C0）](DVRP手工RCC与割接口模块.md)和[方法导读](DVRP手工RCC流程与方法导读.md)。手工集合→混合RMP行→定价dual→有效下界已接通；Release/Debug237/237，默认26/26，无solver/ASAN91/91、solver应用路径ASAN8/8。默认不启用，没有自动分离、lm-SRC或生产BP cuts，未commit/push。完整cuts需求仍在进行中。
+最新：[自动RCC分离（C1）](DVRP自动RCC分离模块.md)和[方法导读](DVRP自动RCC分离流程与方法导读.md)。从LP找候选→独立复核/提交快照→调用者重求CG已验证；Release/Debug244/244，默认26/26，无solver/ASAN96/96、solver应用路径ASAN10/10。尚不自动接入生产BP，lm-SRC和完整cuts调度仍待C2/C3，本轮未commit/push。前置[C0手工RCC](DVRP手工RCC与割接口模块.md)已本地归档至 `e26e5a5`。
+
+追加[自动RCC速度测试](DVRP自动RCC速度测试结果.md)：172次根LP实验、213份独立快照核查；下界可提高，重求有开销，部分收益与动态ng重叠。3次超时、2次标签上限保留，不作完整BP加速结论。
 
 此前：[列生成数据处理优化](DVRP列生成数据处理优化模块.md)、[方法导读](DVRP列生成数据处理流程与方法导读.md)和[验证报告](DVRP列生成数据处理验证与速度结果.md)已归档至 `9bacf14`。历史速度结果不代表C0 cuts的收益。
 
@@ -25,7 +27,8 @@
 
 | 模块 | 状态 | 代码位置 | 文档 |
 | --- | --- | --- | --- |
-| 手工RCC / 割接口C0 | 混合行、dual、两版定价、下界；尚无自动找割/生产BP cuts | `common/cuts`、`rounded_cap_cuts`、应用`src/cuts`及既有RMP/CG/pricing | [模块说明](DVRP手工RCC与割接口模块.md)、[方法导读](DVRP手工RCC流程与方法导读.md) |
+| 自动RCC分离C1 | 自动候选、复核/快照提交、取消及CG对照；未自动接生产BP | `external/cvrpsep`、`rounded_cap_cuts`、应用`src/cuts`和`node` | [模块说明](DVRP自动RCC分离模块.md)、[方法导读](DVRP自动RCC分离流程与方法导读.md) |
+| 手工RCC / 割接口C0 | 混合行、dual、两版定价、下界；自动找割见C1，生产BP仍待C3 | `common/cuts`、`rounded_cap_cuts`、应用`src/cuts`及既有RMP/CG/pricing | [模块说明](DVRP手工RCC与割接口模块.md)、[方法导读](DVRP手工RCC流程与方法导读.md) |
 | 列生成数据处理 | 当前模型缓存与增量登记/快照，保留全量数值检查 | 既有`node`、`column_generation`、`stage` | [模块说明](DVRP列生成数据处理优化模块.md)、[方法导读](DVRP列生成数据处理流程与方法导读.md)、[验证报告](DVRP列生成数据处理验证与速度结果.md) |
 | 动态ng-route | 四种弧策略×两后端可选ng，默认关闭；RF不接入 | 应用`src/ng`及既有RMP/pricing/CG/BP | [模块说明](DVRP动态ng-route模块.md)、[方法导读](DVRP动态ng-route流程与方法导读.md)、[验证与速度结果](DVRP动态ng-route验证与速度结果.md) |
 | 四种弧分支 | 四策略及双后端验证完成，保留超时和退化案例 | 应用`src/branching`及既有pricing/BP | [模块说明](DVRP四种弧分支模块.md)、[方法导读](DVRP四种弧分支流程与方法导读.md)、[验证与速度结果](DVRP四种弧分支验证与速度结果.md) |
@@ -45,6 +48,8 @@
 单阶段BP经显式转换和动态复核，已通过 `dvrp_solve.exe` 自动驱动事件循环；`dvrp.exe`仍只读取。小实例闭环通过不代表能稳定求解完整100客户，也不代表后续增强已实现。
 
 ## 实验结果
+
+- [自动RCC速度测试结果](DVRP自动RCC速度测试结果.md)：固定ng8主批三次中位数、100客户单次补测和动态ng重叠诊断；同版开关对照，不是完整BP或原版RouteOpt速度对照。
 
 - [动态ng验证与速度结果](DVRP动态ng-route验证与速度结果.md)：Release/Debug216/216、无solver/ASAN85/85，4800次随机BP、800次受限CG、64次随机动态运行；552次三组速度对照，含超时及退化。原版回归状态单列，不把未完成计为通过。
 

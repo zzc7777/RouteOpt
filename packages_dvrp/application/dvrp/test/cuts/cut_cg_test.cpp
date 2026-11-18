@@ -196,5 +196,78 @@ void ngRebuild() {
         check(cuts->revision==1 && ng->revision==1,"parent state mutated");
     }
 }
+void automatic() {
+    auto s=fractional();s.externalStarts.push_back({3,StartKind::External,99,{0,0},12,0});
+    for(auto strategy:strategies)for(auto backend:backends)for(bool ng:{false,true}) {
+        StageSolveSession session(s);NodeState node;node.context={1,strategy,{}};
+        RootCgOptions o(backend);o.ng.enabled=ng;o.ng.initialSize=1;o.ng.maxAugmentationRounds=0;
+        auto before=DVRP_NodeSolver{}.solve(session,node,o);check(before.status==RootCgStatus::LpConverged,before.message);close(*before.snapshot->lp.objective,30);
+        auto& snap=*before.snapshot;
+        auto batch=separateRccCuts(session.data(),snap.lp,snap.columns);
+        check(batch.status==Cuts::SeparationStatus::Complete && !batch.candidates.empty(),batch.message);
+        auto cuts=session.withSeparatedRccCuts(batch,snap.lp,snap.columns);
+        check(!node.cuts && cuts->revision==1,"batch mutated parent state");
+        node.cuts=cuts;node.ng=before.ng;node.seedRoutes=before.inheritableRoutes;
+        auto after=DVRP_NodeSolver{}.solve(session,node,o);++cgCalls;
+        check(after.status==RootCgStatus::LpConverged,after.message);close(*after.snapshot->lp.objective,40);
+        auto expected=full(s,node.context,after.ng,{{3,5,8}});check(expected.has_value(),"full cut LP infeasible");close(*expected,*after.snapshot->lp.objective);
+        check(after.snapshot->bound->lowerBound<=*expected && after.snapshot->lp.stamp.modelGeneration!=snap.lp.stamp.modelGeneration,"stale closure/model reused");
+        const auto again=separateRccCuts(session.data(),after.snapshot->lp,after.snapshot->columns);
+        check(again.status==Cuts::SeparationStatus::Complete && again.candidates.empty(),again.message);
+        auto reject=[&](const RccCutBatch& b,const RmpLpResult& lp,const std::vector<RmpColumn>& columns){bool rejected=false;try{session.withSeparatedRccCuts(b,lp,columns);}catch(...){rejected=true;}check(rejected,"stale/corrupt batch committed");};
+        reject(batch,after.snapshot->lp,after.snapshot->columns);
+        auto changed=batch;changed.candidates[0].rhs+=1;reject(changed,snap.lp,snap.columns);
+        auto staleLp=snap.lp;++staleLp.modelRevision;reject(batch,staleLp,snap.columns);
+        staleLp=snap.lp;++staleLp.context.nodeId;reject(batch,staleLp,snap.columns);
+        staleLp=snap.lp;staleLp.lambda[0]+=.1;reject(batch,staleLp,snap.columns);
+        auto foreign=separateRccCuts(std::make_shared<const StageData>(s),snap.lp,snap.columns);reject(foreign,snap.lp,snap.columns);
+        Cuts::SeparationBudget expired;expired.deadline=std::chrono::steady_clock::now();bool cancelled=false;
+        try{session.withSeparatedRccCuts(batch,snap.lp,snap.columns,expired);}catch(const Cuts::SeparationStop& stop){cancelled=stop.status==Cuts::SeparationStatus::TimeLimit;}check(cancelled,"commit ignored hard deadline");
+        // Same old batch is still safe for a sibling; fresh IDs, no publication on failed commit.
+        const auto sibling=session.withSeparatedRccCuts(batch,snap.lp,snap.columns);check(sibling!=cuts && sibling->definitions[0].id!=cuts->definitions[0].id,"cut IDs reused across siblings");
+        Cuts::SeparationBudget soft;soft.maxWork=0;auto stop=separateRccCuts(session.data(),snap.lp,snap.columns,{},soft);check(stop.status==Cuts::SeparationStatus::SoftLimit && stop.candidates.empty(),"soft stop returned candidate");
+        auto phase=snap.lp;phase.phase=RmpPhase::Feasibility;check(separateRccCuts(session.data(),phase,snap.columns).status==Cuts::SeparationStatus::Error,"Phase-I separator accepted");
+        auto tiny=snap.lp;auto zero=std::find(tiny.lambda.begin(),tiny.lambda.end(),0.);check(zero!=tiny.lambda.end(),"missing zero weight for numeric fixture");*zero=-1e-12;
+        auto numeric=separateRccCuts(session.data(),tiny,snap.columns);check(numeric.status==Cuts::SeparationStatus::Complete && numeric.statistics.projectedWeights==1,numeric.message);
+        check(!numeric.candidates.empty(),"tiny weight projection lost triangle violation");
+        for(const auto& cut:numeric.candidates){std::vector<int> set;for(int i:cut.customers)set.push_back(s.customers[i-1].id);double lhs=0;for(std::size_t j=0;j<snap.columns.size();++j)lhs+=tiny.lambda[j]*internal(snap.columns[j].route,set);close(lhs-cut.rhs,cut.violation);}
+        *zero=-1e-3;check(separateRccCuts(session.data(),tiny,snap.columns).status==Cuts::SeparationStatus::Error,"materially negative weight accepted");
+        o.maxIterations=1;auto incomplete=DVRP_NodeSolver{}.solve(session,node,o);check(incomplete.status==RootCgStatus::IterationLimit,"new cut reported old closure");
+    }
 }
-int main(int argc,char** argv){try{const std::string c=argc>1?argv[1]:"";if(c=="matrix")matrix();else if(c=="fixtures")fixtures();else if(c=="random")random();else if(c=="lifecycle")lifecycle();else if(c=="limits")limits();else if(c=="numeric")numericalFixture();else if(c=="phase_one")phaseOne();else if(c=="ng_rebuild")ngRebuild();else throw std::runtime_error("unknown case");std::cout<<"PASS "<<c<<" cg_calls="<<cgCalls<<'\n';return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+void automaticRandom() {
+    std::mt19937 rng(20261119);std::size_t batches=0,skipped=0;
+    for(int trial=0;trial<100;++trial) {
+        auto s=randomStage(rng,trial);for(auto& c:s.customers)if(c.demand==0)c.demand=1;
+        // Force a useful capacity gap in a subset while preserving the original independent oracle.
+        if(trial%5==0){s=fractional();s.stageId=trial;s.externalStarts.push_back({3,StartKind::External,99,{0,0},10,0});}
+        const auto all=enumerateStage(s);const auto mip=solveFullMip(all);
+        try{for(auto strategy:strategies)for(auto backend:backends)for(bool ng:{false,true}) {
+            StageSolveSession session(s);NodeState node;node.context={trial+1u,strategy,{}};
+            const auto choices=candidates(all,strategy);
+            if(trial%5!=0 && trial%3 && !choices.empty()){auto a=choices[trial%choices.size()];a.use=trial%2;node.context.decisions.push_back(a);}
+            node.context=normalizeBranches(s,node.context);
+            RootCgOptions o(backend);o.ng.enabled=ng;o.ng.initialSize=1+trial%2;o.ng.maxAugmentationRounds=0;
+            auto base=DVRP_NodeSolver{}.solve(session,node,o);++cgCalls;
+            if(base.status==RootCgStatus::LpInfeasible){check(!full(s,node.context,base.ng,{}),"base infeasibility conflict");continue;}
+            check(base.status==RootCgStatus::LpConverged,base.message);
+            const auto expectedBase=full(s,node.context,base.ng,{});check(expectedBase.has_value(),"base oracle infeasible");close(*expectedBase,*base.snapshot->lp.objective);
+            auto batch=separateRccCuts(session.data(),base.snapshot->lp,base.snapshot->columns);
+            if(batch.status==Cuts::SeparationStatus::Skipped){++skipped;continue;}
+            check(batch.status==Cuts::SeparationStatus::Complete,batch.message);if(batch.candidates.empty())continue;++batches;
+            Sets sets;for(const auto& cut:batch.candidates){sets.emplace_back();for(int i:cut.customers)sets.back().push_back(s.customers.at(i-1).id);
+                double lhs=0;for(std::size_t j=0;j<base.snapshot->columns.size();++j)lhs+=base.snapshot->lp.lambda[j]*internal(base.snapshot->columns[j].route,sets.back());
+                check(cut.rhs==rhs(s,sets.back()),"independent automatic RHS");close(lhs-cut.rhs,cut.violation);}
+            node.ng=base.ng;node.seedRoutes=base.inheritableRoutes;node.cuts=session.withSeparatedRccCuts(batch,base.snapshot->lp,base.snapshot->columns);
+            auto after=DVRP_NodeSolver{}.solve(session,node,o);++cgCalls;
+            const auto expected=full(s,node.context,after.ng,sets);
+            if(!expected)check(after.status==RootCgStatus::LpInfeasible,"cut LP infeasibility conflict");
+            else {check(after.status==RootCgStatus::LpConverged,after.message);close(*after.snapshot->lp.objective,*expected);
+                check(after.snapshot->bound->lowerBound<=*expected && *after.snapshot->lp.objective>=*expectedBase-1e-6,"automatic cut bound regression");
+                if(node.context.decisions.empty() && mip.routeCost)check(after.snapshot->bound->lowerBound<=*mip.routeCost+1e-6,"RCC lower bound exceeds original MIP");}
+        }}catch(const std::exception& e){save(s,trial,e.what(),20261119);throw;}
+    }
+    check(batches>=20*16,"automatic cut integration not exercised");std::cout<<"seed=20261119 stages=100 configurations=1600 batches="<<batches<<" skipped="<<skipped<<'\n';
+}
+}
+int main(int argc,char** argv){try{const std::string c=argc>1?argv[1]:"";if(c=="matrix")matrix();else if(c=="fixtures")fixtures();else if(c=="random")random();else if(c=="lifecycle")lifecycle();else if(c=="limits")limits();else if(c=="numeric")numericalFixture();else if(c=="phase_one")phaseOne();else if(c=="ng_rebuild")ngRebuild();else if(c=="automatic")automatic();else if(c=="automatic_random")automaticRandom();else throw std::runtime_error("unknown case");std::cout<<"PASS "<<c<<" cg_calls="<<cgCalls<<'\n';return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

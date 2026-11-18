@@ -45,10 +45,10 @@ inline StageProblem fractional() {
     auto s=sample();s.externalStarts.clear();s.originStart.remainingCapacity=2;
     for(auto& c:s.customers)c.location={10,0};return s;
 }
-inline void save(const StageProblem& s,int trial,const std::string& why) {
+inline void save(const StageProblem& s,int trial,const std::string& why,unsigned seed=20261118) {
     // Save full data using the established oracle writer, plus this run's seed and diagnostic.
     saveFailure(s,trial);
-    std::ofstream f("cut-failure-20261118-"+std::to_string(trial)+".txt");
-    f<<"seed=20261118 trial="<<trial<<"\n"<<why<<"\ninput=arc-variant-failure-20261111-"<<trial<<".txt\n";
+    std::ofstream f("cut-failure-"+std::to_string(seed)+"-"+std::to_string(trial)+".txt");
+    f<<"seed="<<seed<<" trial="<<trial<<"\n"<<why<<"\ninput=arc-variant-failure-20261111-"<<trial<<".txt\n";
 }
 }

@@ -1,4 +1,4 @@
-/* RouteOpt DVRP, GPL-3.0. C0 manual RCC construction, no automatic separation. */
+/* RouteOpt DVRP, GPL-3.0. Manual RCC construction and verified separation batches. */
 #ifndef ROUTEOPT_DVRP_CUT_CONTROLLER_HPP
 #define ROUTEOPT_DVRP_CUT_CONTROLLER_HPP
 #include "optimization_data.hpp"
@@ -11,5 +11,16 @@ std::shared_ptr<const CutState> appendRccCuts(std::shared_ptr<const StageData> d
 void validateCutState(const CutState&, const StageData&);
 std::vector<std::pair<Cuts::CutId,int>> evaluateCuts(const CutState&,const StageRoute&);
 void validateCutDuals(const std::shared_ptr<const CutState>&,const RmpDuals&);
+struct RccCutBatch : Cuts::RccSeparationResult {
+    std::shared_ptr<const StageData> data;
+    RmpLpResult sourceLp;
+    std::vector<RmpColumn> sourceColumns; // Owned snapshot, never borrows the current model.
+    Cuts::RccSeparationOptions options;
+};
+RccCutBatch separateRccCuts(std::shared_ptr<const StageData>,const RmpLpResult&,
+    std::span<const RmpColumn>,const Cuts::RccSeparationOptions& = {},const Cuts::SeparationBudget& = {});
+std::shared_ptr<const CutState> commitRccBatch(const std::shared_ptr<const StageData>&,
+    const RccCutBatch&,const RmpLpResult&,std::span<const RmpColumn>,Cuts::CutId& nextId,
+    const Cuts::SeparationBudget& = {});
 }
 #endif
