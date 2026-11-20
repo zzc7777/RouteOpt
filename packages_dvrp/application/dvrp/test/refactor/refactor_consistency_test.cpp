@@ -87,7 +87,7 @@ int performance(int argc,char** argv){
     const bool ngProfile=argc>1&&std::string(argv[1])=="performance-ng";
     const bool layered=ngProfile||(argc>1&&std::string(argv[1])=="performance-layered");
     const bool scale=cutProfile||(argc>1&&(std::string(argv[1])=="performance-scale"||layered));
-    check((cutProfile&&argc==8)||(!cutProfile&&((!layered&&(argc==6||(scale&&argc==7)))||(layered&&argc==7)||(ngProfile&&argc==11))),"performance[-scale|-layered|-ng|-cuts] file seconds strategy plain|bucket [mode [scope]]");
+    check((cutProfile&&(argc==8||argc==9))||(!cutProfile&&((!layered&&(argc==6||(scale&&argc==7)))||(layered&&argc==7)||(ngProfile&&argc==11))),"performance[-scale|-layered|-ng|-cuts] file seconds strategy plain|bucket [mode [scope [max-labels]]]");
     StageProblem s=base();s.originStart.remainingCapacity=0;
     if(std::string(argv[2])=="external20") {
         s.originStart.remainingCapacity=1;
@@ -124,6 +124,13 @@ int performance(int argc,char** argv){
         check(cut=="off"||cut=="rcc"||cut=="lm"||cut=="both","unknown cut mode");check(scope=="root"||scope=="tree","unknown cut scope");
         options.nodeCg.cuts.mode=cut=="off"?CutMode::Off:cut=="rcc"?CutMode::Rcc:cut=="lm"?CutMode::LmSrc:CutMode::Both;
         options.nodeCg.cuts.scope=scope=="root"?CutScope::RootOnly:CutScope::EveryNode;options.nodeCg.ng.enabled=true;
+        if(argc==9){ // Test-only budget override; old invocations keep the production default.
+            const std::string value=argv[8];std::size_t consumed=0;
+            check(!value.empty()&&value.find_first_not_of("0123456789")==std::string::npos,"invalid cut-profile label limit");
+            const auto limit=std::stoull(value,&consumed);
+            check(consumed==value.size()&&limit>0&&limit<=4000000,"cut-profile label limit must be between 1 and 4000000");
+            options.nodeCg.pricing.maxLabels=static_cast<std::size_t>(limit);
+        }
     }
     if(ngProfile){const std::string mode=argv[6];check(mode=="ng"||mode=="full","ng/full required");
         options.nodeCg.ng.enabled=true;options.nodeCg.ng.initialSize=mode=="full"?std::max(std::size_t(1),s.customers.size()):8;
@@ -163,6 +170,7 @@ int performance(int argc,char** argv){
         <<"SOLVE status="<<bpStatusName(r.status)<<" lb="<<number(r.lowerBound)<<" ub="<<number(r.upperBound)
         <<" abs_gap="<<number(r.absoluteGap)<<" nodes_solved="<<r.nodesSolved<<" nodes_split="<<r.nodesSplit
         <<" remaining_nodes="<<r.remainingNodes<<" pricing_calls="<<r.pricingCalls<<" labels="<<p.generatedLabels
+        <<" max_labels="<<options.nodeCg.pricing.maxLabels
         <<" dominance_checks="<<p.dominanceChecks<<" graph_seconds="<<p.graphBuildSeconds<<" search_seconds="<<p.searchSeconds
         <<" lp_seconds="<<lpSeconds<<" cg_iterations="<<iterations<<" added_columns="<<added
         <<" phase1_iterations="<<phaseOneIterations<<" phase1_lp_pricing_seconds="<<phaseOneSeconds;

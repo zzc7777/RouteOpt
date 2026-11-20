@@ -4,6 +4,11 @@
 .idea
 .gitignore.swp
 
+# Python test/tool caches
+__pycache__/
+*.pyc
+*.pyo
+
 # External package build outputs
 /packages/external/**/obj/
 /packages/external/**/dep/

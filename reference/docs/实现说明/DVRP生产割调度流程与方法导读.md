@@ -2,7 +2,7 @@
 
 > 状态：已完成（对应当前生产节点循环与继承实现）
 >
-> 最后更新：2026-11-18
+> 最后更新：2026-11-19
 
 这篇只解释 C3 如何调用已完成的 RCC/lm-SRC。割本身怎么计算，分别见[RCC导读](DVRP自动RCC分离流程与方法导读.md)、[lm-SRC导读](DVRP节点记忆lm-SRC流程与方法导读.md)；开关和范围见[模块说明](DVRP生产割调度模块.md)。
 
@@ -106,3 +106,27 @@ Phase-I 人工量仍为正时不找割。启用 ng 时，已有普通加强和�
 `test/cuts/cut_bp_test.cpp` 覆盖自动加割、6400 次随机 BP、实际树继承、兄弟隔离、提交后中断及动态停止；`cut_dynamic_audit.hpp` 独立重建车辆物理轨迹，不借用生产 VisitSchedule。C2 原有定价/全集 LP/支配测试仍重跑。
 
 详细命令、通过数量与速度限制只维护在[验证报告](DVRP生产割调度验证与速度结果.md)，避免本导读变成数百行测试日志。
+
+## 11. Solomon 56 脚本怎样调用现有算法
+
+用户只需启动 `test/cuts/run_solomon56.py`，不需要手动修改源码中的cuts开关。完整命令、输出和实际验证范围见[模块说明第6节](DVRP生产割调度模块.md#6-终端运行完整-solomon-56-实例)。脚本没有新建求解算法：
+
+```text
+56个原始Solomon TXT
+  → input_data：检查101节点，保留原7列，在build副本中追加披露时间0
+  → build_program：增量构建并冻结本批程序/DLL
+  → run_process：逐例调用已有performance-cuts，监控300秒截止
+  → 原有BpController / NodeSolver / pricing / cut循环
+  → parse_result + assess：独立核查路线、界和参考距离
+  → save_summary：JSONL证据及CSV/Markdown汇总
+```
+
+例如 `--cuts off` 在C101上启动专属有向弧、普通标签、ng8，BP返回827.3及完整路线。`assess`不调用生产路线校验，而复用测试Python检查器，从原坐标/需求/时间窗独立传播，再比较输出UB。如果覆盖/时间窗/成本错误，即使日志写Optimal也不计入通过最优。
+
+标签预算由脚本 `--max-labels`（当前默认4000000）作为 `performance-cuts` 最后一个可选参数传入；测试入口 `performance()` 校验后设置 `options.nodeCg.pricing.maxLabels`，原定价器按该值执行保护，不改变扩展/支配逻辑。输出 `SOLVE max_labels=4000000`，脚本核对实际值与请求值一致，再计入通过结果。配置、metadata和summary均记录预算，默认目录加 `labels4000000`；改预算不得续接旧批次。旧测试入口不传这个参数仍是20万，生产默认及CLI不变。
+
+参考距离只在结果核查端使用。若求解器超时但已有合法路线且恰好等于参考值，`validated`和`benchmarkMatch`可为true，`provenOptimal`仍为false；参考表不能替BP补发闭合证明。若BP报告最优但与参考不同，保留原状态并单独标`referenceReview`，供人工检查口径/参考表/算法，不修改数学模型。
+
+`main`负责本轮配置、输出锁、进程生命周期及续跑；当前活动子进程PID/命令写到`active.json`，结束后清除。Ctrl+C仅终止这个子进程，保留已落盘结果。`load_results`核对已完成日志指纹，续跑跳过所有已记录实例；未完成当前例重新求解。它不是求解器内部断点恢复，也不会复用中断节点的LP/标签。
+
+翌日换`--cuts both`会使用不同输出目录，但仍走同一生产BP链。两轮固定输入和其余选项，只比较cuts开关，原始实例、原版RouteOpt和生产CLI均不改变。

@@ -2,7 +2,7 @@
 
 > 状态：已完成（默认关闭；实际验证范围及性能退化见报告）
 >
-> 最后更新：2026-11-18
+> 最后更新：2026-11-19
 
 ## 1. 做了什么
 
@@ -65,3 +65,52 @@ C3 没有新增生产文件；改动集中在既有接口：
 不同启动列可能令退化 LP 返回不同支撑，从而选出不同割。只要求最终整数最优相同、界有效；比较 CG 数值时必须固定同一个路线域和割集合，不能强求自动选割后的 LP 值相同。
 
 本版不含高阶/非等乘子 Rank-1、弧记忆、割删除/自动回滚、跨阶段热启动、双向标签、消弧、枚举或 L2B。割可能缩小树，也可能增加定价开销，不能把 C3 完成解释为所有实例更快或全部 RouteOpt 加速已经迁移。
+
+## 6. 终端运行完整 Solomon 56 实例
+
+[run_solomon56.py](../../../packages_dvrp/application/dvrp/test/cuts/run_solomon56.py) 是测试脚本，不是新生产 CLI。需要 Python 3.10+，仅用标准库。默认使用现有 CPLEX 构建目录 `build/cuts-c2-20261118/full`，自动配置并增量构建 Release 的 `dvrp_refactor_test`，随后将程序和 DLL 复制到本轮输出目录；不依赖历史冻结程序。首次构建目录不存在时需 Visual Studio 2022 和 CPLEX，可用 `--cplex-root` 指定安装位置。
+
+在仓库根目录运行，无割和加割分开执行，保持其余参数相同：
+
+```powershell
+# 今天：关闭 cuts，完整56个实例，每个最多5分钟
+python packages_dvrp/application/dvrp/test/cuts/run_solomon56.py --cuts off
+
+# 明天：根节点自动 RCC + lm-SRC；父割继续传给子节点
+python packages_dvrp/application/dvrp/test/cuts/run_solomon56.py --cuts both
+
+# 中途 Ctrl+C 后，原命令追加 --resume；已记录的超时/资源停止也跳过
+python packages_dvrp/application/dvrp/test/cuts/run_solomon56.py --cuts off --resume
+```
+
+默认固定为 100 客户、所有披露时间 0、无外部起点、专属有向弧、普通标签、ng 初始邻域8、分层启发式、单线程。不使用已知上界，参考表不传给求解器。每实例内部299秒、外部300秒；最坏求解时间约4小时40分钟，另加构建/核查开销。关闭系统自动睡眠，不同时运行其它耗时实验；操作系统截止有调度延迟，不是硬实时保证。
+
+`--backend bucket` 可另跑桶图；`--cuts lm` 只开lm；`--scope tree` 改为全树加割。**首次比较建议固定后端、范围和标签预算，不同时改变多个开关。** 按2026-11-19用户要求，本脚本默认每起点每次定价上限改为 **400万保留标签**（包含失活但用于回溯的记录），不是一次预分配400万；可用 `--max-labels 200000` 重测旧预算，允许范围1..4000000。生产 `PricingOptions` 默认仍20万，其他测试旧调用不变。10万路线、1万节点/CG迭代及Windows 6GiB进程工作集保护保持；触及资源上限不等于用满五分钟，也不等于不可行。
+
+默认结果目录为 `build/solomon56-<cuts>-<backend>-<scope>-labels<数量>/`，如 `build/solomon56-off-bucket-root-labels4000000/`。旧20万实验目录原样保留，不用 `--resume` 把它接成400万实验。已有目录不会覆盖；重复实验用 `--output build/另一个名称`。续跑要求配置（含标签预算）、源码、输入、参考表及已保存二进制/日志指纹一致，不能在改算法后拼接旧批次。若在首次构建期间中断、尚未生成metadata，应选新目录；崩溃留下run.lock时先确认旧进程已停止再处理锁，不要并发写同一批次。
+
+```powershell
+# 400万上限、桶图、无割，保留旧批次重新测试；脚本自动增量编译
+python packages_dvrp/application/dvrp/test/cuts/run_solomon56.py --cuts off --backend bucket
+```
+
+| 产物 | 如何阅读 |
+| --- | --- |
+| `summary.md` / `summary.json` | 每例更新完成数量、最优/超时/资源上限、可行见证及核查异常 |
+| `results.csv` | 逐实例耗时、UB/LB、参考距离、核查结果、车辆数和节点数，可用于汇报 |
+| `results.jsonl`、每例 `.log/.err` | 完整命令、统计及路线证据；JSONL每例刷新落盘 |
+| `metadata.json` / `integrity.json` | 配置、提交、源码/输入/二进制指纹及运行前后检查 |
+
+独立路线复核检查每客户恰好一次、容量、时间窗、返场期限和重新计算成本。最优计数还要求BP正常退出、有限UB/LB与间隙闭合。与 `reference/benchmark-reference/benchmark-reference.csv` **仅比较距离，不限制车辆数**；参考吻合不是独立最优性证明。参考差异会标记待核对，不调整预期值。超时但有解单独计数；外部强制停止可能没有输出见证。CSV被Excel占用时会提示，JSONL仍保存。
+
+退出码：0为批次正常跑完（允许求解超时/资源上限）；2表示配置、构建、核查或参考差异待检查；130表示用户中断。判断成功数量看summary，不仅看脚本退出码。
+
+本工具15项无solver测试通过，覆盖56文件/参考表、输入保留、错误见证、非有限界、最优与参考分离、真实子进程截止、Ctrl+C清理和部分续跑。6次短预算真实BP运行：无割普通C101/R101最优、RC101超时；lm桶图C101/R101最优；组合根普通R101最优；5份整数见证均通过核查及参考比较。日志位于 `build/solomon56-smoke-{off,lm-bucket,both}-20261119/`。这不是完整56例长跑结果，本轮未重跑生产267项回归，生产算法没有变化。
+
+400万调整后工具测试 **17/17**：新增预算输入/传递/实际回显、错误值及变更预算拒绝续跑检查；Release测试入口重编译。12秒外部短测C101最优827.3且核查通过，C103内部11秒超时而非原20万限制，日志在 `build/solomon56-labels4m-smoke-20261119/`。另实际检查旧8参数入口仍回显20万、预算1返回ResourceLimit、非法预算拒绝及400万+Both入口正常求解。没有运行400万完整56例，也未重跑267项；不能据此承诺400万会更快。
+
+```powershell
+python packages_dvrp/application/dvrp/test/cuts/test_run_solomon56.py
+```
+
+执行方法与上下游见[导读第11节](DVRP生产割调度流程与方法导读.md#11-solomon-56-脚本怎样调用现有算法)。
