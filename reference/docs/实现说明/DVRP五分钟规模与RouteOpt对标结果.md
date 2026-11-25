@@ -1,8 +1,98 @@
 # DVRP 五分钟规模与 RouteOpt 对标结果
 
-> 状态：已完成（2026-11-15当前ng版本26次追加实验；第1—5节为2026-11-10历史记录）
+> 状态：已完成（2026-11-21当前版本39次对照；下方2026-11-15及11-10记录为历史证据）
 >
-> 最后更新：2026-11-15
+> 最后更新：2026-11-21
+
+## 最新对照：当前版本的速度差距与瓶颈（2026-11-21）
+
+### 范围与复现
+
+基线为 `1373218`。本轮重新构建当前 DVRP 和已包含 CPLEX MIP 状态修复的原版 RouteOpt，复制可执行文件、DLL和原版model到独立实验目录；不改两边算法、默认参数、Java或原始实例，不commit/push。
+
+六个代表文件均为**完整100客户**，不缩减；同一Solomon输入，DVRP仅追加披露时间0，无外部起点，目标为距离。原版的车辆数下界由容量推出，不是固定车队上限。两边比较的是同一静态整数问题，但定价松弛域、割和分支选择不同，不是单一加速技术的消融。
+
+- Release、CPLEX 22.1、单线程、串行；不使用 `-u` 或参考值供解。外部墙钟最多300秒，DVRP内部299秒留输出时间；峰值工作集保护6GiB。
+- DVRP：起点专属有向弧、ng8、LIGHT/HEAVY/EXACT、批量16；测试入口覆盖为400万标签，生产默认20万不变。主批cuts关闭，补测现有根节点RCC＋lm-SRC及普通标签。
+- 原版：SINGLE_RESOURCE、双向桶图/ng、RCC/rank-1、消弧/枚举、BKF/L2B；HGS关闭。`LABEL_ASSIGN=320000`是可扩容的初始池，不等于DVRP的保留标签硬上限。
+- 时间表使用进程墙钟，包含启动和输出；每份输出整数路线独立核查覆盖、容量、时间窗、返场及成本，再对照参考距离。100客户未另做全集MIP，核查通过不等于任意输入的正确性证明。
+
+一次性驱动为 `build/routeopt_gap_driver.py`，复用已提交的Solomon脚本、输入转换和独立路线审计。日志、输入、命令、提交/二进制哈希、资源统计保存在 `build/routeopt-gap-20261121/`；这些是本地实验产物，不加入源码提交。
+
+```powershell
+python build/routeopt_gap_driver.py --output build/routeopt-gap-rerun/main --build
+python build/routeopt_gap_driver.py --output build/routeopt-gap-rerun/repeats --cases c201,r101 --profiles routeopt,plain-off,bucket-off,bucket-both --repeats 3
+python build/routeopt_gap_driver.py --output build/routeopt-gap-rerun/r201-plain --cases r201 --profiles plain-off
+python build/routeopt_gap_driver.py --output build/routeopt-gap-rerun/rc101-cuts --cases rc101 --profiles bucket-both
+python build/routeopt_gap_driver.py --output build/routeopt-gap-rerun/rc201-plain --cases rc201 --profiles plain-off
+```
+
+`bucket-both`表示当前DVRP桶图＋根节点RCC/lm，不表示原版完整cuts策略。必须使用新输出目录。短例重复三次并交替运行顺序，不锁定CPU频率或温度；不能用一次小差异判断稳定排名。
+
+### 主批结果
+
+C201、R101列出补测三次中位数，其他四例为本轮单次。主批原始12条记录单独保留在 `main/results.jsonl`，重复24条在 `repeats/results.jsonl`，不把两者混算中位数。
+
+| 100客户实例 | 原版RouteOpt/秒 | 当前DVRP桶图、无割/秒 | 已完成目标 |
+| --- | ---: | ---: | ---: |
+| C101 | 1.05 | 1.43 | 827.3 |
+| C201 | 3.71 | 11.65 | 589.1 |
+| R101 | 2.10 | 9.30 | 1637.7 |
+| R201 | 14.84 | 五分钟未完成，根节点未闭合 | 原版1143.2 |
+| RC101 | 10.62 | 五分钟未完成，803个节点 | 原版1619.8 |
+| RC201 | 13.96 | 五分钟未完成，13个节点 | 原版1261.8 |
+
+无割桶图主批：原版6/6最优，DVRP3/6最优、3次超时；9份整数见证均核查通过。未完成三例本轮均无已登记整数见证，不能写成问题不可行，也不能把未收敛RMP值当最终答案。此表不是56实例总体成功率。
+
+### 已完成的开关对照
+
+| 实例 | 普通标签、无割 | 桶图、无割 | 桶图、根节点RCC＋lm |
+| --- | ---: | ---: | ---: |
+| C201 | 18.13秒 | 11.65秒 | 11.71秒；未生成新割 |
+| R101 | 6.49秒，71节点 | 9.30秒，87节点 | 5.53秒，43节点 |
+
+均为三次中位时间，目标一致。R101加入3条lm割，根LP从1631.15提高到1634.0；原版仍为约2.10秒、3节点。C201已经根节点整数闭合，无新割，因此开关的微小时间差不是割的收益。**桶图并非在所有输入上都更快，cuts也不是统一加速按钮。**
+
+R201普通标签补测：299.56秒墙钟超时，34节点，已有成本1143.8的整数见证（独立核查通过），有效LB1142.980，尚未达到原版1143.2的最优值。EXACT约178.05秒、LP39.63秒，50次ng加强，峰值42.32MiB；明显不同于桶图版一直停在根节点。**后端切换也会改变启发式列和后续dual，不能据此把全部差异归因于桶的数据结构。** 应固定相同阶段、dual、ng状态和分支快照，单独比较两版定价。
+
+RC201普通标签补测：**219.32秒最优1261.8，25节点**，路线核查通过；桶图版五分钟未完成，原版13.96秒。本次普通版仍约慢15.7倍，但不能再把“桶图超时”写成当前代码所有配置都无法求解RC201。
+
+RC101根节点RCC＋lm补测：299.48秒超时，835节点，未登记整数见证；根LP从1584.0944提高到1590.4037，截止时有效LB1604.6895。只提交4条RCC、0条lm，割分离工作计数**恰好用满每节点200万步预算**，分离/提交计时仅0.101秒。此预算是候选检查工作量，不是标签数或时间。当前调用链在分离软中断时丢弃未完成批次；不能把本轮“0条lm”解释为不存在违反的lm割。应先诊断分离预算/候选覆盖，再判断是否必须扩大割家族。
+
+### 瓶颈：必须分三类
+
+以下细分统计来自本轮 `main/`，不是三次中位时间的分项。`lp_seconds`包含LP调用、读解和复核；`optimize_seconds`才是调用solver优化的时间。
+
+1. **R201：根节点精确定价爆炸。** 299.02秒中EXACT约298.77秒，LP约0.0024秒，建图0.030秒；87.2万累计保留标签产生37.66亿次支配比较，峰值工作集296.85MiB。没有触发内存上限，尚未进入分支，也没有动态ng加强或cuts分离。首先要减少/加速标签搜索，不是继续加内存或优化建图时间。
+2. **RC101/RC201：定价成本叠加整数搜索。** RC101无割根LP为1584.0944，原版强化后根下界约1617.54，目标1619.8；当前803节点仍无整数上界，原版3节点完成。RC201当前13节点、13次ng加强、EXACT约228.98秒，最终有效LB1258.15，尚无整数见证；原版经过消弧和枚举，用最终MIP收尾，状态101、目标1261.8、路线核查通过。两者都不能只归因于分支候选选择。
+3. **C201：列生成反复调用LP。** 根节点565轮，其中562次LIGHT；总12.25秒，LP侧8.91秒、solver优化8.38秒，EXACT仅0.14秒。读解/验证约0.52秒，路线登记/快照约0.07秒。此前数据缓存不是这里剩余时间的主要来源；应看供列批次、列质量、稳定化及LP重优化，而不是盲目改标签。
+
+### 对照源码后能解释什么
+
+| 差别 | 当前DVRP | 原版RouteOpt | 证据及限制 |
+| --- | --- | --- | --- |
+| 搜索方向 | 单向扩展完整路线 | 前后向扩展、资源交汇、拼接 | [DVRP桶图](../../../packages_dvrp/application/dvrp/src/pricing/src/labeling_bucket.cpp)、[原版exact](../../../packages/application/cvrp/src/pricing/include/exact.hpp)；本轮未单独关闭原版双向，不能量化它独占多少倍收益 |
+| 支配状态 | 时间、装载量、ng访问次数及记忆等 | 当前SINGLE_RESOURCE只比较主资源，容量仍有后续可行性处理 | [当前支配](../../../packages_dvrp/application/dvrp/src/pricing/src/pricing_controller.cpp)、[原资源配置](../../../packages/application/cvrp/src/main/include/cvrp_macro.hpp)、[原比较器](../../../packages/application/cvrp/src/pricing/include/label.hpp)；不能直接删掉DVRP容量检查来模仿 |
+| 桶图剪枝 | 缓存保守基础图，实际扩展检查资源；无消弧/jump arcs | reduced-cost消弧、jump arcs及再生 | [DVRP建图](../../../packages_dvrp/application/dvrp/src/pricing/src/bucket_graph.cpp)、[原标签循环](../../../packages/application/cvrp/src/pricing/include/run_labeling.hpp)；已测建图只占很小时间，不能将“缓存命中”当搜索已充分剪枝 |
+| 热循环 | 支配调用逐次查时钟；桶内线性扫描、删除失效记录 | 不同的扫描组织和较粗粒度计时 | [当前实现](../../../packages_dvrp/application/dvrp/src/pricing/src/pricing_controller.cpp)、[原支配](../../../packages/application/cvrp/src/pricing/include/dominance.hpp)；是待CPU profiling拆分的实现热点，不冒称已测得每项耗时占比 |
+| LP供列 | 每起点最多16条，无对偶稳定化 | 启发式30条，精确100/1000条档位，含稳定化/列管理 | [当前BP选项](../../../packages_dvrp/application/dvrp/src/branch_and_price/include/bp_controller.hpp)、[原CG](../../../packages/application/cvrp/src/main/src/cg.cpp)；不是只把16改大就保证提速 |
+| 整数收尾 | 闭合节点后整数恢复，无独立列池MIP启发式/路线枚举 | 中途检查整数RMP解，必要时枚举＋MIP，带更强割/候选测试 | [当前BP](../../../packages_dvrp/application/dvrp/src/branch_and_price/src/bp_controller.cpp)、[原枚举入口](../../../packages/application/cvrp/src/main/src/call_enumeration.cpp)；RC201本轮日志实际触发，不只是列举未实现功能 |
+
+### 下一步建议与未验证范围
+
+优先把困难实例的**精确定价**作为独立性能任务：先固定同一LP/dual快照做两后端对照，profiling支配扫描、计时和资源检查，再设计/验证双向标签与拼接、有效资源/成本界剪枝。同步值得单列需求的是**整数上界启发式**，尽早从合法列池得到可复核方案，避免几百节点仍没有上界；它不能替代最终精确定价和最优性证明。
+
+C201类型另做列生成批次/稳定化/LP重优化消融；RC101先检查现有lm分离工作额度和软中断，避免“开了both却没有提交lm”。更强rank-1、消弧/枚举、BKF/L2B是后续分项，不在本轮自动实现。不能把原版SINGLE_RESOURCE策略原样搬到多起点而省去证明，也不能用删正确性检查来换速度。
+
+本轮39次正式运行：**34最优、5超时；35份整数见证独立复核通过，34个最优结果均匹配参考值**；同一输入的最优目标和有效界没有冲突。合计进程墙钟1988.14秒，单次最大299.57秒；最大观测峰值工作集311.29MiB，未触发6GiB保护。主批及四个补测批次的4327个受跟踪源码/Java/实例/参考文件哈希均不变，批间二进制哈希相同；构建产物和报告不在该保护集合内。全记录再次审计见 `build/routeopt-gap-20261121/audit.json`，审计入口 `python build/audit_routeopt_gap.py`。
+
+实际重跑 `python packages_dvrp/application/dvrp/test/cuts/test_run_solomon56.py`：17/17通过；其中包含56文件转换及审计器边界测试，不是56例完整求解。没有重跑267项历史算法回归，没有测试完整动态多外部起点、四种弧策略全矩阵，不代签M1用户验收；不修改生产代码或默认开关，不commit/push。
+
+另只读核对用户历史400万桶图无割批次：截至本次已有53条记录，12最优、41超时、3例待跑；不是56例完整结果。它说明提高标签额度后未完成类型主要变成超时，但不计入上述39次新实验，也不与旧20万cuts批次直接比速度。
+
+---
+
+以下为历史实验，配置和日期不同，不与上面的当前对照混用。
 
 ## 0. 当前版本五分钟规模实验（2026-11-15）
 
