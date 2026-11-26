@@ -1,0 +1,13 @@
+{
+  "kind": "llm-for-zotero/mineru-cache-source",
+  "version": 2,
+  "attachmentKey": "FCB696XH",
+  "parentItemKey": "VJ89I6KD",
+  "sourceFilename": "Jepsen 等 - 2008 - Subset-Row Inequalities Applied to the Vehicle-Routing Problem with Time Windows.pdf",
+  "origin": "parsed",
+  "recordedAt": "2026-11-22T18:35:00+08:00",
+  "parsedAt": "2026-11-22T18:35:00+08:00",
+  "parser": "MinerU Precision Extract API",
+  "modelVersion": "vlm",
+  "batchId": "f3cc4aee-865b-48f0-affe-181642193249"
+}
