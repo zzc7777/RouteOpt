@@ -2,7 +2,7 @@
 
 > 状态：已完成（对应当前双版本定价源码）
 >
-> 最后更新：2026-11-18
+> 最后更新：2026-11-26
 
 > 本文主要解释默认无ng模式。可选动态ng的计次列、显式1侧分支行、标签记忆和必要消环见[ng模块](DVRP动态ng-route模块.md)及[方法导读](DVRP动态ng-route流程与方法导读.md)；RF仍只用elementary，CLI默认未开启ng。
 >
@@ -48,11 +48,11 @@ StageProblem、RmpDuals、StageRoute 是数据；DVRP_PricingController 才是�
 
 负 dual 合法，不会因为是负数被拒绝。modelRevision 被带回结果，是否仍对应最新 RMP 由调用方检查；pricing 自己不持有 RMP，不能自动知道它是否刚被加列。
 
-随后先求原始起点，再按阶段顺序求每个外部起点。所有起点共用本轮时限；任何一个未完成，都不能声称整轮无负列。每轮重置逻辑工作区并复用已分配容量，上一轮dual的标签和成本界不会残留；保守桶拓扑可缓存，详见[基础架构导读](DVRP基础架构流程与方法导读.md)。
+随后为本次 dual 准备 `RoundCosts`，把客户对偶和 RCC 连接贡献整理为连续数组；仅本次调用有效，不与桶图一起缓存。然后先求原始起点，再按阶段顺序求每个外部起点。所有起点共用本轮时限；任何一个未完成，都不能声称整轮无负列。每轮重置逻辑工作区并复用已分配容量，上一轮dual的标签和成本界不会残留；保守桶拓扑可缓存，详见[基础架构导读](DVRP基础架构流程与方法导读.md)及[内核整理导读](DVRP现有内核整理流程与方法导读.md)。
 
 ## 4. 建立一个起点的搜索：Work()
 
-内部方法：[Work 的构造函数](../../../packages_dvrp/application/dvrp/src/pricing/src/pricing_controller.cpp)。
+内部方法：[Work 的构造函数](../../../packages_dvrp/application/dvrp/src/pricing/src/labeling_common.cpp)。
 
 它生成源标签，记录：
 
@@ -72,7 +72,7 @@ Work 只拥有一个起点的标签；求完就销毁，再建立下一个起点
 
 ## 5. 两版共用的三个动作
 
-实际方法：[Work::extend / insert / complete](../../../packages_dvrp/application/dvrp/src/pricing/src/pricing_controller.cpp)。
+实际方法：[Work::extend / insert / complete](../../../packages_dvrp/application/dvrp/src/pricing/src/labeling_common.cpp)。
 
 ### 5.1 extend(parent, j)：再服务客户 j
 
@@ -154,7 +154,7 @@ Phase-I 的 distance_weight=0，Phase-II=1。即使权重为0，旅行仍消耗�
 
 ## 8. 恢复结果：result()
 
-内部方法：[Work::result()](../../../packages_dvrp/application/dvrp/src/pricing/src/pricing_controller.cpp)。
+内部方法：[Work::result()](../../../packages_dvrp/application/dvrp/src/pricing/src/labeling_common.cpp)。
 
 搜索结束后，从最优标签沿 predecessor 回到源，反转序列，并把连续编号映射回原客户 ID。再独立重算时间、容量、真实成本和 rc，确认没有重复客户且与标签结果一致。
 

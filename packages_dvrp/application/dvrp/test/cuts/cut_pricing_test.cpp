@@ -102,11 +102,48 @@ void lmIsolation() {
     p.bindCuts({});d.cuts.reset();d.cutDuals.clear();d.stamp.cutRevision=0;
     check(p.price(d,o).status==PricingStatus::Complete,"lm state survives unbind");
 }
+void preparedContributions() {
+    using namespace PricingDetail;
+    auto s=sample();auto data=std::make_shared<const StageData>(s);RouteOpt::Cuts::CutId id=1;
+    auto cuts=appendRccCuts(data,{},allSets(s),id);
+    auto starts=s.externalStarts;starts.push_back(s.originStart);
+    for(auto strategy:strategies)for(int round=0;round<3;++round) {
+        BranchContext ctx{17,strategy,{}};
+        ctx.decisions.push_back(ArcDecision{projectArc(0,C(3),C(5),strategy),true});
+        ctx=normalizeBranches(s,ctx);PreparedStage prepared(data,ctx);
+        prepared.ng=makeNgState(data,1+round);prepared.cuts=round==1?nullptr:cuts;
+        RmpDuals d;d.phase=round%2?RmpPhase::Cost:RmpPhase::Feasibility;d.context=ctx;
+        for(const auto& c:s.customers)d.customers[c.id]=c.id+round*.125;
+        for(const auto& k:s.externalStarts)d.externalStarts[k.startKey]=k.startKey-round;
+        for(const auto& a:ngBranchRows(ctx))d.branches[a]=round?17.25:-2.5;
+        if(prepared.cuts)for(const auto& c:cuts->definitions)d.cutDuals[c.id]=-double(c.id+round)/7;
+        PricingOptions o;Budget budget{Clock::now(),o};PricingStatistics stats;
+        RoundCosts costs(prepared,d,budget);
+        for(const auto& start:starts) {
+            Work w(prepared,start,d,budget,stats,nullptr,&costs);
+            auto endpoint=[&](int i){return i==0?ArcEndpoint{ArcEndpointKind::Source,0}:
+                i==data->n()+1?ArcEndpoint{ArcEndpointKind::Return,0}:C(s.customers[i-1].id);};
+            for(int i=0;i<=data->n();++i)for(int j=1;j<=data->n()+1;++j) {
+                double expectedBranch=0,expectedRcc=0;const auto from=endpoint(i),to=endpoint(j);
+                // Explicit endpoint equality, not production projectArc/connection helpers.
+                for(const auto& [a,value]:d.branches)if((a.startKey==-1||a.startKey==start.startKey) &&
+                    ((a.from==from&&a.to==to)||(isUndirectedStrategy(strategy)&&a.from==to&&a.to==from)))expectedBranch+=value;
+                if(prepared.cuts)for(const auto& c:cuts->definitions)if(
+                    std::find(c.customers.begin(),c.customers.end(),i)!=c.customers.end() &&
+                    std::find(c.customers.begin(),c.customers.end(),j)!=c.customers.end())expectedRcc+=d.cutDuals.at(c.id);
+                check(w.branchDual(i,j)==expectedBranch,"prepared branch contribution/order");
+                check(w.cutDual(i,j)==expectedRcc,"prepared RCC contribution/order");
+            }
+            for(int j=1;j<=data->n();++j)check(w.costs.customers[j]==d.customers.at(s.customers[j-1].id),"dense customer ID mapping");
+        }
+    }
+}
 void lmDominance() {
     using namespace PricingDetail;
     auto s=sample();auto data=std::make_shared<const StageData>(s);PreparedStage prepared(data,{});
     RouteOpt::Cuts::CutId next=1;prepared.cuts=appendLmSrcCuts(data,{},{{{3},{3,5}},{{5},{3,5,8}}},next);
     RmpDuals d;d.phase=RmpPhase::Cost;d.cutDuals={{1,-7},{2,-3}};
+    for(const auto& c:s.customers)d.customers[c.id]=0;
     PricingOptions o;Budget budget{Clock::now(),o};PricingStatistics st;Work w(prepared,s.originStart,d,budget,st);
     // Synthetic equal-resource labels: the old dominance would incorrectly discard b.
     w.workspace.lmStates={1,0,0,1};Label a,b;a.vertex=b.vertex=1;a.lmState=0;b.lmState=1;a.rc=0;b.rc=6;
@@ -182,4 +219,4 @@ void isolation() {
     for(const auto& k:off.starts){double best=1e100;for(const auto& r:all.routes())if(r.route.startKey==k.startKey)best=std::min(best,NgOracle::rc(r,d));close(*k.minimumReducedCost,best);}
 }
 }
-int main(int argc,char** argv){try{const std::string c=argc>1?argv[1]:"";if(c=="rank1_random")rank1Random();else if(c=="random")random();else if(c=="fixtures")fixtures();else if(c=="isolation")isolation();else if(c=="lm_random")lmRandom();else if(c=="lm_fixtures")lmFixtures();else if(c=="lm_isolation")lmIsolation();else if(c=="lm_dominance")lmDominance();else if(c=="lm_suffixes")lmSuffixes();else throw std::runtime_error("unknown case");std::cout<<"PASS "<<c<<" exact_calls="<<calls<<" candidates="<<witnesses<<'\n';return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{const std::string c=argc>1?argv[1]:"";if(c=="prepared")preparedContributions();else if(c=="rank1_random")rank1Random();else if(c=="random")random();else if(c=="fixtures")fixtures();else if(c=="isolation")isolation();else if(c=="lm_random")lmRandom();else if(c=="lm_fixtures")lmFixtures();else if(c=="lm_isolation")lmIsolation();else if(c=="lm_dominance")lmDominance();else if(c=="lm_suffixes")lmSuffixes();else throw std::runtime_error("unknown case");std::cout<<"PASS "<<c<<" exact_calls="<<calls<<" candidates="<<witnesses<<'\n';return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

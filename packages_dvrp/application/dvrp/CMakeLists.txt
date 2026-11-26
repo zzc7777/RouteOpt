@@ -43,6 +43,7 @@ set(DVRP_PRICING_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/pricing")
 set(DVRP_PRICING_SOURCES
     ${DVRP_BRANCHING_SOURCE}
     ${DVRP_PRICING_DIR}/src/pricing_controller.cpp
+    ${DVRP_PRICING_DIR}/src/labeling_common.cpp
     ${DVRP_PRICING_DIR}/src/labeling_plain.cpp
     ${DVRP_PRICING_DIR}/src/bucket_graph.cpp
     ${DVRP_PRICING_DIR}/src/labeling_bucket.cpp)
@@ -158,7 +159,7 @@ if (DVRP_BUILD_PRICING_TESTS)
     foreach(case values numeric validity)
         add_test(NAME dvrp_cut_coefficients_${case} COMMAND dvrp_cut_coefficients_test ${case})
     endforeach()
-    foreach(case fixtures random isolation lm_random lm_fixtures lm_isolation lm_dominance lm_suffixes rank1_random)
+    foreach(case fixtures random isolation lm_random lm_fixtures lm_isolation lm_dominance lm_suffixes rank1_random prepared)
         add_test(NAME dvrp_cut_pricing_${case} COMMAND dvrp_cut_pricing_test ${case})
         set_tests_properties(dvrp_cut_pricing_${case} PROPERTIES TIMEOUT 600)
         if(CMAKE_CXX_FLAGS MATCHES "fsanitize=address")
@@ -314,7 +315,7 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
         set(DVRP_SIMULATION_SOURCES
             ${DVRP_SIMULATION_DIR}/src/simulation_controller.cpp
             ${DVRP_BP_DIR}/src/bp_controller.cpp ${DVRP_BP_DIR}/src/integer_recovery.cpp
-            src/column_generation/src/root_cg_controller.cpp src/node/src/node_state.cpp src/node/src/rmp_controller.cpp
+            src/column_generation/src/root_cg_controller.cpp src/column_generation/src/node_refinement.cpp src/node/src/node_state.cpp src/node/src/rmp_controller.cpp
             ${DVRP_PRICING_SOURCES} ${DVRP_DYNAMIC_SOURCE} ${DVRP_SOLVER_DIR}/src/solver_cplex.cpp)
         set(DVRP_SIMULATION_INCLUDES ${DVRP_SIMULATION_DIR}/include ${DVRP_BP_DIR}/include
             ${DVRP_BBT_INCLUDE_DIR} src/column_generation/include src/node/include ${DVRP_PRICING_DIR}/include)
@@ -344,7 +345,7 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
         add_executable(dvrp_bp_solver_test test/branch_and_price/bp_solver_test.cpp
             ${DVRP_READER_SOURCE}
             ${DVRP_BP_DIR}/src/bp_controller.cpp ${DVRP_BP_DIR}/src/integer_recovery.cpp
-            src/column_generation/src/root_cg_controller.cpp src/node/src/node_state.cpp src/node/src/rmp_controller.cpp
+            src/column_generation/src/root_cg_controller.cpp src/column_generation/src/node_refinement.cpp src/node/src/node_state.cpp src/node/src/rmp_controller.cpp
             ${DVRP_PRICING_SOURCES} ${DVRP_DYNAMIC_SOURCE}
             ${DVRP_REFERENCE_DIR}/stage_route_enumerator.cpp ${DVRP_REFERENCE_DIR}/stage_reference_solver.cpp
             ${DVRP_SOLVER_DIR}/src/solver_cplex.cpp)
@@ -415,7 +416,7 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
     endif ()
     if (DVRP_BUILD_BRANCHING_CG_TESTS)
         add_executable(dvrp_branching_cg_test test/branching/branching_cg_test.cpp
-            src/column_generation/src/root_cg_controller.cpp src/node/src/node_state.cpp src/node/src/rmp_controller.cpp
+            src/column_generation/src/root_cg_controller.cpp src/column_generation/src/node_refinement.cpp src/node/src/node_state.cpp src/node/src/rmp_controller.cpp
             ${DVRP_PRICING_SOURCES} ${DVRP_DYNAMIC_SOURCE}
             ${DVRP_REFERENCE_DIR}/stage_route_enumerator.cpp
             ${DVRP_SOLVER_DIR}/src/solver_cplex.cpp)
@@ -442,7 +443,7 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
     endif ()
     if (DVRP_BUILD_ROOT_CG_TESTS)
         add_executable(dvrp_root_cg_test test/root_cg/root_cg_test.cpp
-            src/column_generation/src/root_cg_controller.cpp src/node/src/node_state.cpp src/node/src/rmp_controller.cpp
+            src/column_generation/src/root_cg_controller.cpp src/column_generation/src/node_refinement.cpp src/node/src/node_state.cpp src/node/src/rmp_controller.cpp
             ${DVRP_PRICING_SOURCES} ${DVRP_DYNAMIC_SOURCE}
             ${DVRP_REFERENCE_DIR}/stage_route_enumerator.cpp
             ${DVRP_REFERENCE_DIR}/stage_reference_solver.cpp
@@ -535,6 +536,18 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
 endif ()
 
 # Use our isolated library only where RCC code is actually compiled.
+if(BUILD_TESTING AND DVRP_BUILD_PRICING_TESTS)
+    add_executable(dvrp_kernel_test test/refactor/kernel_test.cpp ${DVRP_PRICING_SOURCES} ${DVRP_DYNAMIC_SOURCE})
+    target_include_directories(dvrp_kernel_test PRIVATE ${DVRP_PRICING_DIR}/include ${DVRP_DYNAMIC_INCLUDE_DIR} ${ROUTEOPT_CONFIG_INCLUDE_DIR})
+    if(MSVC)
+        target_compile_options(dvrp_kernel_test PRIVATE /utf-8)
+    endif()
+    foreach(case fixed polling)
+        add_test(NAME dvrp_kernel_${case} COMMAND dvrp_kernel_test ${case})
+    endforeach()
+endif()
+
+# Use our isolated library only where RCC code is actually compiled.
 get_property(dvrp_targets DIRECTORY PROPERTY BUILDSYSTEM_TARGETS)
 foreach(t IN LISTS dvrp_targets)
     get_target_property(srcs ${t} SOURCES)
@@ -545,3 +558,60 @@ foreach(t IN LISTS dvrp_targets)
         target_link_libraries(${t} PRIVATE dvrp_cvrpsep)
     endif()
 endforeach()
+
+# Reuse only explicit production groups with identical compile settings. Test
+# sources/oracles stay in their executable; default reader builds do not pull
+# in the pricing or solver libraries. No globbing or source-specific macros.
+function(dvrp_share_group library marker)
+    set(group ${ARGN})
+    set(normalized_group)
+    foreach(source IN LISTS group)
+        get_filename_component(absolute "${source}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+        list(APPEND normalized_group "${absolute}")
+    endforeach()
+    get_filename_component(marker "${marker}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+    foreach(target IN LISTS dvrp_targets)
+        get_target_property(sources ${target} SOURCES)
+        set(normalized)
+        foreach(source IN LISTS sources)
+            get_filename_component(absolute "${source}" ABSOLUTE BASE_DIR "${CMAKE_CURRENT_SOURCE_DIR}")
+            list(APPEND normalized "${absolute}")
+        endforeach()
+        if(marker IN_LIST normalized)
+            if(NOT TARGET ${library})
+                add_library(${library} STATIC ${normalized_group})
+                target_include_directories(${library} PRIVATE
+                    ${DVRP_PRICING_DIR}/include ${DVRP_DYNAMIC_INCLUDE_DIR} ${ROUTEOPT_CONFIG_INCLUDE_DIR}
+                    src/node/include src/column_generation/include ${DVRP_BP_DIR}/include ${DVRP_BBT_INCLUDE_DIR})
+                if(MSVC)
+                    target_compile_options(${library} PRIVATE /utf-8)
+                endif()
+            endif()
+            list(REMOVE_ITEM normalized ${normalized_group})
+            set_property(TARGET ${target} PROPERTY SOURCES "${normalized}")
+            target_link_libraries(${target} PRIVATE ${library})
+        endif()
+    endforeach()
+endfunction()
+
+dvrp_share_group(dvrp_labeling src/pricing/src/pricing_controller.cpp ${DVRP_PRICING_SOURCES} ${DVRP_DYNAMIC_SOURCE})
+if(TARGET dvrp_labeling)
+    target_link_libraries(dvrp_labeling PRIVATE dvrp_cvrpsep)
+endif()
+if(DEFINED DVRP_SOLVER_DIR)
+    dvrp_share_group(dvrp_lp src/node/src/rmp_controller.cpp
+        src/node/src/rmp_controller.cpp ${DVRP_SOLVER_DIR}/src/solver_cplex.cpp)
+    if(TARGET dvrp_lp)
+        configure_dvrp_solver_target(dvrp_lp)
+    endif()
+    dvrp_share_group(dvrp_node_cg src/column_generation/src/root_cg_controller.cpp
+        src/column_generation/src/root_cg_controller.cpp src/column_generation/src/node_refinement.cpp src/node/src/node_state.cpp)
+    if(TARGET dvrp_node_cg)
+        target_link_libraries(dvrp_node_cg PRIVATE dvrp_lp dvrp_labeling)
+    endif()
+    dvrp_share_group(dvrp_bp src/branch_and_price/src/bp_controller.cpp
+        src/branch_and_price/src/bp_controller.cpp src/branch_and_price/src/integer_recovery.cpp)
+    if(TARGET dvrp_bp)
+        target_link_libraries(dvrp_bp PRIVATE dvrp_node_cg)
+    endif()
+endif()

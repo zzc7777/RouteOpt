@@ -2,11 +2,11 @@
 
 > 状态：已完成（对应当前代码）
 >
-> 最后更新：2026-11-18
+> 最后更新：2026-11-26
 
 > 本文主要解释默认无ng模式。可选动态ng的计次列、显式1侧分支行、标签记忆和必要消环见[ng模块](DVRP动态ng-route模块.md)及[方法导读](DVRP动态ng-route流程与方法导读.md)；RF仍只用elementary，CLI默认未开启ng。
 >
-> 显式传入CutState时，RMP还支持RCC/lm-SRC的`<=`行，人工变量仍只对应等式；割dual与`rhs×dual`进入rc/下界检查。扩大lm记忆后重建全部列系数，见[lm-SRC导读](DVRP节点记忆lm-SRC流程与方法导读.md)。生产BP尚不自动找割。
+> 显式传入CutState时，RMP还支持RCC/lm-SRC的`<=`行，人工变量仍只对应等式；割dual与`rhs×dual`进入rc/下界检查。扩大lm记忆后重建全部列系数，见[lm-SRC导读](DVRP节点记忆lm-SRC流程与方法导读.md)。生产BP自动找割已由[C3调度](DVRP生产割调度流程与方法导读.md)接线，默认关闭。
 >
 > 能力、构建命令、验证结果和限制见[模块说明](DVRP多起点RMP模块.md)。
 
@@ -69,7 +69,7 @@
 
 根控制器调用新增的 `solveLp(seconds)` 重载，传入本次剩余预算。它与无参版执行同一求解/复核逻辑；无参版每次使用原默认时限，不继承上一次临时覆盖值。设置时限不会更新模型版本。
 
-内部先清除上一次结果，再调用 `Solver::optimize()`。`RmpDetail::classifyLpStatus()` 区分最优、超时、错误；只有当前 LP 最优时，才进入 `Impl::readOptimal()`。
+内部先清除上一次 Phase-I 可行性凭据，再调用 `Solver::optimize()`。`RmpDetail::classifyLpStatus()` 区分最优、超时、错误；只有当前 LP 最优时，才进入 `Impl::readOptimal()`。读取用数组复用容量，但每轮重置并重新读取；返回对象仍拥有自己的数据，不引用内部缓冲。
 
 `readOptimal()` 从 solver 读取变量值、目标、dual 和 reduced cost，再独立核对：
 
@@ -87,7 +87,7 @@ Phase-I 返回的是人工量，不是行驶距离。Phase-II 才有 `routeCost`
 
 ## 6. 人工量为零后：`enterCostPhase()`
 
-调用方发现当前 Phase-I 人工量为零后，可以请求切换。该方法只使用控制器内部保存的最新已验证结果，不接受调用方传入一个“人工量零”的声明。
+调用方发现当前 Phase-I 人工量为零后，可以请求切换。该方法只使用控制器内部的 `FeasibilityReceipt`（模型 revision＋已验证人工总量），不再复制保存完整 LP 结果，也不接受调用方传入一个“人工量零”的声明。凭据只在当前最优 LP 通过全部数值复核后建立；详见[内核整理导读](DVRP现有内核整理流程与方法导读.md)。
 
 它将人工变量上界设为0、人工目标设为0，恢复真实列的距离目标，将阶段设为 `Cost`，并清除旧结果。随后调用方必须再次 `solveLp()`，才能取得新目标和dual。
 

@@ -21,8 +21,10 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
     struct Budget {
         Clock::time_point began;
         const PricingOptions& options;
+        mutable unsigned comparisonsUntilCheck{};
         void check() const;
         void checkSearch() const;
+        void checkDominance() const;
     };
     struct Timer {
         Clock::time_point began{Clock::now()};
@@ -47,6 +49,12 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             if(stage.customers.size()>=MAX_NUM_CUSTOMERS)throw std::invalid_argument("customer bitset capacity exceeded");
         }
         int n() const { return shared->n(); }
+    };
+    // Numeric contributions belong to ONE pricing invocation, never to the graph cache.
+    struct RoundCosts {
+        std::vector<double> customers, rcc;
+        int stride{};
+        RoundCosts(const PreparedStage&,const RmpDuals&,const Budget&);
     };
     struct Label {
         int vertex{};
@@ -90,6 +98,10 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         PricingStatistics& stats;
         double weight{};
         const std::vector<double>& sourceDistances;
+        std::optional<RoundCosts> ownedCosts;
+        const RoundCosts& costs;
+        std::vector<double> branchContributions;
+        bool hasRfMemory{};
         SearchWorkspace ownedWorkspace;
         SearchWorkspace& workspace;
         std::vector<Label>& labels;
@@ -111,7 +123,8 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         std::vector<std::vector<int>> requiredNeighbors; // Per-start undirected 1-side rules.
         bool rfAllowed(const routeOptLong& visited, bool finishing) const;
         bool arcAllowed(int from, int to) const;
-        Work(const PreparedStage&, const StartSpec&, const RmpDuals&, const Budget&, PricingStatistics&, SearchWorkspace* memory=nullptr);
+        Work(const PreparedStage&, const StartSpec&, const RmpDuals&, const Budget&, PricingStatistics&,
+             SearchWorkspace* memory=nullptr,const RoundCosts* preparedCosts=nullptr);
         Bucket& bucket(int i,std::size_t b) {return workspace.buckets.at(b*data.n()+i-1);}
         double arc(int from, int to) const;
         double branchDual(int from,int to) const;

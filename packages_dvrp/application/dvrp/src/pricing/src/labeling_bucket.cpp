@@ -1,8 +1,8 @@
 /* Copyright (c) 2025 Zhengzhong (Ricky) You. RouteOpt, GPL-3.0.
  * Forward runLabeling / STILL_EXIST organization copied and adapted.
  * doDominance, checkIfDominated and sortLabelsInBinByRC organization retained.
- * DVRP: complete forward paths (no meet point), separate sink, full visited set,
- * no ng/R1C/jump arcs; bounds only from FINISHED EARLIER bins. */
+ * DVRP: complete forward paths (no meet point), separate sink, elementary/ng
+ * memory and optional cut residues; no jump arcs. Bounds use FINISHED EARLIER bins. */
 #include "pricing_internal.hpp"
 #include <algorithm>
 #include <stdexcept>

@@ -65,6 +65,13 @@ namespace {
         auto feasible = optimal(rmp);
         close(*feasible.artificialSum,0,"feasibility restored");
         check(!feasible.routeCost && !feasible.totalPlannedCost,"Phase-I must not report distance objective");
+        // A duplicate does not alter the model, but a new column invalidates the receipt.
+        rmp.addRoutes({{42,{8}}});
+        auto stillFeasible = optimal(rmp);
+        check(stillFeasible.modelRevision==feasible.modelRevision,"duplicate changed revision");
+        rmp.addRoutes({{0,{8}}});
+        rejects([&]{rmp.enterCostPhase();},"stale Phase-I receipt after adding a column");
+        optimal(rmp);
         rmp.enterCostPhase();
         auto before = optimal(rmp);
         close(*before.routeCost,9,"restricted cost");
@@ -73,6 +80,8 @@ namespace {
         rmp.addRoutes({{42,{8,5}}});
         auto after = optimal(rmp);
         close(*after.routeCost,5,"improved cost");
+        close(*before.routeCost,9,"old result must own its data after another solve");
+        close(*feasible.artificialSum,0,"old Phase-I result must remain independent");
         check(after.modelRevision > before.modelRevision,"new columns must invalidate old result");
         const auto model = rmp.inspectModel();
         for (int h=0; h<3; ++h) close(model.columns[h].upper,0,"artificial must stay fixed");

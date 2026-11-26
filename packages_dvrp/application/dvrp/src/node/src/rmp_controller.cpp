@@ -108,7 +108,11 @@ namespace RouteOpt::Application::DVRP {
         RmpPhase phase{RmpPhase::Feasibility};
         std::size_t revision{};
         bool usable{true};
-        std::optional<RmpLpResult> last;
+        // Only a validated CURRENT Phase-I result authorizes the phase transition.
+        // No LP vectors/duals are retained as an internal duplicate of the public result.
+        struct FeasibilityReceipt { std::size_t revision; double artificialMass; };
+        std::optional<FeasibilityReceipt> feasibility;
+        std::vector<double> primalBuffer, dualBuffer, reducedCostBuffer, activityBuffer;
         mutable std::size_t preparedColumns{}, preparedRowEntries{};
 
         Impl(std::shared_ptr<const StageData> source, const BranchContext& branches, RmpOptions opts,
@@ -178,7 +182,7 @@ namespace RouteOpt::Application::DVRP {
         void requireUsable() const {
             if (!usable) throw std::logic_error("DVRP RMP invalidated by solver/numerical failure; rebuild the model");
         }
-        void invalidateResult() { ++revision; last.reset(); }
+        void invalidateResult() { ++revision; feasibility.reset(); }
         const StartSpec& startFor(int key) const {
             if (key == 0) return stage.originStart;
             const auto found = externalRows.find(key);
@@ -244,7 +248,8 @@ namespace RouteOpt::Application::DVRP {
             const auto began=std::chrono::steady_clock::now();
             auto& solver = owner.solver;
             const int nr = count(rows.size()), na=count(artificialRows.size()), nc = count(columns.size()), total = na+nc;
-            std::vector<double> x(total), dual(nr), rc(total);
+            auto& x=primalBuffer; auto& dual=dualBuffer; auto& rc=reducedCostBuffer;
+            x.assign(total,0); dual.assign(nr,0); rc.assign(total,0);
             double objective = 0;
             if (total) {
                 checked(solver.getX(0,total,x.data()),"read primal");
@@ -254,7 +259,7 @@ namespace RouteOpt::Application::DVRP {
             if (nr) checked(solver.getDual(0,nr,dual.data()),"read dual");
             const auto readEnd=std::chrono::steady_clock::now();
             r.dataStatistics.readSeconds=std::chrono::duration<double>(readEnd-began).count();
-            std::vector<double> activity(nr,0);
+            auto& activity=activityBuffer; activity.assign(nr,0);
             double actualObjective = 0, actualCost = 0, artificialMass = 0;
             for (double value : x) verify(std::isfinite(value) && value >= -TOLERANCE && value <= 1+TOLERANCE,"invalid primal variable");
             for (double value : dual) verify(std::isfinite(value),"nonfinite dual");
@@ -399,7 +404,7 @@ namespace RouteOpt::Application::DVRP {
             throw std::invalid_argument("LP time limit must be finite and nonnegative");
         auto& p = *impl_;
         const auto begin = std::chrono::steady_clock::now();
-        auto result = p.resultHeader(); p.last.reset();
+        auto result = p.resultHeader(); p.feasibility.reset();
         try {
             p.requireUsable();
             checked(p.owner.solver.setEnvTimeLimit(timeLimitSeconds),"LP time limit");
@@ -415,17 +420,21 @@ namespace RouteOpt::Application::DVRP {
                 result.rawStatus = raw; result.status = RmpDetail::classifyLpStatus(raw);
                 result.message = "CPLEX LP status="+std::to_string(raw);
             }
-            if (result.status == RmpLpStatus::OptimalRmp) { p.readOptimal(result); p.last = result; }
+            if (result.status == RmpLpStatus::OptimalRmp) {
+                p.readOptimal(result);
+                if(p.phase==RmpPhase::Feasibility)
+                    p.feasibility=Impl::FeasibilityReceipt{p.revision,*result.artificialSum};
+            }
             else if (result.status == RmpLpStatus::Error) {
                 p.usable = false;
                 result.message += "; unexpected auxiliary LP failure, NOT proof of stage infeasibility";
             }
         } catch (const std::bad_alloc&) {
-            p.usable = false; p.last.reset(); throw; // Let the root caller classify resource exhaustion.
+            p.usable = false; p.feasibility.reset(); throw; // Let the root caller classify resource exhaustion.
         } catch (const std::exception& e) {
             const auto raw = result.rawStatus;
             result = p.resultHeader(); result.rawStatus = raw; result.message = e.what();
-            p.usable = false; p.last.reset();
+            p.usable = false; p.feasibility.reset();
         }
         result.dataStatistics.preparedColumns=p.preparedColumns;
         result.dataStatistics.preparedRowEntries=p.preparedRowEntries;
@@ -435,8 +444,8 @@ namespace RouteOpt::Application::DVRP {
 
     void DVRP_RmpController::enterCostPhase() {
         auto& p = *impl_; p.requireUsable();
-        if (p.phase != RmpPhase::Feasibility || !p.last || !p.last->artificialSum
-            || *p.last->artificialSum > TOLERANCE)
+        if (p.phase != RmpPhase::Feasibility || !p.feasibility || p.feasibility->revision!=p.revision
+            || p.feasibility->artificialMass > TOLERANCE)
             throw std::logic_error("enterCostPhase requires a CURRENT optimal Phase-I result with zero artificial mass");
         const int na = count(p.artificialRows.size()), total = count(p.artificialRows.size()+p.columns.size());
         std::vector<double> objective(total,0);
@@ -477,7 +486,7 @@ namespace RouteOpt::Application::DVRP {
                 }
                 s.columns.push_back(std::move(c));
             }
-        } catch (...) { p.usable = false; p.last.reset(); throw; }
+        } catch (...) { p.usable = false; p.feasibility.reset(); throw; }
         return s;
     }
 }

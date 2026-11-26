@@ -2,7 +2,7 @@
 
 > 状态：已完成（对应当前根CG源码）
 >
-> 最后更新：2026-11-16
+> 最后更新：2026-11-26
 >
 > 能力、命令、验证和限制统一见[模块说明](DVRP根节点列生成模块.md)。本文解释实际代码，不是下一阶段计划。
 
@@ -22,7 +22,7 @@
 
 公开入口只有 `solve`；`RootCgOptions/Result/Snapshot/Iteration/Bound` 都是数据对象，不负责执行算法。`RootCgDetail` 是同一cpp中的内部小函数，不是新类或可替换solver框架。
 
-源代码入口：[声明](../../../packages_dvrp/application/dvrp/src/column_generation/include/root_cg_controller.hpp)、[循环及内部方法](../../../packages_dvrp/application/dvrp/src/column_generation/src/root_cg_controller.cpp)。现由BP节点求解及测试调用；独立`dvrp_solve`已接动态求解，旧`main.cpp`仍只读取。
+源代码入口：[声明](../../../packages_dvrp/application/dvrp/src/column_generation/include/root_cg_controller.hpp)、[循环及统一重建](../../../packages_dvrp/application/dvrp/src/column_generation/src/root_cg_controller.cpp)、[ng/割加强决策](../../../packages_dvrp/application/dvrp/src/column_generation/src/node_refinement.cpp)。现由BP节点求解及测试调用；独立`dvrp_solve`已接动态求解，旧`main.cpp`仍只读取。职责拆分和失效边界见[内核整理导读](DVRP现有内核整理流程与方法导读.md)。
 
 ## 2. 接收阶段：`solve(stage, options)`
 

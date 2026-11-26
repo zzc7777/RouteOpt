@@ -1,8 +1,8 @@
 # DVRP 多起点定价模块
 
-> 状态：已完成（普通/桶图双版本，支持RF和专属有向弧限制；不是完整BP）
+> 状态：已完成（普通/桶图双版本，支持RF和四种弧限制；pricing本身不负责完整BP）
 >
-> 最后更新：2026-11-18
+> 最后更新：2026-11-26
 
 > C0 增量：可选手工RCC通过 `bindCuts` 接入；两版扩展按内部连接次数扣割dual，不新增RCC标签资源，Phase-I同样计算。本文默认无割；实际接口、校验和边界见[手工RCC模块](DVRP手工RCC与割接口模块.md)及[导读](DVRP手工RCC流程与方法导读.md)。
 
@@ -35,7 +35,8 @@
 | --- | --- |
 | [pricing_controller.hpp](../../../packages_dvrp/application/dvrp/src/pricing/include/pricing_controller.hpp) | 公开控制器、版本/预算、候选与状态 |
 | [pricing_internal.hpp](../../../packages_dvrp/application/dvrp/src/pricing/include/pricing_internal.hpp) | 阶段数组、标签、桶、工作区等内部类型 |
-| [pricing_controller.cpp](../../../packages_dvrp/application/dvrp/src/pricing/src/pricing_controller.cpp) | 校验、快照、逐起点调用；资源、支配、回溯及独立复核 |
+| [pricing_controller.cpp](../../../packages_dvrp/application/dvrp/src/pricing/src/pricing_controller.cpp) | 校验、快照、逐起点调用与结果状态 |
+| [labeling_common.cpp](../../../packages_dvrp/application/dvrp/src/pricing/src/labeling_common.cpp) | 当前轮对偶贡献准备、逐起点资源、支配、回溯及独立复核；见[内核整理导读](DVRP现有内核整理流程与方法导读.md) |
 | [labeling_plain.cpp](../../../packages_dvrp/application/dvrp/src/pricing/src/labeling_plain.cpp) | 无桶工作队列 |
 | [bucket_graph.cpp](../../../packages_dvrp/application/dvrp/src/pricing/src/bucket_graph.cpp) | 桶后继表、bin 内 SCC 和拓扑顺序 |
 | [labeling_bucket.cpp](../../../packages_dvrp/application/dvrp/src/pricing/src/labeling_bucket.cpp) | 前向桶循环、跨桶支配、区间末排序与成本界 |

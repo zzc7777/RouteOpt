@@ -85,7 +85,13 @@ void run(const std::string& name){
             using namespace PricingDetail;PreparedStage p(s);PricingStatistics stats;Budget b{Clock::now(),o};Work w(p,s.originStart,d,b,stats);
             Label a,c;a.vertex=c.vertex=1;a.rc=-5;c.rc=-3;a.time=20;c.time=10;a.load=2;c.load=1;a.visited.set(1);a.visited.set(2);c.visited.set(1);c.visited.set(3);
             check(w.dominates(a,c),"LIGHT did not relax resource/memory comparison");o.level=PricingLevel::Heavy;check(!w.dominates(a,c),"HEAVY ignored resources");a.time=5;a.load=0;check(w.dominates(a,c),"HEAVY did not relax visited inclusion");
-            o.level=PricingLevel::Exact;check(!w.dominates(a,c),"EXACT relaxed memory");o.level=PricingLevel::Light;w.rfMask.set(2);check(!w.dominates(a,c),"LIGHT discarded RF state");
+            o.level=PricingLevel::Exact;check(!w.dominates(a,c),"EXACT relaxed memory");o.level=PricingLevel::Light;
+            // Compile RF through the real context, rather than mutate one internal
+            // mask after construction (other compiled fields must stay consistent).
+            BranchContext rf{0,BranchStrategy::RyanFoster,{RfDecision{
+                {RfElementKind::Customer,s.customers[1].id},{RfElementKind::Customer,s.customers[2].id},true}}};
+            PreparedStage rp(s,rf);auto rd=d;rd.context=rp.context;
+            Work rw(rp,s.originStart,rd,b,stats);check(!rw.dominates(a,c),"LIGHT discarded RF state");
         }else if(name=="isolation"){
             auto all=universe(s,{});for(int i=0;i<12;++i){o.level=i%2?PricingLevel::Light:PricingLevel::Heavy;d.phase=i%3?RmpPhase::Cost:RmpPhase::Feasibility;++d.modelRevision;o.bucketCount=i%2?4:25;audit(controller.price(d,o),all,d);}
             o.level=PricingLevel::Exact;check(controller.price(d,o).status==PricingStatus::Complete,"reset failed");

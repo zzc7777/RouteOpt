@@ -41,7 +41,7 @@ Phase-I 人工量仍为正时不找割。启用 ng 时，已有普通加强和�
 
 ## 4. `nextCuts` 做什么
 
-它是 `root_cg_controller.cpp` 的内部辅助方法，不是新的公开求解器。输入是阶段会话、当前 LP、当前列、割选项、剩余截止时间和本节点统计；输出为一个新只读割快照，或“不更新”。
+它是 [node_refinement.cpp](../../../packages_dvrp/application/dvrp/src/column_generation/src/node_refinement.cpp) 中的 `NodeCgDetail::nextCuts`，由 `root_cg_controller.cpp` 调用，不是新的公开求解器。输入是阶段会话、当前 LP、当前列、割选项、剩余截止时间和本节点统计；输出为一个新只读割快照，或“不更新”。职责拆分与统一重建见[内核整理导读](DVRP现有内核整理流程与方法导读.md)，候选和预算规则不变。
 
 以 `Both` 为例：
 
