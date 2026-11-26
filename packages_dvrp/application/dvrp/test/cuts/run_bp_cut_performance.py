@@ -77,6 +77,7 @@ def main():
     p=argparse.ArgumentParser();p.add_argument('--output',required=True)
     p.add_argument('--exe',default='build/cuts-c2-20261118/full/Release/dvrp_refactor_test.exe')
     p.add_argument('--frozen',default='build/cuts-c3-20261118/frozen/Release/dvrp_refactor_test.exe')
+    p.add_argument('--frozen-commit',default='757c535',help='Record the actual frozen source used by this run')
     p.add_argument('--cases',default='c101:100,c201:50,r101:100,r201:100,rc101:45,rc201:50,external20')
     p.add_argument('--seconds',type=float,default=30);p.add_argument('--repeats',type=int,default=1)
     p.add_argument('--profiles',default='off:root,rcc:root,lm:root,both:root,rcc:tree,lm:tree,both:tree')
@@ -91,7 +92,7 @@ def main():
     inputs={} if args.dynamic else {c:(external(out) if c=='external20' else fixture(root,c,out)) for c in args.cases.split(',')}
     profiles=[tuple(x.split(':')) for x in args.profiles.split(',')]
     (out/'metadata.json').write_text(json.dumps(dict(arguments=vars(args),binaryHash=digest(exe),frozenHash=digest(frozen),
-        frozenCommit='757c535',threads=1,heuristics=True,ng=8,knownUpperBound=False,hardWall=args.seconds,
+        frozenCommit=args.frozen_commit,threads=1,heuristics=True,ng=8,knownUpperBound=False,hardWall=args.seconds,
         internalSeconds=args.seconds-1,inputs={k:digest(v[0]) for k,v in inputs.items()}),indent=2))
     rows=[]
     try:

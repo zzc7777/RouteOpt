@@ -1,12 +1,13 @@
-param([ValidateSet('full','default','nosolver','asan','solver-asan','production')][string]$Mode='full')
+param([ValidateSet('full','default','nosolver','asan','solver-asan','production')][string]$Mode='full',
+ [string]$Output='build/cuts-c3-20261118', [string]$BuildRoot='build/cuts-c2-20261118')
 $ErrorActionPreference='Stop'
 $root=(Resolve-Path (Join-Path $PSScriptRoot '../../../../..')).Path
 if(-not(Test-Path -LiteralPath (Join-Path $root 'AGENTS.md'))){throw 'Not the repository root'}
 Set-Location -LiteralPath $root
-$out=Join-Path $root 'build/cuts-c3-20261118'
+$out=Join-Path $root $Output
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 # Reuse compiled C2 dependency objects; CMake regenerates and rebuilds changed sources.
-$path="build/cuts-c2-20261118/$Mode"
+$path="$BuildRoot/$Mode"
 $args=@('-S','packages_dvrp/application/dvrp','-B',$path,'-G','Visual Studio 17 2022','-A','x64')
 if($Mode -eq 'full'){foreach($x in @('REFERENCE_SOLVER','RMP_TESTS','PRICING_TESTS','ROOT_CG_TESTS','BRANCHING_TESTS','BRANCHING_CG_TESTS','BP_TESTS','BP_SOLVER_TESTS','SOLVER','SIMULATION_TESTS')){$args+="-DDVRP_BUILD_$x=ON"}}
 if($Mode -in @('nosolver','asan')){foreach($x in @('PRICING_TESTS','BRANCHING_TESTS','BP_TESTS')){$args+="-DDVRP_BUILD_$x=ON"}}

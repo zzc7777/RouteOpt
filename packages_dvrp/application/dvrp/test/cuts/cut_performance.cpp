@@ -24,6 +24,7 @@ const char* name(Cuts::SeparationStatus s){switch(s){
     case Cuts::SeparationStatus::Complete:return "Complete";
     case Cuts::SeparationStatus::Skipped:return "Skipped";
     case Cuts::SeparationStatus::SoftLimit:return "SoftLimit";
+    case Cuts::SeparationStatus::Partial:return "Partial";
     case Cuts::SeparationStatus::TimeLimit:return "TimeLimit";
     case Cuts::SeparationStatus::ResourceLimit:return "ResourceLimit";
     default:return "Error";}}

@@ -87,7 +87,7 @@ int performance(int argc,char** argv){
     const bool ngProfile=argc>1&&std::string(argv[1])=="performance-ng";
     const bool layered=ngProfile||(argc>1&&std::string(argv[1])=="performance-layered");
     const bool scale=cutProfile||(argc>1&&(std::string(argv[1])=="performance-scale"||layered));
-    check((cutProfile&&(argc==8||argc==9))||(!cutProfile&&((!layered&&(argc==6||(scale&&argc==7)))||(layered&&argc==7)||(ngProfile&&argc==11))),"performance[-scale|-layered|-ng|-cuts] file seconds strategy plain|bucket [mode [scope [max-labels]]]");
+    check((cutProfile&&(argc==8||argc==9||argc==11))||(!cutProfile&&((!layered&&(argc==6||(scale&&argc==7)))||(layered&&argc==7)||(ngProfile&&argc==11))),"performance[-scale|-layered|-ng|-cuts] file seconds strategy plain|bucket [mode [scope [max-labels [max-base memory-on/off]]]]");
     StageProblem s=base();s.originStart.remainingCapacity=0;
     if(std::string(argv[2])=="external20") {
         s.originStart.remainingCapacity=1;
@@ -124,12 +124,17 @@ int performance(int argc,char** argv){
         check(cut=="off"||cut=="rcc"||cut=="lm"||cut=="both","unknown cut mode");check(scope=="root"||scope=="tree","unknown cut scope");
         options.nodeCg.cuts.mode=cut=="off"?CutMode::Off:cut=="rcc"?CutMode::Rcc:cut=="lm"?CutMode::LmSrc:CutMode::Both;
         options.nodeCg.cuts.scope=scope=="root"?CutScope::RootOnly:CutScope::EveryNode;options.nodeCg.ng.enabled=true;
-        if(argc==9){ // Test-only budget override; old invocations keep the production default.
+        if(argc>=9){ // Test-only budget override; old invocations keep the production default.
             const std::string value=argv[8];std::size_t consumed=0;
             check(!value.empty()&&value.find_first_not_of("0123456789")==std::string::npos,"invalid cut-profile label limit");
             const auto limit=std::stoull(value,&consumed);
             check(consumed==value.size()&&limit>0&&limit<=4000000,"cut-profile label limit must be between 1 and 4000000");
             options.nodeCg.pricing.maxLabels=static_cast<std::size_t>(limit);
+        }
+        if(argc==11){const std::string size=argv[9],memory=argv[10];
+            check(size=="3"||size=="4"||size=="5","Rank-1 max base must be 3/4/5");
+            check(memory=="on"||memory=="off","memory selection on/off required");
+            options.nodeCg.cuts.lm.maxBaseSize=std::stoi(size);options.nodeCg.cuts.lm.optimizeMemory=memory=="on";
         }
     }
     if(ngProfile){const std::string mode=argv[6];check(mode=="ng"||mode=="full","ng/full required");
@@ -199,6 +204,22 @@ int performance(int argc,char** argv){
         <<" cut_seconds="<<r.cutStatistics.seconds;
     std::optional<double> rootLp;if(!r.nodes.empty())rootLp=r.nodes.front().lpObjective;
     std::cout<<" root_lp="<<number(rootLp);
+    std::size_t high=0,weighted=0,memoryNodes=0;
+    if(!r.nodes.empty() && r.nodes.front().cuts)for(const auto& c:r.nodes.front().cuts->definitions)
+        if(c.family==RouteOpt::Cuts::CutFamily::LmSrc){high+=c.customers.size()>3;
+            weighted+=c.denominator!=2 || (!c.multipliers.empty() && *std::max_element(c.multipliers.begin(),c.multipliers.end())>1);
+            memoryNodes+=c.memory.size();}
+    std::cout<<" rank1_max_base="<<options.nodeCg.cuts.lm.maxBaseSize<<" rank1_memory_selection="<<options.nodeCg.cuts.lm.optimizeMemory
+        <<" cut_high_root="<<high<<" cut_weighted_root="<<weighted<<" cut_memory_total_root="<<memoryNodes;
+    std::size_t planning=0,discovery=0,commit=0,commits=0;
+    for(const auto& node:r.nodes)for(const auto& rec:node.cutRounds){
+        check(rec.work==rec.planningWork+rec.discoveryWork+rec.commitWork,"cut work ledger mismatch");
+        planning+=rec.planningWork;discovery+=rec.discoveryWork;commit+=rec.commitWork;
+        if(rec.family==RouteOpt::Cuts::CutFamily::LmSrc && rec.updates){
+            check(rec.commitWork<=rec.commitReserve,"commit exceeds structural reserve");++commits;}}
+    std::cout<<" rank1_balanced_selection="<<options.nodeCg.cuts.lm.balancedSelection
+        <<" cut_planning_work="<<planning<<" cut_discovery_work="<<discovery
+        <<" cut_commit_work="<<commit<<" lm_reserved_commits="<<commits;
 #else
     // Old API does not expose graph invocation count; don't invent measurements.
     std::cout<<" graph_builds=null cache_hits=0 inherited_columns=0";

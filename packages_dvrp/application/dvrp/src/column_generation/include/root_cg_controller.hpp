@@ -31,6 +31,7 @@ namespace RouteOpt::Application::DVRP {
         Cuts::CutFamily family{Cuts::CutFamily::Rcc};
         Cuts::SeparationStatus status{Cuts::SeparationStatus::Error};
         std::size_t oldRevision{}, newRevision{}, updates{}, work{};
+        std::size_t planningWork{}, discoveryLimit{}, discoveryWork{}, commitReserve{}, commitWork{};
         double seconds{};
         std::string message;
     };

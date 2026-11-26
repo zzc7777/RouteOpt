@@ -132,7 +132,12 @@ if (DVRP_BUILD_PRICING_TESTS)
         ${DVRP_BRANCHING_SOURCE} ${DVRP_DYNAMIC_SOURCE})
     add_executable(dvrp_lm_src_test test/cuts/lm_src_test.cpp
         "${CMAKE_CURRENT_SOURCE_DIR}/../../rank1_cuts/src/lm_src_controller.cpp")
-    foreach(case values memory dominance separation validity)
+    add_executable(dvrp_rank1_default_test test/cuts/rank1_default_test.cpp
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../rank1_cuts/src/lm_src_controller.cpp")
+    foreach(case plans values validity separation limits memory balance)
+        add_test(NAME dvrp_rank1_default_${case} COMMAND dvrp_rank1_default_test ${case})
+    endforeach()
+    foreach(case values memory dominance separation validity sparse partial)
         add_test(NAME dvrp_lm_src_${case} COMMAND dvrp_lm_src_test ${case})
     endforeach()
     add_executable(dvrp_cut_pricing_test test/cuts/cut_pricing_test.cpp ${DVRP_PRICING_SOURCES}
@@ -153,7 +158,7 @@ if (DVRP_BUILD_PRICING_TESTS)
     foreach(case values numeric validity)
         add_test(NAME dvrp_cut_coefficients_${case} COMMAND dvrp_cut_coefficients_test ${case})
     endforeach()
-    foreach(case fixtures random isolation lm_random lm_fixtures lm_isolation lm_dominance lm_suffixes)
+    foreach(case fixtures random isolation lm_random lm_fixtures lm_isolation lm_dominance lm_suffixes rank1_random)
         add_test(NAME dvrp_cut_pricing_${case} COMMAND dvrp_cut_pricing_test ${case})
         set_tests_properties(dvrp_cut_pricing_${case} PROPERTIES TIMEOUT 600)
         if(CMAKE_CXX_FLAGS MATCHES "fsanitize=address")
@@ -161,6 +166,9 @@ if (DVRP_BUILD_PRICING_TESTS)
             set_tests_properties(dvrp_cut_pricing_${case} PROPERTIES TIMEOUT 1200)
         endif()
     endforeach()
+    # 100 five-customer weighted-cut stages include all 4 branch modes, both domains,
+    # phases and backends. Instrumented independent enumeration is intentionally slow.
+    set_tests_properties(dvrp_cut_pricing_rank1_random PROPERTIES TIMEOUT 1800)
     add_executable(dvrp_ng_pricing_test test/ng/ng_pricing_test.cpp ${DVRP_PRICING_SOURCES}
         ${DVRP_DYNAMIC_SOURCE} test/stage_reference/stage_route_enumerator.cpp)
     target_include_directories(dvrp_ng_pricing_test PRIVATE ${DVRP_PRICING_DIR}/include src/node/include test/stage_reference
@@ -354,7 +362,7 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
         configure_dvrp_solver_test(dvrp_cut_baseline_test)
         add_test(NAME dvrp_cut_baseline COMMAND dvrp_cut_baseline_test)
         set_tests_properties(dvrp_cut_baseline PROPERTIES TIMEOUT 1200)
-        foreach(case fixtures random boundaries limits dynamic inheritance stopped_dynamic)
+        foreach(case fixtures random boundaries limits dynamic inheritance stopped_dynamic budget)
             add_test(NAME dvrp_cut_bp_${case} COMMAND dvrp_cut_bp_test ${case})
             set_tests_properties(dvrp_cut_bp_${case} PROPERTIES TIMEOUT 1200)
         endforeach()
@@ -457,8 +465,8 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
         target_include_directories(dvrp_cut_performance PRIVATE src/column_generation/include src/node/include
             ${DVRP_PRICING_DIR}/include)
         configure_dvrp_solver_target(dvrp_cut_performance)
-        foreach(case matrix fixtures random lifecycle limits numeric phase_one ng_rebuild automatic automatic_random
-                lm_matrix lm_memory lm_automatic lm_random lm_ng_rebuild)
+        foreach(case matrix fixtures random lifecycle limits numeric phase_one ng_rebuild automatic automatic_random rank1_manual
+                lm_matrix lm_memory lm_automatic lm_random lm_ng_rebuild lm_partial lm_reserve)
             add_test(NAME dvrp_cut_cg_${case} COMMAND dvrp_cut_cg_test ${case})
             set_tests_properties(dvrp_cut_cg_${case} PROPERTIES TIMEOUT 900)
         endforeach()

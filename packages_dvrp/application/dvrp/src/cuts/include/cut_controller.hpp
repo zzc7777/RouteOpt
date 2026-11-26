@@ -31,6 +31,10 @@ struct LmSrcCutBatch : Cuts::LmSrcSeparationResult {
     std::vector<RmpColumn> sourceColumns;
     Cuts::LmSrcSeparationOptions options;
 };
+// Upper bound on commit work.check() calls, not validation or a proof of feasibility.
+// The estimate itself is charged to planningWork and saturates on size overflow.
+std::size_t estimateLmCommitWork(const RmpLpResult&,std::span<const RmpColumn>,
+    std::size_t maxUpdates,std::size_t maxMemory,Cuts::SeparationWork& planningWork);
 LmSrcCutBatch separateLmSrcCuts(std::shared_ptr<const StageData>,const RmpLpResult&,
     std::span<const RmpColumn>,const Cuts::LmSrcSeparationOptions& = {},const Cuts::SeparationBudget& = {});
 std::shared_ptr<const CutState> commitLmSrcBatch(const std::shared_ptr<const StageData>&,

@@ -2,16 +2,33 @@
 #include "lm_src_controller.hpp"
 #include <algorithm>
 #include <functional>
+#include <cmath>
 #include <iostream>
+#include <map>
+#include <random>
+#include <cstdlib>
+#include <new>
 #include <set>
 #include <stdexcept>
 using namespace RouteOpt;
+namespace AllocationFault {thread_local long remaining=-1;thread_local std::size_t calls=0;thread_local bool triggered=false;}
+void* operator new(std::size_t n) {
+    ++AllocationFault::calls;
+    if(AllocationFault::remaining>=0 && AllocationFault::remaining--==0){AllocationFault::remaining=-1;AllocationFault::triggered=true;throw std::bad_alloc{};}
+    if(auto p=std::malloc(n?n:1))return p;throw std::bad_alloc{};
+}
+void operator delete(void* p) noexcept {std::free(p);}
+void operator delete(void* p,std::size_t) noexcept {std::free(p);}
+void* operator new[](std::size_t n){return ::operator new(n);}
+void operator delete[](void* p) noexcept {::operator delete(p);}
+void operator delete[](void* p,std::size_t) noexcept {::operator delete(p);}
 void check(bool x,const char* why){if(!x)throw std::runtime_error(why);}
 int oracle(const Cuts::CutDefinition& c,const std::vector<int>& seq) {
-    const std::set<int> base(c.customers.begin(),c.customers.end()),memory(c.memory.begin(),c.memory.end());
+    std::map<int,int> weights;for(std::size_t i=0;i<c.customers.size();++i)weights[c.customers[i]]=c.multipliers.empty()?1:c.multipliers[i];
+    const std::set<int> memory(c.memory.begin(),c.memory.end());
     int run=0,total=0;
-    for(int i:seq){if(!memory.contains(i)){total+=run/2;run=0;}else run+=base.contains(i);}
-    return total+run/2;
+    for(int i:seq){if(!memory.contains(i)){total+=run/c.denominator;run=0;}else run+=weights[i];}
+    return total+run/c.denominator;
 }
 void values() {
     Cuts::CutDefinition c{1,Cuts::CutFamily::LmSrc,{1,2,3},1,{1,2,3}};
@@ -79,13 +96,150 @@ void separation() {
     const auto work=r.statistics.work;
     for(std::size_t limit=0;limit<work;++limit){Cuts::SeparationWork limited;limited.budget.maxWork=limit;
         const auto stopped=Rank1Cuts::separate(3,views,{}, {},limited);
-        check(stopped.status==Cuts::SeparationStatus::SoftLimit && stopped.candidates.empty(),"partial candidate on cancellation");}
+        check(stopped.statistics.work<=limit,"separator exceeded allowance");
+        // A smaller allowance can skip optional memory optimization and still finish.
+        if(stopped.status==Cuts::SeparationStatus::Partial || stopped.status==Cuts::SeparationStatus::Complete){check(stopped.candidates.size()==1,"invalid checkpoint");
+            const auto& c=stopped.candidates.front();long double lhs=0;
+            for(const auto& route:routes)lhs+=.5*oracle(c.definition,route);
+            check(lhs-c.definition.rhs==c.violation && c.violation>.0,"unverified partial candidate");
+        }else check(stopped.status==Cuts::SeparationStatus::SoftLimit && stopped.candidates.empty(),"invalid cancellation status");}
     Cuts::SeparationWork dead;dead.budget.deadline=std::chrono::steady_clock::now();
     check(Rank1Cuts::separate(3,views,{}, {},dead).status==Cuts::SeparationStatus::TimeLimit,"deadline");
     Cuts::LmSrcSeparationOptions cap;cap.maxMemory=2;Cuts::SeparationWork small;
     check(Rank1Cuts::separate(3,views,{},cap,small).candidates.empty(),"memory silently truncated");
     std::cout<<"cancel_prefixes="<<work<<'\n';
 }
+// Independent slow reference: literal full-column counts and paired base positions.
+// It does not call production indexing, memory construction, or state transitions.
+std::vector<Cuts::LmSrcCandidate> naive(int n,const std::vector<std::vector<int>>& routes,
+    const std::vector<double>& weights,const std::vector<Cuts::CutDefinition>& existing,
+    const Cuts::LmSrcSeparationOptions& o) {
+    std::map<std::vector<int>,const Cuts::CutDefinition*> old;
+    for(const auto& c:existing)if(c.family==Cuts::CutFamily::LmSrc)old[c.customers]=&c;
+    std::set<std::pair<int,int>> edges;
+    for(std::size_t r=0;r<routes.size();++r)if(weights[r]>o.supportTolerance)
+        for(std::size_t j=1;j<routes[r].size();++j)if(routes[r][j]!=routes[r][j-1])
+            edges.insert(std::minmax(routes[r][j],routes[r][j-1]));
+    std::vector<Cuts::LmSrcCandidate> pool;
+    auto less=[](const auto& a,const auto& b){if(a.violation!=b.violation)return a.violation>b.violation;
+        if(a.definition.memory.size()!=b.definition.memory.size())return a.definition.memory.size()<b.definition.memory.size();
+        return a.definition.customers<b.definition.customers;};
+    auto add=[&](const std::vector<int>& c) {
+        const auto it=old.find(c);const auto prior=it==old.end()?nullptr:it->second;
+        if(!prior && old.size()>=o.maxActiveCuts)return;
+        const std::set<int> base(c.begin(),c.end());long double full=0;
+        for(std::size_t r=0;r<routes.size();++r){int count=0;for(int j:routes[r])count+=base.contains(j);full+=static_cast<long double>(weights[r])*(count/2);}
+        const int rhs=int(c.size()/2);if(full-rhs<=o.violationTolerance)return;
+        std::set<int> mem=base;if(prior)mem.insert(prior->memory.begin(),prior->memory.end());
+        for(std::size_t r=0;r<routes.size();++r)if(weights[r]>o.supportTolerance) {
+            std::vector<std::size_t> positions;for(std::size_t j=0;j<routes[r].size();++j)if(base.contains(routes[r][j]))positions.push_back(j);
+            for(std::size_t j=1;j<positions.size();j+=2)for(auto p=positions[j-1]+1;p<positions[j];++p)mem.insert(routes[r][p]);
+        }
+        Cuts::CutDefinition cut{prior?prior->id:0,Cuts::CutFamily::LmSrc,c,rhs,{mem.begin(),mem.end()}};
+        if(mem.size()>o.maxMemory || (prior && prior->memory==cut.memory))return;
+        long double lhs=0;for(std::size_t r=0;r<routes.size();++r)lhs+=static_cast<long double>(weights[r])*oracle(cut,routes[r]);
+        const double violation=static_cast<double>(lhs-rhs);if(violation<=o.violationTolerance)return;
+        pool.push_back({cut,violation});std::sort(pool.begin(),pool.end(),less);if(pool.size()>o.maxCandidates)pool.pop_back();
+    };
+    for(const auto& [c,p]:old)add(c);
+    for(int i=1;i<=n;++i)if(!old.contains({i}))add({i});
+    for(int i=1;i<=n;++i)for(int j=i+1;j<=n;++j)for(int k=j+1;k<=n;++k)
+        if(!old.contains({i,j,k}) && (n<=5 || int(edges.contains({i,j}))+int(edges.contains({i,k}))+int(edges.contains({j,k}))>=2))add({i,j,k});
+    std::vector<Cuts::LmSrcCandidate> result;auto active=old.size();
+    for(const auto& c:pool){if(result.size()==o.maxUpdates)break;if(!c.definition.id){if(active>=o.maxActiveCuts)continue;++active;}result.push_back(c);}
+    return result;
+}
+void equalCandidates(const std::vector<Cuts::LmSrcCandidate>& a,const std::vector<Cuts::LmSrcCandidate>& b) {
+    check(a.size()==b.size(),"naive/indexed candidate count differs");
+    for(std::size_t i=0;i<a.size();++i)check(a[i].definition.id==b[i].definition.id &&
+        a[i].definition.customers==b[i].definition.customers && a[i].definition.memory==b[i].definition.memory &&
+        a[i].definition.rhs==b[i].definition.rhs && a[i].definition.denominator==b[i].definition.denominator &&
+        a[i].definition.multipliers==b[i].definition.multipliers && a[i].violation==b[i].violation,"naive/indexed candidate differs");
+}
+void sparse() {
+    std::mt19937 rng(20261125);std::size_t candidates=0;
+    for(int trial=0;trial<1000;++trial) {
+        const int n=1+rng()%12;std::vector<std::vector<int>> routes;std::vector<double> weights;
+        const double choices[]{0.,.5,.25,1e-12,-1e-12,.125};
+        for(int r=0,limit=1+rng()%60;r<limit;++r){routes.emplace_back();for(int j=0,len=rng()%18;j<len;++j)routes.back().push_back(1+rng()%n);weights.push_back(choices[rng()%6]);}
+        std::vector<Cuts::CutDefinition> old;
+        if(trial%2)old.push_back({17,Cuts::CutFamily::LmSrc,{1},0,{1}});
+        if(n>=3 && trial%3==0)old.push_back({24,Cuts::CutFamily::LmSrc,{1,2,3},1,{1,2,3}});
+        Cuts::LmSrcSeparationOptions o;o.maxBaseSize=3;o.optimizeMemory=false; // Frozen step-1 family/memory oracle.
+        o.maxCandidates=1+rng()%20;o.maxUpdates=1+rng()%8;
+        o.maxActiveCuts=old.size()+rng()%12;o.maxMemory=1+rng()%n;o.supportTolerance=trial%3?1e-8:0;
+        std::vector<Cuts::CutColumnView> views;for(std::size_t j=0;j<routes.size();++j)views.push_back({routes[j],weights[j]});
+        Cuts::SeparationWork w;w.budget.maxWork=100000000;
+        auto r=Rank1Cuts::separate(n,views,old,o,w);check(r.status==Cuts::SeparationStatus::Complete,r.message.c_str());
+        try{equalCandidates(r.candidates,naive(n,routes,weights,old,o));}catch(...){std::cerr<<"seed=20261125 trial="<<trial<<'\n';throw;}
+        candidates+=r.candidates.size();
+    }
+    // A large zero pool must be validated once but never charged per candidate.
+    std::vector<std::vector<int>> routes{{1,2},{1,3},{2,3}};routes.resize(1166,{1,2,3,4,5,6});
+    std::vector<double> weights(routes.size());std::fill_n(weights.begin(),3,.5);
+    std::vector<Cuts::CutColumnView> views;for(std::size_t j=0;j<routes.size();++j)views.push_back({routes[j],weights[j]});
+    Cuts::SeparationWork w;auto r=Rank1Cuts::separate(100,views,{}, {},w);
+    equalCandidates(r.candidates,naive(100,routes,weights,{},{}));
+    check(r.statistics.zeroColumns==1163 && r.statistics.nonzeroColumns==3 && r.statistics.skippedSingletons==100,"zero/singleton statistics");
+    check(r.statistics.coefficientEntries==6,"zero columns leaked into coefficient index");
+    routes.back()[0]=101;Cuts::SeparationWork bad;
+    auto invalid=Rank1Cuts::separate(100,views,{}, {},bad);check(invalid.status==Cuts::SeparationStatus::Error && invalid.candidates.empty(),"zero-weight invalid route escaped validation");
+    std::cout<<"random_snapshots=1000 candidates="<<candidates<<" zero_pool_work="<<r.statistics.work<<'\n';
+}
+void partial() {
+    // Retain exhaustive every-work-prefix/every-allocation coverage of the frozen
+    // 1/3SRC protocol. Weighted search has its own bounded-prefix and memory tests.
+    Cuts::LmSrcSeparationOptions options;options.maxBaseSize=3;options.optimizeMemory=false;
+    std::vector<std::vector<int>> routes{{1,2},{1,3},{2,3},{2,4},{3,4},{1,4}};
+    std::vector<Cuts::CutColumnView> views;for(const auto& r:routes)views.push_back({r,.5});
+    Cuts::SeparationWork w;auto full=Rank1Cuts::separate(6,views,{},options,w);
+    check(full.status==Cuts::SeparationStatus::Complete && full.candidates.size()>1,"partial fixture");
+    std::size_t partials=0;
+    for(std::size_t cap=0;cap<w.used;++cap) {
+        Cuts::SeparationWork limited;limited.budget.maxWork=cap;auto r=Rank1Cuts::separate(6,views,{},options,limited);
+        check(limited.used<=cap,"work overflow");
+        if(r.status!=Cuts::SeparationStatus::Partial && r.status!=Cuts::SeparationStatus::Complete){check(r.status==Cuts::SeparationStatus::SoftLimit && r.candidates.empty(),"unverified partial");continue;}
+        partials+=r.status==Cuts::SeparationStatus::Partial;check(!r.candidates.empty(),"empty Partial");std::set<std::vector<int>> seen;
+        for(const auto& c:r.candidates){std::vector<int> identity{c.definition.denominator};
+            for(std::size_t i=0;i<c.definition.customers.size();++i){identity.push_back(c.definition.customers[i]);identity.push_back(c.definition.multipliers.empty()?1:c.definition.multipliers[i]);}
+            check(seen.insert(identity).second,"duplicate checkpoint");long double lhs=0;
+            for(const auto& route:routes)lhs+=.5*oracle(c.definition,route);
+            check(lhs-c.definition.rhs==c.violation && c.violation>1e-6,"partial violation");}
+    }
+    check(partials>0,"no verified checkpoint ever returned");
+    // A retry must not inherit an interrupted pool/index.
+    Cuts::SeparationWork retry;equalCandidates(Rank1Cuts::separate(6,views,{},options,retry).candidates,full.candidates);
+    Cuts::SeparationWork dead;dead.budget.deadline=std::chrono::steady_clock::now();
+    const auto timeout=Rank1Cuts::separate(6,views,{},options,dead);check(timeout.status==Cuts::SeparationStatus::TimeLimit && timeout.candidates.empty(),"hard deadline published checkpoint");
+#if !defined(_MSC_VER) || !defined(_DEBUG)
+    // One-shot failure at every observed allocation, including checkpoint copies.
+    // Checked MSVC Debug iterators have noexcept internal allocation paths; do not
+    // represent this Release/ASAN experiment as covering those or solver internals.
+    AllocationFault::calls=0;Cuts::SeparationWork measured;
+    auto good=Rank1Cuts::separate(6,views,{},options,measured);const auto points=AllocationFault::calls;
+    check(good.status==Cuts::SeparationStatus::Complete,"fault baseline");
+    for(std::size_t point=0;point<points;++point){Cuts::SeparationWork failed;
+        AllocationFault::triggered=false;AllocationFault::remaining=static_cast<long>(point);
+        const auto r=Rank1Cuts::separate(6,views,{},options,failed);AllocationFault::remaining=-1;
+        check(AllocationFault::triggered && r.status==Cuts::SeparationStatus::ResourceLimit && r.candidates.empty(),"allocation failure leaked checkpoint");}
+    Cuts::SeparationWork recovered;equalCandidates(Rank1Cuts::separate(6,views,{},options,recovered).candidates,full.candidates);
+    std::cout<<"allocation_failure_points="<<points<<'\n';
+    // Exercise the new weighted/optimized path at EVERY allocation on a bounded
+    // four-customer fixture, without a quadratic all-work-prefix x all-plans run.
+    Cuts::SeparationWork weightedMeasured;AllocationFault::calls=0;
+    auto weighted=Rank1Cuts::separate(4,views,{}, {},weightedMeasured);const auto weightedPoints=AllocationFault::calls;
+    check(weighted.status==Cuts::SeparationStatus::Complete,"weighted fault baseline");
+    for(std::size_t point=0;point<weightedPoints;++point){Cuts::SeparationWork failed;
+        AllocationFault::triggered=false;AllocationFault::remaining=static_cast<long>(point);
+        const auto r=Rank1Cuts::separate(4,views,{}, {},failed);AllocationFault::remaining=-1;
+        check(AllocationFault::triggered && r.status==Cuts::SeparationStatus::ResourceLimit && r.candidates.empty(),"weighted allocation failure leaked checkpoint");}
+    Cuts::SeparationWork weightedRetry;equalCandidates(Rank1Cuts::separate(4,views,{}, {},weightedRetry).candidates,weighted.candidates);
+    std::cout<<"weighted_allocation_failure_points="<<weightedPoints<<'\n';
+#else
+    std::cout<<"allocation_failure_points=not_exercised_MSVC_Debug\n";
+#endif
+    std::cout<<"all_cancel_prefixes="<<w.used<<" verified_partials="<<partials<<'\n';
+}
 int main(int argc,char** argv){try{const std::string s=argc>1?argv[1]:"";
-    if(s=="values")values();else if(s=="memory")memory();else if(s=="dominance")dominance();else if(s=="separation")separation();else if(s=="validity")validity();else throw std::runtime_error("unknown test");
+    if(s=="values")values();else if(s=="memory")memory();else if(s=="dominance")dominance();else if(s=="separation")separation();else if(s=="validity")validity();else if(s=="sparse")sparse();else if(s=="partial")partial();else throw std::runtime_error("unknown test");
     std::cout<<"PASS "<<s<<'\n';return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

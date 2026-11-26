@@ -8,7 +8,7 @@
 using namespace CutTest;
 namespace {
 constexpr CutMode modes[]{CutMode::Off,CutMode::Rcc,CutMode::LmSrc,CutMode::Both};
-std::size_t bpCalls{},submitted{},inherited{},ngChanges{};
+std::size_t bpCalls{},submitted{},inherited{},ngChanges{},highCuts{},weightedCuts{};
 void verified(const StageProblem& s,const BpResult& r,const MipReferenceResult& expected) {
     check(r.solverResources.modelsCreated==r.solverResources.modelsDestroyed,"model leak");
     if(expected.solution.status==SolveStatus::Infeasible){check(r.status==BpStatus::Infeasible,r.message);return;}
@@ -72,6 +72,8 @@ void random() {
                 ngChanges+=r.ngAugmentations+r.ngMandatoryAugmentations;
                 if(backend==PricingBackend::PlainLabeling)check(!r.pricingStatistics.graphBuilds,"plain built bucket graph");
                 for(const auto& n:r.nodes){check(n.cutStatistics.rounds<=o.nodeCg.cuts.maxRounds && n.cutStatistics.work<=o.nodeCg.cuts.maxWorkPerNode,"per-node quota reset");
+                    if(n.cuts)for(const auto& cut:n.cuts->definitions)if(cut.family==RouteOpt::Cuts::CutFamily::LmSrc){
+                        highCuts+=cut.customers.size()>3;weightedCuts+=cut.denominator!=2 || std::any_of(cut.multipliers.begin(),cut.multipliers.end(),[](int v){return v>1;});}
                     if(o.nodeCg.cuts.scope==CutScope::RootOnly && n.depth)check(n.cutRounds.empty(),"RootOnly separated child");
                     if(n.parentId && n.cgStatus){auto it=std::find_if(r.nodes.begin(),r.nodes.end(),[&](const auto& p){return p.context.nodeId==*n.parentId;});
                         check(it!=r.nodes.end() && n.inheritedCuts==it->cuts,"lost parent cut snapshot");}}
@@ -189,6 +191,35 @@ void limits() {
     auto stopped=DVRP_RootCgController{}.solve(s,o);check(stopped.status==RootCgStatus::IterationLimit && !stopped.snapshot && stopped.cuts,"stale closed snapshot survived commit");
     check(stopped.retainedLowerBound && *stopped.retainedLowerBound<=40,"valid scalar lost");
 }
+void budgetScheduling() {
+    namespace Cuts=RouteOpt::Cuts;
+    const auto s=fractional();const auto expected=solveFullMip(enumerateStage(s));
+    for(auto strategy:strategies)for(auto backend:backends) {
+        BpOptions o(strategy,backend);o.nodeCg.cuts.mode=CutMode::Both;
+        // The first family deliberately reaches a SOFT quota, not a hard failure.
+        o.nodeCg.cuts.rcc.maxCandidates=0;
+        auto r=DVRP_BpController{}.solve(s,o);verified(s,r,expected);
+        check(r.cutStatistics.newLm>0 && r.cutStatistics.softStops>0,"RCC soft stop starved lm");
+        const auto& records=r.nodes.front().cutRounds;
+        check(records.size()>=2 && records[0].family==Cuts::CutFamily::Rcc && records[0].status==Cuts::SeparationStatus::SoftLimit &&
+            records[1].family==Cuts::CutFamily::LmSrc && records[1].updates>0,"family fallback not connected");
+    }
+    std::size_t fallback=0,committed=0;
+    for(std::size_t cap=100;cap<=3000;cap+=50) {
+        RootCgOptions o(PricingBackend::PlainLabeling);o.cuts.mode=CutMode::Both;o.cuts.maxWorkPerNode=cap;
+        auto r=DVRP_RootCgController{}.solve(s,o);check(r.status==RootCgStatus::LpConverged,r.message);
+        check(r.cutStatistics.work<=cap && r.cutStatistics.rounds<=o.cuts.maxRounds,"node budget reset/overflow");
+        check(r.snapshot->bound->lowerBound<=*expected.routeCost+1e-7,"budgeted cuts invalid bound");
+        if(r.cutRounds.size()>=2 && r.cutRounds[0].status==Cuts::SeparationStatus::SoftLimit && r.cutRounds[1].family==Cuts::CutFamily::LmSrc)++fallback;
+        if(r.cutStatistics.newLm)++committed;
+        for(const auto& rec:r.cutRounds){
+            check(rec.work==rec.planningWork+rec.discoveryWork+rec.commitWork,"cut work ledger lost planning/discovery/commit");
+            if(rec.updates){check(rec.newRevision>rec.oldRevision && Cuts::usableLmBatch(rec.status),"commit without verified status/revision");
+                if(rec.family==Cuts::CutFamily::LmSrc)check(rec.commitWork<=rec.commitReserve,"structural reserve too small");}}
+    }
+    std::cout<<"budget_samples=59 fallback="<<fallback<<" lm_commits="<<committed<<'\n';
+    check(fallback>0 && committed>0,"actual work-cap fallback/commit never exercised");
+}
 void dynamic() {
     using Input=std::vector<std::vector<double>>;
     const Input three{{0,0,0,0,0,1000,0,0},{1,10,0,10,0,900,20,0},{2,12,0,10,0,900,0,5},{3,14,0,10,0,900,0,15}};
@@ -251,6 +282,6 @@ int dynamicPerformance(int argc,char** argv) {
 }
 }
 int main(int argc,char** argv){try{if(argc>1&&std::string(argv[1])=="performance-dynamic")return dynamicPerformance(argc,argv);check(argc==2,"case required");std::string name=argv[1];
-    if(name=="fixtures")fixtures();else if(name=="random")random();else if(name=="boundaries")boundaries();else if(name=="limits")limits();else if(name=="dynamic")dynamic();else if(name=="inheritance")inheritance();else if(name=="stopped_dynamic")stoppedDynamic();else throw std::runtime_error("unknown case");
-    std::cout<<"PASS "<<name<<" bp_calls="<<bpCalls<<" cut_rounds="<<submitted<<" inherited="<<inherited<<" ng_changes="<<ngChanges<<'\n';return 0;
+    if(name=="fixtures")fixtures();else if(name=="random")random();else if(name=="boundaries")boundaries();else if(name=="limits")limits();else if(name=="dynamic")dynamic();else if(name=="inheritance")inheritance();else if(name=="stopped_dynamic")stoppedDynamic();else if(name=="budget")budgetScheduling();else throw std::runtime_error("unknown case");
+    std::cout<<"PASS "<<name<<" bp_calls="<<bpCalls<<" cut_rounds="<<submitted<<" inherited="<<inherited<<" ng_changes="<<ngChanges<<" high_cuts="<<highCuts<<" weighted_cuts="<<weightedCuts<<'\n';return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

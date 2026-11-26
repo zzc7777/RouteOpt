@@ -12,6 +12,15 @@ namespace RouteOpt::Application::DVRP::RootCgDetail {
 namespace RouteOpt::Application::DVRP::RmpDetail {double feasibleCutDual(double);}
 namespace {
 std::size_t cgCalls=0;
+std::shared_ptr<const CutState> commitWithCheckedAllowance(StageSolveSession& session,const LmSrcCutBatch& batch,
+    const RmpLpResult& lp,std::span<const RmpColumn> columns) {
+    Cuts::SeparationWork planning;
+    const auto reserve=estimateLmCommitWork(lp,columns,batch.candidates.size(),batch.options.maxMemory,planning);
+    Cuts::SeparationBudget limit;limit.maxWork=reserve;std::size_t used=0;
+    auto next=session.withSeparatedLmSrcCuts(batch,lp,columns,limit,&used);
+    check(used<=reserve && planning.used==columns.size()+1,"lm commit exceeded structural reserve");
+    return next;
+}
 void api(int code){check(code==0,"oracle CPLEX API code="+std::to_string(code));}
 struct Owner{Solver s{};Owner(){s.env=nullptr;s.model=nullptr;}~Owner(){if(s.model)s.freeModel();if(s.env)s.freeEnv();}};
 std::optional<double> full(const StageProblem& s,const BranchContext& ctx,const std::shared_ptr<const NgState>& ng,
@@ -293,7 +302,7 @@ void lmMatrix() {
     Cuts::LmSrcSeparationOptions cap;cap.maxActiveCuts=1;
     auto batch=separateLmSrcCuts(onlyRcc.data(),before.snapshot->lp,before.snapshot->columns,cap);
     check(batch.status==Cuts::SeparationStatus::Complete && batch.candidates.size()==1,"RCC consumed lm quota");
-    auto merged=onlyRcc.withSeparatedLmSrcCuts(batch,before.snapshot->lp,before.snapshot->columns);check(merged->definitions.size()==2,"mixed batch commit");
+    auto merged=commitWithCheckedAllowance(onlyRcc,batch,before.snapshot->lp,before.snapshot->columns);check(merged->definitions.size()==2,"mixed batch commit");
     // Conversely, a dormant lm-1SRC must not consume the one-RCC quota.
     StageSolveSession onlyLm(s);root.cuts=onlyLm.withLmSrcCuts({{{3},{3}}});
     before=DVRP_NodeSolver{}.solve(onlyLm,root,RootCgOptions(PricingBackend::PlainLabeling));check(before.status==RootCgStatus::LpConverged,before.message);
@@ -312,9 +321,10 @@ void lmMemoryUpdate() {
         model->addRoutes({{0,{3,8,3}},{0,{8}},{0,{5}},{0,{17}},{0,{24}}});
         auto lp=model->solveLp();check(lp.status==RmpLpStatus::OptimalRmp,lp.message);close(*lp.artificialSum,0);
         model->enterCostPhase();lp=model->solveLp();close(lp.lambda[0],.5);
-        auto batch=separateLmSrcCuts(session.data(),lp,model->columns());check(batch.status==Cuts::SeparationStatus::Complete,batch.message);
+        Cuts::LmSrcSeparationOptions legacy;legacy.maxBaseSize=3;legacy.optimizeMemory=false;
+        auto batch=separateLmSrcCuts(session.data(),lp,model->columns(),legacy);check(batch.status==Cuts::SeparationStatus::Complete,batch.message);
         check(batch.candidates.size()==1 && batch.candidates[0].definition.id==old->definitions[0].id,"active 1SRC memory update missing");
-        auto next=session.withSeparatedLmSrcCuts(batch,lp,model->columns());
+        auto next=commitWithCheckedAllowance(session,batch,lp,model->columns());
         check(next->revision==old->revision+1 && next->definitions[0].id==old->definitions[0].id,"update identity/revision");
         check(next->definitions[0].memory==std::vector<int>({1,2,3}) && old->definitions[0].memory==std::vector<int>({1,2}),"memory not monotone/parent mutated");
         check(oracleCut(model->columns()[0].route,*old,old->definitions[0])==0 && oracleCut(model->columns()[0].route,*next,next->definitions[0])==1,"old column did not change coefficient");
@@ -342,7 +352,7 @@ void lmAutomatic() {
         auto base=DVRP_NodeSolver{}.solve(session,node,o);check(base.status==RootCgStatus::LpConverged,base.message);close(*base.snapshot->lp.objective,30);
         const auto& snap=*base.snapshot;auto batch=separateLmSrcCuts(session.data(),snap.lp,snap.columns);
         check(batch.status==Cuts::SeparationStatus::Complete && batch.candidates.size()==1,batch.message);
-        node.cuts=session.withSeparatedLmSrcCuts(batch,snap.lp,snap.columns);node.seedRoutes=base.inheritableRoutes;node.ng=base.ng;
+        node.cuts=commitWithCheckedAllowance(session,batch,snap.lp,snap.columns);node.seedRoutes=base.inheritableRoutes;node.ng=base.ng;
         auto after=DVRP_NodeSolver{}.solve(session,node,o);++cgCalls;check(after.status==RootCgStatus::LpConverged,after.message);close(*after.snapshot->lp.objective,40);
         close(*full(s,node.context,after.ng,{},false,node.cuts.get()),40);
         check(after.snapshot->bound->lowerBound<=40 && after.snapshot->bound->lowerBound>39.999,"lm weighted bound");
@@ -368,6 +378,68 @@ void lmAutomatic() {
         o.maxIterations=1;auto interrupted=DVRP_NodeSolver{}.solve(session,node,o);check(interrupted.status==RootCgStatus::IterationLimit,"new lm reported old closure");
         check(session.resources()->modelsCreated==session.resources()->modelsDestroyed,"lm node model leak");
     }
+}
+void lmPartial() {
+    auto s=fractional();s.externalStarts.push_back({3,StartKind::External,99,{0,0},12,0});
+    StageSolveSession session(s);NodeState node;node.context={1,BranchStrategy::StartDirectedArc,{}};
+    RootCgOptions options(PricingBackend::PlainLabeling);
+    auto base=DVRP_NodeSolver{}.solve(session,node,options);check(base.status==RootCgStatus::LpConverged,base.message);
+    const auto& snap=*base.snapshot;auto complete=separateLmSrcCuts(session.data(),snap.lp,snap.columns);
+    check(complete.status==Cuts::SeparationStatus::Complete && complete.candidates.size()==1,complete.message);
+    std::optional<LmSrcCutBatch> partial;std::size_t prefixes=0;
+    for(std::size_t cap=0;cap<complete.statistics.work;++cap) {
+        Cuts::SeparationBudget budget;budget.maxWork=cap;
+        auto b=separateLmSrcCuts(session.data(),snap.lp,snap.columns,{},budget);
+        check(b.statistics.work<=cap,"lm snapshot exceeded work cap");
+        if(b.status!=Cuts::SeparationStatus::Partial && b.status!=Cuts::SeparationStatus::Complete){check(b.status==Cuts::SeparationStatus::SoftLimit && !b.data && b.candidates.empty(),"invalid incomplete snapshot");continue;}
+        prefixes+=b.status==Cuts::SeparationStatus::Partial;check(b.data==session.data() && b.sourceColumns.size()==snap.columns.size() && b.sourceLp.lambda==snap.lp.lambda,"Partial lost owned provenance");
+        for(const auto& c:b.candidates){CutState view;view.data=session.data();long double lhs=0;
+            for(std::size_t j=0;j<snap.columns.size();++j)lhs+=snap.lp.lambda[j]*oracleCut(snap.columns[j].route,view,c.definition);
+            close(double(lhs)-c.definition.rhs,c.violation);}
+        auto committed=session.withSeparatedLmSrcCuts(b,snap.lp,snap.columns);
+        check(committed && committed->definitions.size()==1 && !snap.lp.cuts,"partial commit mutated old snapshot");if(b.status==Cuts::SeparationStatus::Partial)partial=b;
+    }
+    check(prefixes>0 && partial.has_value(),"Partial never reaches application boundary");
+    auto rejects=[&](auto b,auto lp,auto columns){bool failed=false;try{session.withSeparatedLmSrcCuts(b,lp,columns);}catch(const std::exception&){failed=true;}check(failed,"corrupt Partial batch accepted");};
+    auto stale=snap.lp;++stale.modelRevision;rejects(*partial,stale,snap.columns);
+    auto changed=snap.columns;changed[0].cost+=1;rejects(*partial,snap.lp,changed);
+    auto bad=*partial;bad.candidates[0].definition.rhs=2;rejects(bad,snap.lp,snap.columns);
+    bad=*partial;bad.status=Cuts::SeparationStatus::TimeLimit;rejects(bad,snap.lp,snap.columns);
+    Cuts::SeparationBudget deadline;deadline.deadline=std::chrono::steady_clock::now();bool stopped=false;
+    try{session.withSeparatedLmSrcCuts(*partial,snap.lp,snap.columns,deadline);}catch(const Cuts::SeparationStop& e){stopped=e.status==Cuts::SeparationStatus::TimeLimit;}check(stopped,"Partial bypassed hard deadline");
+    std::size_t commitWork=0;auto good=session.withSeparatedLmSrcCuts(*partial,snap.lp,snap.columns,{},&commitWork);
+    for(std::size_t cap=0;cap<commitWork;++cap){Cuts::SeparationBudget b;b.maxWork=cap;std::size_t used=0;bool failed=false;
+        try{session.withSeparatedLmSrcCuts(*partial,snap.lp,snap.columns,b,&used);}catch(const Cuts::SeparationStop& e){failed=e.status==Cuts::SeparationStatus::SoftLimit;}
+        check(failed && used<=cap && !snap.lp.cuts,"failed commit published state/reset work");}
+    node.cuts=good;node.seedRoutes=base.inheritableRoutes;auto after=DVRP_NodeSolver{}.solve(session,node,options);
+    check(after.status==RootCgStatus::LpConverged,after.message);close(*after.snapshot->lp.objective,40);
+    close(*full(s,node.context,after.ng,{},false,good.get()),40);
+    check(after.snapshot->lp.stamp.modelGeneration!=snap.lp.stamp.modelGeneration,"Partial reused old closure proof");
+    std::cout<<"snapshot_prefixes="<<complete.statistics.work<<" verified_partials="<<prefixes<<" commit_prefixes="<<commitWork<<'\n';
+}
+void lmReserve() {
+    Cuts::SeparationWork empty;RmpLpResult blank;
+    check(estimateLmCommitWork(blank,{},0,0,empty)==3 && empty.used==1,"empty commit estimate");
+    Cuts::SeparationWork overflow;
+    check(estimateLmCommitWork(blank,{},std::numeric_limits<std::size_t>::max(),std::numeric_limits<std::size_t>::max(),overflow)==std::numeric_limits<std::size_t>::max(),"commit estimate wraps around");
+    Cuts::SeparationWork stopped;stopped.budget.maxWork=0;bool refused=false;
+    try{estimateLmCommitWork(blank,{},8,32,stopped);}catch(const Cuts::SeparationStop&){refused=true;}check(refused,"estimate ignores work budget");
+    stopped.budget.maxWork=100;stopped.budget.deadline=std::chrono::steady_clock::now();refused=false;
+    try{estimateLmCommitWork(blank,{},8,32,stopped);}catch(const Cuts::SeparationStop& e){refused=e.status==Cuts::SeparationStatus::TimeLimit;}check(refused,"estimate ignores deadline");
+    auto s=fractional();s.externalStarts.push_back({3,StartKind::External,99,{0,0},12,0});
+    std::size_t cases=0;
+    for(bool relaxed:{false,true})for(int padding:{0,10,250}) {
+        StageSolveSession session(s);NodeState node;node.cuts=session.withLmSrcCuts({{{3},{3}}});
+        RootCgOptions o(PricingBackend::PlainLabeling);o.ng.enabled=relaxed;o.ng.initialSize=1;o.ng.maxAugmentationRounds=0;
+        auto r=DVRP_NodeSolver{}.solve(session,node,o);check(r.status==RootCgStatus::LpConverged,r.message);
+        auto lp=r.snapshot->lp;auto columns=r.snapshot->columns;
+        const auto sampleColumn=columns.front();for(int j=0;j<padding;++j){auto c=sampleColumn;c.id=columns.size();c.lpColumn+=1000+j;columns.push_back(c);lp.lambda.push_back(0);}
+        auto batch=separateLmSrcCuts(session.data(),lp,columns);check(!batch.candidates.empty(),"reserve fixture did not separate");
+        auto next=commitWithCheckedAllowance(session,batch,lp,columns);check(next->definitions.size()>node.cuts->definitions.size(),"reserved commit did not publish");++cases;
+        auto corrupt=batch;corrupt.candidates[0].definition.rhs+=100;refused=false;
+        try{commitWithCheckedAllowance(session,corrupt,lp,columns);}catch(const std::exception&){refused=true;}check(refused,"reserve bypasses independent validation");
+    }
+    std::cout<<"reserve_pool_cases="<<cases<<'\n';
 }
 void lmRandom() {
     std::mt19937 rng(20261120);std::size_t separated=0;
@@ -395,7 +467,7 @@ void lmRandom() {
                 if(batch.candidates.empty())continue;++separated;
                 for(const auto& c:batch.candidates){CutState view;view.data=session.data();long double lhs=0;for(std::size_t j=0;j<r.snapshot->columns.size();++j)lhs+=r.snapshot->lp.lambda[j]*oracleCut(r.snapshot->columns[j].route,view,c.definition);
                     close(double(lhs)-c.definition.rhs,c.violation);}
-                node.cuts=session.withSeparatedLmSrcCuts(batch,r.snapshot->lp,r.snapshot->columns);node.ng=r.ng;node.seedRoutes=r.inheritableRoutes;
+                node.cuts=commitWithCheckedAllowance(session,batch,r.snapshot->lp,r.snapshot->columns);node.ng=r.ng;node.seedRoutes=r.inheritableRoutes;
                 auto after=DVRP_NodeSolver{}.solve(session,node,o);++cgCalls;auto afterFull=full(s,ctx,after.ng,{},false,node.cuts.get());
                 if(!afterFull)check(after.status==RootCgStatus::LpInfeasible,after.message);
                 else {check(after.status==RootCgStatus::LpConverged,after.message);close(*after.snapshot->lp.objective,*afterFull);
@@ -406,5 +478,59 @@ void lmRandom() {
     }
     check(separated>=320,"automatic lm integration not exercised");std::cout<<"seed=20261120 stages=100 configurations=1600 separated="<<separated<<'\n';
 }
+void rank1Automatic() {
+    // An odd 5-cycle satisfies every old 1/3SRC; its five-row half cut is violated.
+    auto s=fractional();s.customers.push_back({17,{10,0},1,0,90,0});s.customers.push_back({24,{10,0},1,0,90,0});
+    s.externalStarts.push_back({3,StartKind::External,99,{0,0},12,0});
+    for(auto strategy:strategies)for(auto backend:backends)for(bool relaxed:{false,true}) {
+        StageSolveSession session(s);BranchContext ctx{1,strategy,{}};
+        RmpOptions ro;ro.ng=relaxed?makeNgState(session.data(),1):nullptr;
+        auto model=session.makeRmp(ctx,ro);std::vector<StageRoute> cycle;
+        for(int j=0;j<5;++j)cycle.push_back({0,{s.customers[j].id,s.customers[(j+1)%5].id}});
+        cycle.push_back({3,{}});model->addRoutes(cycle);
+        auto lp=model->solveLp();check(lp.status==RmpLpStatus::OptimalRmp,lp.message);close(*lp.artificialSum,0);
+        model->enterCostPhase();lp=model->solveLp();close(*lp.objective,50);
+        Cuts::LmSrcSeparationOptions legacy;legacy.maxBaseSize=3;legacy.optimizeMemory=false;
+        auto old=separateLmSrcCuts(session.data(),lp,model->columns(),legacy);check(old.candidates.empty(),"5-cycle already cut by old family");
+        auto options=legacy;options.maxBaseSize=5;options.optimizeMemory=true;
+        auto batch=separateLmSrcCuts(session.data(),lp,model->columns(),options);
+        check(batch.status==Cuts::SeparationStatus::Complete && !batch.candidates.empty(),"5-row cut not generated");
+        bool uniform=false;for(const auto& c:batch.candidates){long double lhs=0;
+            CutState view;view.data=session.data();for(std::size_t j=0;j<model->columns().size();++j)lhs+=lp.lambda[j]*oracleCut(model->columns()[j].route,view,c.definition);
+            close(double(lhs-c.definition.rhs),c.violation);uniform|=c.definition.customers.size()==5 && c.definition.denominator==2;}
+        check(uniform,"five-row half plan absent");auto cuts=commitWithCheckedAllowance(session,batch,lp,model->columns());
+        RootCgOptions o(backend);o.ng.enabled=relaxed;o.ng.initialSize=1;o.ng.maxAugmentationRounds=0;
+        NodeState node{ctx,session.remember(model->columns()),ro.ng,cuts};
+        auto after=DVRP_NodeSolver{}.solve(session,node,o);++cgCalls;check(after.status==RootCgStatus::LpConverged,after.message);
+        close(*after.snapshot->lp.objective,60);close(*full(s,ctx,after.ng,{},false,cuts.get()),60);
+        session.pricing().bindContext(ctx);session.pricing().bindNg(ro.ng);session.pricing().bindCuts(cuts);
+        check(session.pricing().price(*lp.duals,{}).status==PricingStatus::Error,"weighted cut retained stale dual proof");
+    }
 }
-int main(int argc,char** argv){try{const std::string c=argc>1?argv[1]:"";if(c=="matrix")matrix();else if(c=="fixtures")fixtures();else if(c=="random")random();else if(c=="lifecycle")lifecycle();else if(c=="limits")limits();else if(c=="numeric")numericalFixture();else if(c=="phase_one")phaseOne();else if(c=="ng_rebuild")ngRebuild();else if(c=="automatic")automatic();else if(c=="automatic_random")automaticRandom();else if(c=="lm_matrix")lmMatrix();else if(c=="lm_memory")lmMemoryUpdate();else if(c=="lm_automatic")lmAutomatic();else if(c=="lm_random")lmRandom();else if(c=="lm_ng_rebuild")ngRebuild(true);else throw std::runtime_error("unknown case");std::cout<<"PASS "<<c<<" cg_calls="<<cgCalls<<'\n';return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+void rank1Manual() {
+    rank1Automatic();
+    std::mt19937 rng(20261126);
+    for(int t=0;t<20;++t){auto s=randomStage(rng,t);
+        while(s.customers.size()<5){int j=int(s.customers.size());s.customers.push_back({100+j*7,{double(j+1),double(j%3)},1,0,50,0});}
+        for(auto strategy:strategies)for(auto backend:backends)for(bool ng:{false,true}){
+            StageSolveSession session(s);auto specs=rank1Specs(s,t);auto cuts=session.withLmSrcCuts(specs);
+            validateCutState(*cuts,*session.data());
+            // Reverse both parallel arrays: mapping must retain the customer/weight association.
+            auto reordered=specs;for(auto& spec:reordered){std::reverse(spec.customers.begin(),spec.customers.end());std::reverse(spec.multipliers.begin(),spec.multipliers.end());}
+            auto unchanged=session.withLmSrcCuts(reordered,cuts);check(unchanged==cuts,"ID sorting detached multipliers/created duplicate");
+            auto allMemory=reordered;for(auto& spec:allMemory){spec.memory.clear();for(const auto& c:s.customers)spec.memory.push_back(c.id);}
+            auto extended=session.withLmSrcCuts(allMemory,cuts);
+            check(extended->definitions.size()==cuts->definitions.size(),"weighted memory update creates new cut");
+            for(std::size_t j=0;j<cuts->definitions.size();++j)check(cuts->definitions[j].id==extended->definitions[j].id,"weighted update changes CutId");
+            RootCgOptions o(backend);o.ng.enabled=ng;o.ng.initialSize=1;o.ng.maxAugmentationRounds=0;
+            NodeState node;node.context={1,strategy,{}};node.cuts=t%2?extended:cuts;
+            auto r=DVRP_NodeSolver{}.solve(session,node,o);++cgCalls;
+            const auto expected=full(s,node.context,r.ng,{},false,node.cuts.get());
+            if(!expected)check(r.status==RootCgStatus::LpInfeasible,r.message);
+            else{check(r.status==RootCgStatus::LpConverged,r.message);close(*r.snapshot->lp.objective,*expected,"weighted LP differs from independent full LP");
+                check(r.snapshot->bound->lowerBound<=*expected+1e-7,"weighted bound invalid");}
+        }}
+    std::cout<<"seed=20261126 weighted_manual_stages=20 configurations=320\n";
+}
+}
+int main(int argc,char** argv){try{const std::string c=argc>1?argv[1]:"";if(c=="lm_reserve")lmReserve();else if(c=="rank1_manual")rank1Manual();else if(c=="matrix")matrix();else if(c=="fixtures")fixtures();else if(c=="random")random();else if(c=="lifecycle")lifecycle();else if(c=="limits")limits();else if(c=="numeric")numericalFixture();else if(c=="phase_one")phaseOne();else if(c=="ng_rebuild")ngRebuild();else if(c=="automatic")automatic();else if(c=="automatic_random")automaticRandom();else if(c=="lm_matrix")lmMatrix();else if(c=="lm_memory")lmMemoryUpdate();else if(c=="lm_automatic")lmAutomatic();else if(c=="lm_random")lmRandom();else if(c=="lm_partial")lmPartial();else if(c=="lm_ng_rebuild")ngRebuild(true);else throw std::runtime_error("unknown case");std::cout<<"PASS "<<c<<" cg_calls="<<cgCalls<<'\n';return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

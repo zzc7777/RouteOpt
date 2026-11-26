@@ -6,6 +6,7 @@
 #include "pricing_internal.hpp"
 #include "cut_controller.hpp"
 #include "rcc_controller.hpp"
+#include "lm_src_controller.hpp"
 #include <iterator>
 #include <algorithm>
 #include <cmath>
@@ -50,9 +51,10 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             if(c.family!=Cuts::CutFamily::LmSrc || duals.cutDuals.at(c.id)==0.)continue;
             const auto slot=lmPenalties.size();
             lmPenalties.push_back(-duals.cutDuals.at(c.id));
+            lmDenominators.push_back(c.denominator);
             for(int j:c.memory) {
                 budget.check();
-                lmVisits.at(j).push_back({slot,std::binary_search(c.customers.begin(),c.customers.end(),j)});
+                lmVisits.at(j).push_back({slot,Rank1Cuts::multiplier(c,j)});
             }
         }
         forcedNext.assign(data.n()+2,-1); forcedPrevious.assign(data.n()+2,-1);
@@ -168,8 +170,10 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             std::fill(first,first+width,0); // Leaving M resets residue, not accumulated rc.
             for(const auto& visit:lmVisits.at(j)) {
                 const auto old=residue(previous,visit.cut);
-                first[visit.cut]=visit.base?static_cast<unsigned char>(old^1):old;
-                if(visit.base && old)next.rc=checked(next.rc+lmPenalties[visit.cut]);
+                const int sum=int(old)+visit.multiplier,denominator=lmDenominators[visit.cut];
+                const bool carry=sum>=denominator; // Each default numerator is < denominator.
+                first[visit.cut]=static_cast<unsigned char>(sum-(carry?denominator:0));
+                if(carry)next.rc=checked(next.rc+lmPenalties[visit.cut]);
             }
             next.lmState=row; // insert() consumes the trial row before the next extension.
         }

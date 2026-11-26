@@ -5,10 +5,10 @@
 using namespace CutTest;
 namespace {
 std::size_t calls=0,witnesses=0;
-void compare(const StageProblem& s,int trial,std::mt19937& rng,bool lm=false) {
+void compare(const StageProblem& s,int trial,std::mt19937& rng,int lm=0) {
     auto data=std::make_shared<const StageData>(s);auto sets=allSets(s);
     RouteOpt::Cuts::CutId id=1;auto cuts=appendRccCuts(data,{},sets,id);
-    if(lm)cuts=appendLmSrcCuts(data,cuts,lmSpecs(s,trial),id);
+    if(lm)cuts=appendLmSrcCuts(data,cuts,lm==2?rank1Specs(s,trial):lmSpecs(s,trial),id);
     const auto all=enumerateStage(s);
     for(auto strategy:strategies) {
         BranchContext ctx{7,strategy,{}};const auto choices=candidates(all,strategy);
@@ -17,6 +17,13 @@ void compare(const StageProblem& s,int trial,std::mt19937& rng,bool lm=false) {
         for(bool relaxed:{false,true}) {
             auto ng=relaxed?makeNgState(data,1+trial%2):nullptr;
             const auto routes=universe(s,ctx,ng);
+            // The independent route domain and cut definitions are immutable for
+            // these two phases/backends. Evaluate the independent segmented-floor
+            // oracle once per route/cut, not four times with identical arguments.
+            // This cache is test-local; it calls no production coefficient helper.
+            std::vector<std::vector<int>> coefficients(routes.size());
+            if(cuts)for(std::size_t j=0;j<routes.size();++j)for(const auto& c:cuts->definitions)
+                coefficients[j].push_back(oracleCut(routes[j].route,*cuts,c));
             DVRP_PricingController engine(data,ctx);engine.bindNg(ng);engine.bindCuts(cuts);
             for(auto phase:{RmpPhase::Feasibility,RmpPhase::Cost}) {
                 RmpDuals d;d.stageId=s.stageId;d.modelRevision=trial;d.context=ctx;d.phase=phase;d.ng=ng;d.cuts=cuts;
@@ -25,18 +32,23 @@ void compare(const StageProblem& s,int trial,std::mt19937& rng,bool lm=false) {
                 for(const auto& k:s.externalStarts)d.externalStarts[k.startKey]=double(int(rng()%31)-10);
                 if(ng)for(const auto& a:ngBranchRows(ctx))d.branches[a]=double(int(rng()%31)-15);
                 if(cuts)for(const auto& c:cuts->definitions)d.cutDuals[c.id]=(rng()%3==0?-1e-10:-double(rng()%17));
+                std::vector<double> expectedRc;std::map<int,double> bestByStart;
+                for(std::size_t j=0;j<routes.size();++j){double value=NgOracle::rc(routes[j],d);
+                    if(cuts)for(std::size_t i=0;i<cuts->definitions.size();++i)value-=coefficients[j][i]*d.cutDuals.at(cuts->definitions[i].id);
+                    expectedRc.push_back(value);auto [it,inserted]=bestByStart.emplace(routes[j].route.startKey,value);
+                    if(!inserted)it->second=std::min(it->second,value);
+                    if(j<3)close(value,mixedRc(routes[j],d),"test oracle cache changed RC");}
                 for(auto backend:backends) {
                     PricingOptions o;o.backend=backend;o.maxNegativeRoutesPerStart=16;
                     const auto r=engine.price(d,o);++calls;check(r.status==PricingStatus::Complete,r.message);
                     check(r.cuts==cuts && r.stamp==d.stamp,"pricing cut evidence identity");
                     for(const auto& k:r.starts) {
-                        std::optional<double> best;
-                        for(const auto& route:routes)if(route.route.startKey==k.startKey){const double value=mixedRc(route,d);if(!best||value<*best)best=value;}
-                        check(best.has_value()==k.hasFeasibleRoute,"feasibility mismatch");if(best)close(*best,*k.minimumReducedCost,"cut minimum reduced cost mismatch");
+                        const auto best=bestByStart.find(k.startKey);
+                        check((best!=bestByStart.end())==k.hasFeasibleRoute,"feasibility mismatch");if(best!=bestByStart.end())close(best->second,*k.minimumReducedCost,"cut minimum reduced cost mismatch");
                     }
                     for(const auto& c:r.candidates) {
                         auto it=std::find_if(routes.begin(),routes.end(),[&](const auto& x){return x.route.startKey==c.route.startKey&&x.route.customerSequence==c.route.customerSequence;});
-                        check(it!=routes.end(),"candidate outside independent route domain");close(it->cost,c.cost);close(mixedRc(*it,d),c.reducedCost);++witnesses;
+                        check(it!=routes.end(),"candidate outside independent route domain");close(it->cost,c.cost);close(expectedRc.at(it-routes.begin()),c.reducedCost);++witnesses;
                     }
                     // Heuristic levels may miss columns, but cannot return a wrong RC or a proof.
                     if(trial<10)for(auto level:{PricingLevel::Light,PricingLevel::Heavy}) {
@@ -54,6 +66,10 @@ void compare(const StageProblem& s,int trial,std::mt19937& rng,bool lm=false) {
 }
 void random() {std::mt19937 rng(20261118);for(int t=0;t<100;++t){auto s=randomStage(rng,t);try{compare(s,t,rng);}catch(const std::exception& e){save(s,t,e.what());throw;}}}
 void lmRandom() {std::mt19937 rng(20261120);for(int t=0;t<100;++t){auto s=randomStage(rng,t);try{compare(s,t,rng,true);}catch(const std::exception& e){save(s,t,e.what(),20261120);throw;}}}
+void rank1Random() {std::mt19937 rng(20261126);for(int t=0;t<100;++t){auto s=randomStage(rng,t);
+    while(s.customers.size()<5){int j=int(s.customers.size());s.customers.push_back({100+j*7,{double(j+1),double(j%3)},1,0,50,0});}
+    try{compare(s,t,rng,2);}catch(const std::exception& e){save(s,t,e.what(),20261126);throw;}}
+}
 void lmFixtures() {
     std::mt19937 rng(20261120);auto s=sample();compare(s,0,rng,true);compare(fractional(),1,rng,true);
     for(auto& c:s.customers){c.location={0,0};c.demand=0;c.serviceTime=0;}compare(s,2,rng,true);
@@ -166,4 +182,4 @@ void isolation() {
     for(const auto& k:off.starts){double best=1e100;for(const auto& r:all.routes())if(r.route.startKey==k.startKey)best=std::min(best,NgOracle::rc(r,d));close(*k.minimumReducedCost,best);}
 }
 }
-int main(int argc,char** argv){try{const std::string c=argc>1?argv[1]:"";if(c=="random")random();else if(c=="fixtures")fixtures();else if(c=="isolation")isolation();else if(c=="lm_random")lmRandom();else if(c=="lm_fixtures")lmFixtures();else if(c=="lm_isolation")lmIsolation();else if(c=="lm_dominance")lmDominance();else if(c=="lm_suffixes")lmSuffixes();else throw std::runtime_error("unknown case");std::cout<<"PASS "<<c<<" exact_calls="<<calls<<" candidates="<<witnesses<<'\n';return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{const std::string c=argc>1?argv[1]:"";if(c=="rank1_random")rank1Random();else if(c=="random")random();else if(c=="fixtures")fixtures();else if(c=="isolation")isolation();else if(c=="lm_random")lmRandom();else if(c=="lm_fixtures")lmFixtures();else if(c=="lm_isolation")lmIsolation();else if(c=="lm_dominance")lmDominance();else if(c=="lm_suffixes")lmSuffixes();else throw std::runtime_error("unknown case");std::cout<<"PASS "<<c<<" exact_calls="<<calls<<" candidates="<<witnesses<<'\n';return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

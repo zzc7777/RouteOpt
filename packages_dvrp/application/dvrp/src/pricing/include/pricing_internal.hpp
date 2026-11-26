@@ -98,7 +98,8 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         struct FinishedLabel { std::size_t id; double cost, rc; };
         std::vector<FinishedLabel> negativeLabels;
         std::vector<double> lmPenalties;
-        struct LmVisit { std::size_t cut; bool base; };
+        std::vector<int> lmDenominators;
+        struct LmVisit { std::size_t cut; int multiplier; };
         std::vector<std::vector<LmVisit>> lmVisits;
         unsigned char residue(const Label& label,std::size_t cut) const;
         // Compiled per-start rules. RF external truth is constant (-1=true,-2=false).

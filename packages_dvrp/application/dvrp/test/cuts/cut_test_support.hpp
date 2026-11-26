@@ -41,12 +41,15 @@ inline int oracleCut(const StageRoute& r,const CutState& state,const RouteOpt::C
     for(int i:c.customers)base.insert(state.data->stage.customers.at(i-1).id);
     for(int i:c.memory)memory.insert(state.data->stage.customers.at(i-1).id);
     if(c.family==RouteOpt::Cuts::CutFamily::Rcc)return internal(r,{base.begin(),base.end()});
+    std::map<int,int> weights;
+    for(std::size_t j=0;j<c.customers.size();++j)
+        weights[state.data->stage.customers.at(c.customers[j]-1).id]=c.multipliers.empty()?1:c.multipliers.at(j);
     int segment=0,total=0;
     for(int id:r.customerSequence) {
-        if(!memory.contains(id)){total+=segment/2;segment=0;}
-        else segment+=base.contains(id);
+        if(!memory.contains(id)){total+=segment/c.denominator;segment=0;}
+        else if(auto it=weights.find(id);it!=weights.end())segment+=it->second;
     }
-    return total+segment/2;
+    return total+segment/c.denominator;
 }
 inline double mixedRc(const EnumeratedRoute& r,const RmpDuals& d) {
     double rc=NgOracle::rc(r,d);
@@ -59,6 +62,21 @@ inline std::vector<RouteOpt::Cuts::LmSrcSpec> lmSpecs(const StageProblem& s,int 
         std::set<int> memory(base.begin(),base.end());
         for(std::size_t j=0;j<s.customers.size();++j)if((j+variant)%3==0)memory.insert(s.customers[j].id);
         out.push_back({base,{memory.begin(),memory.end()}});
+    }
+    return out;
+}
+inline std::vector<RouteOpt::Cuts::LmSrcSpec> rank1Specs(const StageProblem& s,int variant=0) {
+    auto out=lmSpecs(s,variant);
+    // Literal independent default table, not the production catalogue helper.
+    const std::vector<std::pair<std::vector<int>,int>> plans{
+        {{2,1,1,1},3},{{1,1,1,1,1},2},{{1,1,1,1,1},3},{{2,2,2,1,1},3},
+        {{3,3,2,2,1},4},{{2,2,1,1,1},4},{{3,1,1,1,1},4},{{3,2,2,1,1},5}};
+    for(const auto& set:allSets(s))for(auto [weights,d]:plans)if(set.size()==weights.size()) {
+        std::rotate(weights.begin(),weights.begin()+variant%weights.size(),weights.end());
+        std::vector<int> memory=set;
+        if(variant%2){memory.clear();for(const auto& c:s.customers)memory.push_back(c.id);}
+        out.push_back({set,memory,weights,d});
+        if(set.size()==4){std::reverse(weights.begin(),weights.end());out.push_back({set,memory,weights,d});}
     }
     return out;
 }

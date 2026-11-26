@@ -1,0 +1,18 @@
+cmake_minimum_required(VERSION 3.20)
+project(dvrp_lm_replay LANGUAGES CXX)
+set(CMAKE_CXX_STANDARD 20)
+set(SOURCE_ROOT "" CACHE PATH "Current or frozen repository source root")
+if(NOT EXISTS "${SOURCE_ROOT}/packages_dvrp/rank1_cuts/src/lm_src_controller.cpp")
+  message(FATAL_ERROR "SOURCE_ROOT must contain the frozen/current packages_dvrp tree")
+endif()
+add_executable(lm_replay replay.cpp "${SOURCE_ROOT}/packages_dvrp/rank1_cuts/src/lm_src_controller.cpp")
+file(READ "${SOURCE_ROOT}/packages_dvrp/common/cuts/include/cut_data.hpp" cut_contract)
+if(cut_contract MATCHES "maxBaseSize")
+  target_compile_definitions(lm_replay PRIVATE RANK1_WEIGHTED_REPLAY)
+endif()
+target_include_directories(lm_replay PRIVATE
+  "${SOURCE_ROOT}/packages_dvrp/common/cuts/include"
+  "${SOURCE_ROOT}/packages_dvrp/rank1_cuts/include")
+if(MSVC)
+  target_compile_options(lm_replay PRIVATE /utf-8)
+endif()
