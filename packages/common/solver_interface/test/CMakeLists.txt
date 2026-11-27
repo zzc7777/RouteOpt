@@ -20,3 +20,30 @@ add_executable(final_mip_flow_test final_mip_flow_test.cpp
 target_include_directories(final_mip_flow_test PRIVATE doubles ../include ${CPLEX_INCLUDE_DIRS})
 target_compile_definitions(final_mip_flow_test PRIVATE SOLVER_TYPE=1 NOMINMAX WIN32_LEAN_AND_MEAN)
 add_test(NAME cplex_mip_finalization COMMAND final_mip_flow_test)
+
+# Compile the actual production method in a narrow real-CPLEX fixture. Do not
+# maintain a second copy of its buffer handling in the regression test.
+set(ROUTEOPT_BRANCH_HEADER
+    "${CMAKE_CURRENT_LIST_DIR}/../../../application/cvrp/src/main/include/call_branching.hpp"
+    CACHE FILEPATH "Production branching header (override only for old-code regression checks)")
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${ROUTEOPT_BRANCH_HEADER}")
+file(READ "${ROUTEOPT_BRANCH_HEADER}" branch_source)
+string(FIND "${branch_source}" "inline void BbNode::obtainColIdxNotAllowByEdge(" method_begin)
+string(FIND "${branch_source}" "inline std::unordered_map<std::pair<int, int>, double, PairHasher>" method_end)
+if(method_begin LESS 0 OR method_end LESS_EQUAL method_begin)
+    message(FATAL_ERROR "Cannot locate production branching method; update the test extraction")
+endif()
+math(EXPR method_length "${method_end} - ${method_begin}")
+string(SUBSTRING "${branch_source}" ${method_begin} ${method_length} branch_method)
+file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/branch_rows_method.inc" "${branch_method}")
+add_executable(cplex_branch_rows_test cplex_branch_rows_test.cpp ../src/solver_cplex.cpp)
+target_include_directories(cplex_branch_rows_test PRIVATE
+    ../include ${CPLEX_INCLUDE_DIRS} "${CMAKE_CURRENT_BINARY_DIR}")
+target_compile_definitions(cplex_branch_rows_test PRIVATE SOLVER_TYPE=1 NOMINMAX WIN32_LEAN_AND_MEAN)
+target_link_libraries(cplex_branch_rows_test PRIVATE ${CPLEX_LIBRARIES})
+if(UNIX)
+    target_link_libraries(cplex_branch_rows_test PRIVATE pthread dl m)
+endif()
+foreach(case growing shrinking depot empty empty_first repeat)
+    add_test(NAME cplex_branch_rows_${case} COMMAND cplex_branch_rows_test ${case})
+endforeach()

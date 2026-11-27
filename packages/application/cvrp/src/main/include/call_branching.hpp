@@ -300,7 +300,9 @@ namespace RouteOpt::Application::CVRP {
 
         std::unordered_set<int> st_;
         st_.reserve(num_col);
-        int nz;
+        // CPLEX uses nz as input capacity and then overwrites it with the
+        // number read. A single row fits in the num_col-sized buffers above.
+        int nz = num_col;
         if (ai != 0) {
             SAFE_SOLVER(solver.getConstraints(&nz,
                 beg.data(),
@@ -310,6 +312,7 @@ namespace RouteOpt::Application::CVRP {
                 1))
             st_.insert(ind.begin(), ind.begin() + nz);
         }
+        nz = num_col; // Reset capacity; the previous row may have fewer entries.
         SAFE_SOLVER(solver.getConstraints(&nz,
             beg.data(),
             ind.data(),

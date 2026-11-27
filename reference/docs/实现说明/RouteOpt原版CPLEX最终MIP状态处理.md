@@ -2,7 +2,9 @@
 
 > 状态：已完成（CPLEX 专项修复通过；R204 限时未完成风险保留）
 >
-> 最后更新：2026-11-15；修复前基线：`4b5b580`。
+> 最后更新：2026-11-27；最终MIP修复前基线：`4b5b580`。
+
+本文第1—5节保留2026-11-15最终MIP修复的证据；第6节另记录2026-11-27用户授权的分支读行修复。两者是不同的CPLEX接口问题，不混用测试结论。
 
 ## 1. 修复范围
 
@@ -110,3 +112,63 @@ python packages/common/solver_interface/test/run_static_regression.py --output b
 - 未完成最终 MIP 的处理是安全停止，不是可恢复 checkpoint；不会把二进制模型直接交回 LP 重优化。退出时由进程释放资源。
 - 不改变全局计时架构，不保证旧程序在所有长调用中立即响应总时限；R204 仍使用外部硬截止。
 - 旧版 1262.2 的最优声明已被推翻，不应继续用作 RC201 的正确性或耗时基准。历史诊断日志保留原样，不覆盖它们。
+
+## 6. 枚举后分支读取约束的容量修复（2026-11-27）
+
+### 6.1 范围与实际方法
+
+`routeopt-baseline-02` 的 R202 在枚举后分支退出，错误来自第二次 `getConstraints`，CPLEX返回1810，没有最终解块；不能把中间UB当最终核查结果。上游初始`4c69d04`和在线核对的`main/c3f943f`均有此缺陷，本地CPLEX编译适配没有引入它。
+
+生产只修改 [call_branching.hpp](../../../packages/application/cvrp/src/main/include/call_branching.hpp) 中的 `BbNode::obtainColIdxNotAllowByEdge`：首次和第二次单行读取前均将 `nz` 设置为真实数组容量 `num_col`。
+
+```text
+枚举后的正向分支 → obtainColIdxNotAllowByEdge(edge)
+  → obtainBrcMap：取得已有的边—列关系（未修改）
+  → getNumCol：确定当前模型列数，创建本地索引/系数数组
+  → 每次 getConstraints 前重设 nz=num_col
+  → 将实际读出的两行非零列号取并集，再排除使用该边的列
+  → 返回需删除的列号；原下游分支/删列流程不变
+```
+
+输入仍是节点模型和边，输出仍是列号集合。模型由节点持有，数组只在本次方法调用内存在，不改变接口、LP系数、分支含义、ng、cuts、预算或CLI。DVRP、Java和实例不修改。
+
+CPLEX封装的`nz`是输入/输出复用：调用前为可用容量，调用后为实际非零数。假设数组能装5项，第一行读出2项，则下一次仍必须传容量5，不能沿用2。即使第一次初始化正确，只漏掉第二次重设仍会失败。每次仅读一行，非零项最多为`num_col`，因此该容量足够；Gurobi只将此参数用作输出，本轮没有修改后端封装。
+
+### 6.2 专项测试与复现
+
+新增 [cplex_branch_rows_test.cpp](../../../packages/common/solver_interface/test/cplex_branch_rows_test.cpp)，扩展同目录CMake。CMake从生产头文件提取**真实方法原文**到构建目录编译，避免测试维护另一份修复逻辑；真实CPLEX模型有非零项数量为2、5、0、1的四行。边列映射由测试预设，`obtainBrcMap`为空替身，因此本单测不验证路径统计；完整实例负责覆盖调用链。
+
+- 旧代码：新增6项全部失败，本轮返回1207；原R202的1810日志仍保留，不要求错误码完全相同。
+- 仅初始化第一次、去掉第二次重设的隔离变异版：两项定向测试仍失败，均在第二次读取。
+- 完整修复：Release/Debug各15/15通过（原9项＋新6项），包括车场、空行、读行数量增减及600次重复调用；原LP/MIP状态测试未回退。
+- 基线工具37项单测实际通过；未重跑DVRP全量算法测试，不宣称审计了所有solver接口。
+
+```powershell
+cmake -S packages/common/solver_interface/test -B build/cplex-branch-rows-fix-20261127/tests "-DCPLEX_ROOT=D:/Applications/Development Tools/CPLEX_Studio221/cplex"
+cmake --build build/cplex-branch-rows-fix-20261127/tests --config Release
+ctest --test-dir build/cplex-branch-rows-fix-20261127/tests -C Release --output-on-failure
+cmake --build build/cplex-branch-rows-fix-20261127/tests --config Debug
+ctest --test-dir build/cplex-branch-rows-fix-20261127/tests -C Debug --output-on-failure
+```
+
+运行时须能找到CPLEX DLL；本轮将安装目录的`cplex/bin/x64_win64`加入子进程PATH，没有修改全局环境。
+
+### 6.3 完整实例与基线边界
+
+完整实例回归已在独立目录`build/cplex-branch-rows-fix-20261127/repaired/`完成。副本来自旧批次02，只替换授权生产头文件，复用相同构建参数和依赖；这是修复诊断版本，不伪装成正式批次续跑。Release、CPLEX、单线程、不带`-u`，串行运行，每例最多300秒，R204按既有约定外部180秒截止。
+
+| 实例 | 状态 | 墙钟秒 | UB / LB | 最终路线核查 |
+| --- | --- | --- | --- | --- |
+| R202 | Optimal | 128.153 | 1029.6 / 1029.6 | 两套独立核查通过，与参考一致 |
+| C101 | Optimal | 0.695 | 827.3 / 827.3 | 两套独立核查通过，与参考一致 |
+| RC201 | Optimal | 12.703 | 1261.8 / 1261.8 | 两套独立核查通过，与参考一致 |
+| C204 | Optimal | 97.967 | 588.1 / 588.1 | 两套独立核查通过，与参考一致 |
+| R204 | ExternalTimeLimit | 180.304 | 无最终输出 | 未完成，无最终路线，不计通过 |
+
+R202不再出现原批次的读行错误。已完成实例同时通过基线工具路线审计及整数十分位距离/时间传播核查；这仍是单次回归，不是三轮正式性能基线，也不构成所有实例正确性的证明。未运行Gurobi/MindOpt回归，R204既有未完成风险保留。
+
+证据根目录为`build/cplex-branch-rows-fix-20261127/`：`old-code-tests.log`、`missing-reset-tests.log`保留修复前及缺少第二次重设的失败；`release-tests.log`、`debug-tests.log`保存专项测试；`repaired/regression-results.json`保存全部回归结果，`repaired/runs/<实例>/`保存命令和原始日志，`repaired/revision.json`、`frozen.json`保存来源和哈希。
+
+最终`protection-result.json`核对4,382个既有源码/参考文件，只有授权的`call_branching.hpp`变化；测试CMake在该快照前已编辑，其差异另由Git审阅。旧批次01的2,698个、02的2,842个冻结/控制/日志文件均无变化，诊断副本冻结后也无变化。不将文档和新增测试排除在此次交付之外，也不宣称整个工作区无变化。
+
+正式工具拒绝未提交的`packages/`修改是预期保护，本次没有放宽该检查。旧01/02批次的manifest、程序、日志和结果均须原样保留；修复版正式基线需要先提交，再使用新输出目录。验证结束后，用户另行授权将本修复、测试和说明单独本地提交，不push；不自动重跑56例，也不抹去旧R202失败。最终提交状态以Git为准。
