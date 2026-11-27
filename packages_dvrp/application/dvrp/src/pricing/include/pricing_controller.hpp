@@ -8,6 +8,7 @@
 
 namespace RouteOpt::Application::DVRP {
     enum class PricingBackend { PlainLabeling, BucketGraph };
+    enum class PricingDirection { Forward, Bidirectional };
     enum class PricingLevel { Light, Heavy, Exact };
     enum class PricingStatus { Complete, TimeLimit, ResourceLimit, Error, HeuristicFinished, HeuristicLimit };
     struct PricingOptions {
@@ -20,6 +21,10 @@ namespace RouteOpt::Application::DVRP {
         std::size_t maxGraphNodes{100000};
         std::size_t maxGraphArcs{5000000}; // Successor + dependency/transpose adjacency entries.
         PricingLevel level{PricingLevel::Exact};
+        PricingDirection direction{PricingDirection::Forward}; // Exact only; heuristics stay forward.
+        bool shareBackwardLabels{true};
+        double meetingFraction{0.5};
+        bool balanceBidirectional{true};
         double heuristicTimeLimitSeconds{0.25}; // Soft elapsed-call quota checked during search; recovery uses hard deadline.
         std::size_t heuristicMaxLabels{5000}; // Per start. Exact ignores both soft quotas.
     };
@@ -39,6 +44,9 @@ namespace RouteOpt::Application::DVRP {
         std::size_t sccPasses{}, crossBinExtensions{}, crossBinDominated{};
         std::size_t graphBuilds{}, graphCacheHits{};
         double graphBuildSeconds{}, searchSeconds{};
+        std::size_t forwardLabels{}, backwardLabels{}, backwardGroups{}, backwardReuseStarts{};
+        std::size_t joinChecks{}, feasibleJoins{};
+        double forwardSeconds{}, backwardSeconds{}, joinSeconds{}, meetingPoint{};
     };
     struct PricingResult {
         std::size_t stageId{}, modelRevision{};
@@ -55,6 +63,7 @@ namespace RouteOpt::Application::DVRP {
         BranchContext context;
         OptimizationStamp stamp;
         PricingLevel level{PricingLevel::Exact}; // Only Complete + Exact may carry starts/minima.
+        PricingDirection direction{PricingDirection::Forward}; // Actual search direction.
         std::shared_ptr<const CutState> cuts;
     };
     class DVRP_PricingController {

@@ -122,6 +122,7 @@ namespace RouteOpt::Application::DVRP {
                                    const PricingResult& p, PricingBackend backend) {
             validateLp(s,lp);
             require(p.status==PricingStatus::Complete && p.level==PricingLevel::Exact,"incomplete/heuristic pricing cannot supply a certificate");
+            require(p.direction==PricingDirection::Forward || p.direction==PricingDirection::Bidirectional,"unknown exact pricing direction");
             require(p.stageId==lp.stageId && p.modelRevision==lp.modelRevision && p.phase==lp.phase
                     && p.backend==backend && p.context==lp.context && p.stamp==lp.stamp && p.cuts==lp.cuts,"pricing context/backend mismatch");
             std::set<int> expected{0}, actual, witnessed;
@@ -158,6 +159,7 @@ namespace RouteOpt::Application::DVRP {
         void validateHeuristicResult(const StageProblem& s,const RmpLpResult& lp,const PricingResult& p,PricingBackend backend) {
             validateLp(s,lp);
             require((p.level==PricingLevel::Light||p.level==PricingLevel::Heavy) && p.starts.empty(),"heuristic published exact evidence");
+            require(p.direction==PricingDirection::Forward,"heuristic direction mismatch");
             require(p.status==PricingStatus::HeuristicFinished||p.status==PricingStatus::HeuristicLimit,"invalid heuristic status");
             require(p.stageId==lp.stageId&&p.modelRevision==lp.modelRevision&&p.phase==lp.phase&&p.context==lp.context&&p.backend==backend&&p.stamp==lp.stamp&&p.cuts==lp.cuts,"heuristic context mismatch");
             std::set<std::pair<int,std::vector<int>>> seen;
@@ -258,6 +260,7 @@ namespace RouteOpt::Application::DVRP {
                                   StageSolveSession* shared,const NodeState* node) {
         const auto began=Clock::now();
         RootCgResult result; result.stageId=s.stageId; result.backend=o.pricing.backend;
+        result.direction=o.pricing.direction;
         auto elapsed=[&]{return std::chrono::duration<double>(Clock::now()-began).count();};
         auto remaining=[&] {
             const double left=RootCgDetail::remainingTime(o.timeLimitSeconds,elapsed());
@@ -271,6 +274,11 @@ namespace RouteOpt::Application::DVRP {
             validateCutOptions(o.cuts);
             require(o.cuts.mode==CutMode::Off || result.context.strategy!=BranchStrategy::RyanFoster,"RF + cuts is not supported");
             require(o.pricing.level==PricingLevel::Exact,"CG exact fallback must use Exact pricing options");
+            require(o.pricing.direction==PricingDirection::Forward || o.pricing.direction==PricingDirection::Bidirectional,"unknown pricing direction");
+            if(o.pricing.direction==PricingDirection::Bidirectional) {
+                require(result.context.strategy!=BranchStrategy::RyanFoster,"RF + bidirectional pricing is not supported");
+                require(std::isfinite(o.pricing.meetingFraction)&&o.pricing.meetingFraction>=0&&o.pricing.meetingFraction<=1,"invalid meeting fraction");
+            }
             if(o.useHeuristicPricing){nonnegative(o.lightTimeLimitSeconds);nonnegative(o.heavyTimeLimitSeconds);}
             require(o.pricing.backend==PricingBackend::PlainLabeling || o.pricing.backend==PricingBackend::BucketGraph,
                     "unknown pricing backend");
@@ -370,6 +378,8 @@ namespace RouteOpt::Application::DVRP {
                 log.pricingTimeLimit=po.timeLimitSeconds;
                 const auto p=pricing.price(*lp.duals,po);
                 log.pricingStatus=p.status; log.pricingSeconds=p.seconds;
+                log.pricingDirection=p.direction;
+                require(p.direction==(level==PricingLevel::Exact?po.direction:PricingDirection::Forward),"actual pricing direction mismatch");
                 log.pricingStatistics=p.statistics;
                 remaining();
                 if(level!=PricingLevel::Exact && (p.status==PricingStatus::HeuristicFinished||p.status==PricingStatus::HeuristicLimit)) {

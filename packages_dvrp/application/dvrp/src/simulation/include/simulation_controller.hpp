@@ -13,6 +13,7 @@ struct StageBpSummary {
     std::size_t stageId{};
     BranchStrategy strategy{BranchStrategy::None};
     PricingBackend backend{PricingBackend::PlainLabeling};
+    PricingDirection direction{PricingDirection::Forward};
     BpStatus status{BpStatus::Error};
     bool accepted{}; // Plans accepted, NOT a claim that all future travel occurred.
     std::optional<IntegerWitness> incumbent;

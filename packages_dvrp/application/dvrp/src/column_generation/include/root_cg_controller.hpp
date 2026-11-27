@@ -80,6 +80,7 @@ namespace RouteOpt::Application::DVRP {
         std::size_t nodeId{};
         std::optional<PricingStatistics> pricingStatistics; // Empty when pricing was not called.
         PricingLevel pricingLevel{PricingLevel::Exact};
+        PricingDirection pricingDirection{PricingDirection::Forward};
         std::size_t ngMaxNeighborhood{}, ngPositiveRepeatedColumns{}, ngBranchRows{};
         RmpReadStatistics rmpData;
         double registrationSeconds{}, snapshotSeconds{};
@@ -88,6 +89,7 @@ namespace RouteOpt::Application::DVRP {
     struct RootCgResult {
         std::size_t stageId{};
         PricingBackend backend{PricingBackend::PlainLabeling};
+        PricingDirection direction{PricingDirection::Forward};
         RootCgStatus status{RootCgStatus::Error};
         std::optional<RootCgSnapshot> snapshot;
         std::vector<RootCgIteration> iterations;

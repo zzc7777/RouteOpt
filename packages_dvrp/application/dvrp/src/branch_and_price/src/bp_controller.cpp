@@ -40,6 +40,11 @@ void accumulate(PricingStatistics& a,const PricingStatistics& b) {
     add(a.bucketNodes,b.bucketNodes); add(a.bucketArcs,b.bucketArcs); add(a.dependencyArcs,b.dependencyArcs);
     add(a.sccPasses,b.sccPasses); add(a.crossBinExtensions,b.crossBinExtensions); add(a.crossBinDominated,b.crossBinDominated);
     add(a.graphBuilds,b.graphBuilds);add(a.graphCacheHits,b.graphCacheHits);
+    add(a.forwardLabels,b.forwardLabels);add(a.backwardLabels,b.backwardLabels);
+    add(a.backwardGroups,b.backwardGroups);add(a.backwardReuseStarts,b.backwardReuseStarts);
+    add(a.joinChecks,b.joinChecks);add(a.feasibleJoins,b.feasibleJoins);
+    a.forwardSeconds=finite(a.forwardSeconds+b.forwardSeconds);a.backwardSeconds=finite(a.backwardSeconds+b.backwardSeconds);
+    a.joinSeconds=finite(a.joinSeconds+b.joinSeconds);a.meetingPoint=b.meetingPoint;
     a.graphBuildSeconds=finite(a.graphBuildSeconds+b.graphBuildSeconds); a.searchSeconds=finite(a.searchSeconds+b.searchSeconds);
 }
 bool sameVariable(BranchDecision a,BranchDecision b) {
@@ -58,6 +63,7 @@ void infeasibilityCertificate(const StageProblem& s,const RootCgResult& r) {
 BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) const {
     const auto began=Clock::now(); BpResult result;
     result.stageId=s.stageId; result.strategy=o.strategy; result.backend=o.nodeCg.pricing.backend;
+    result.direction=o.nodeCg.pricing.direction;
     result.absoluteGapTolerance=o.nodeCg.absoluteGapTolerance; result.relativeGapTolerance=o.nodeCg.relativeGapTolerance;
     std::optional<Tree> tree;
     std::unique_ptr<StageSolveSession> session;
@@ -85,6 +91,11 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
         nonnegative(o.nodeCg.absoluteGapTolerance); nonnegative(o.nodeCg.relativeGapTolerance);
         require(o.strategy==BranchStrategy::RyanFoster||isArcStrategy(o.strategy),"choose RF or a supported arc strategy");
         require(!o.nodeCg.ng.enabled || isArcStrategy(o.strategy),"RF + ng is not supported");
+        require(result.direction==PricingDirection::Forward || result.direction==PricingDirection::Bidirectional,"unknown pricing direction");
+        if(result.direction==PricingDirection::Bidirectional) {
+            require(isArcStrategy(o.strategy),"RF + bidirectional pricing is not supported");
+            require(std::isfinite(o.nodeCg.pricing.meetingFraction)&&o.nodeCg.pricing.meetingFraction>=0&&o.nodeCg.pricing.meetingFraction<=1,"invalid meeting fraction");
+        }
         require(o.nodeCg.manualRccSets.empty() && !o.nodeCg.rmp.cuts,"BP owns cut state; configure nodeCg.cuts instead of manual cuts");
         require(o.nodeCg.cuts.mode==CutMode::Off || isArcStrategy(o.strategy),"RF + cuts is not supported");
         require(result.backend==PricingBackend::PlainLabeling||result.backend==PricingBackend::BucketGraph,"unknown pricing backend");
@@ -135,7 +146,7 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
                     else {++result.exactPricingCalls;result.exactPricingSeconds+=it.pricingSeconds;}
                 }
             }
-            require(cg.stageId==s.stageId&&cg.context==node.payload.context&&cg.backend==result.backend,"node CG identity mismatch");
+            require(cg.stageId==s.stageId&&cg.context==node.payload.context&&cg.backend==result.backend&&cg.direction==result.direction,"node CG identity mismatch");
             if(cg.retainedLowerBound)tree->updateActiveBound(*cg.retainedLowerBound);
             remaining();
             if(cg.status==RootCgStatus::LpInfeasible) {

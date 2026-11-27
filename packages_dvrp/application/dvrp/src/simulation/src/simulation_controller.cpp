@@ -87,6 +87,7 @@ void stageLog(std::ostream* log, const StageProblem& s, std::optional<double> ne
 }
 StageBpSummary summarize(const BpResult& b) {
     StageBpSummary s; s.stageId=b.stageId; s.strategy=b.strategy; s.backend=b.backend; s.status=b.status;
+    s.direction=b.direction;
     s.incumbent=b.incumbent; s.lowerBound=b.lowerBound; s.upperBound=b.upperBound;
     s.totalLowerBound=b.totalLowerBound; s.totalUpperBound=b.totalUpperBound;
     s.absoluteGap=b.absoluteGap; s.relativeGap=b.relativeGap;
@@ -115,6 +116,11 @@ void solveLog(std::ostream* log, const BpResult& b, bool accepted) {
         << " dependency_arcs=" << p.dependencyArcs << " scc_passes=" << p.sccPasses
         << " cross_bin_extensions=" << p.crossBinExtensions << " cross_bin_dominated=" << p.crossBinDominated
         << " graph_seconds=" << p.graphBuildSeconds << " search_seconds=" << p.searchSeconds
+        << " pricing_direction=" << (b.direction==PricingDirection::Bidirectional?"bidirectional":"forward")
+        << " forward_labels=" << p.forwardLabels << " backward_labels=" << p.backwardLabels
+        << " backward_groups=" << p.backwardGroups << " backward_reuse_starts=" << p.backwardReuseStarts
+        << " join_checks=" << p.joinChecks << " feasible_joins=" << p.feasibleJoins
+        << " forward_seconds=" << p.forwardSeconds << " backward_seconds=" << p.backwardSeconds << " join_seconds=" << p.joinSeconds
         << " graph_builds=" << p.graphBuilds << " cache_hits=" << p.graphCacheHits
         << " inherited_columns=" << b.inheritedColumns << " catalog_routes=" << b.catalogRoutes
         << " cg_iterations=" << b.cgIterations << " added_columns=" << b.addedColumns
@@ -197,7 +203,7 @@ SimulationResult SimulationDetail::runWithSolver(DynamicController dynamic, cons
             bp = solve(*stage,fixedOptions);
             result.solves.push_back(summarize(*bp));
             require(bp->stageId==stage->stageId && bp->strategy==fixedOptions.strategy
-                    && bp->backend==fixedOptions.nodeCg.pricing.backend,"BP result identity mismatch");
+                    && bp->backend==fixedOptions.nodeCg.pricing.backend && bp->direction==fixedOptions.nodeCg.pricing.direction,"BP result identity mismatch");
             const auto solution = toStageSolution(*bp); validateConversion(*bp,solution);
             auto pending = dynamic;
             pending.acceptSolution(solution);

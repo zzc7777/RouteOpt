@@ -45,6 +45,8 @@ set(DVRP_PRICING_SOURCES
     ${DVRP_PRICING_DIR}/src/pricing_controller.cpp
     ${DVRP_PRICING_DIR}/src/labeling_common.cpp
     ${DVRP_PRICING_DIR}/src/labeling_plain.cpp
+    ${DVRP_PRICING_DIR}/src/labeling_backward.cpp
+    ${DVRP_PRICING_DIR}/src/labeling_bidirectional.cpp
     ${DVRP_PRICING_DIR}/src/bucket_graph.cpp
     ${DVRP_PRICING_DIR}/src/labeling_bucket.cpp)
 
@@ -179,6 +181,20 @@ if (DVRP_BUILD_PRICING_TESTS)
     endforeach()
     add_executable(dvrp_pricing_test test/pricing/pricing_test.cpp ${DVRP_PRICING_SOURCES}
         test/stage_reference/stage_route_enumerator.cpp ${DVRP_DYNAMIC_SOURCE})
+    add_executable(dvrp_bidirectional_test test/pricing/bidirectional_test.cpp ${DVRP_PRICING_SOURCES}
+        test/stage_reference/stage_route_enumerator.cpp ${DVRP_DYNAMIC_SOURCE})
+    target_include_directories(dvrp_bidirectional_test PRIVATE ${DVRP_PRICING_DIR}/include src/node/include
+        test/stage_reference ${DVRP_DYNAMIC_INCLUDE_DIR} ${ROUTEOPT_CONFIG_INCLUDE_DIR})
+    if(MSVC)
+        target_compile_options(dvrp_bidirectional_test PRIVATE /utf-8)
+    endif()
+    foreach(case fixtures random sharing limits boundaries)
+        add_test(NAME dvrp_bidirectional_${case} COMMAND dvrp_bidirectional_test ${case})
+        set_tests_properties(dvrp_bidirectional_${case} PROPERTIES TIMEOUT 1200)
+        if(CMAKE_CXX_FLAGS MATCHES "fsanitize=address")
+            set_tests_properties(dvrp_bidirectional_${case} PROPERTIES TIMEOUT 3600)
+        endif()
+    endforeach()
     add_executable(dvrp_layered_pricing_test test/pricing/layered_pricing_test.cpp ${DVRP_PRICING_SOURCES} ${DVRP_DYNAMIC_SOURCE})
     target_include_directories(dvrp_layered_pricing_test PRIVATE ${DVRP_PRICING_DIR}/include src/node/include ${DVRP_DYNAMIC_INCLUDE_DIR} ${ROUTEOPT_CONFIG_INCLUDE_DIR})
     if(MSVC)
@@ -331,7 +347,7 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
                 add_test(NAME dvrp_simulation_${case} COMMAND dvrp_simulation_test ${case})
                 set_tests_properties(dvrp_simulation_${case} PROPERTIES TIMEOUT 300)
             endforeach ()
-            foreach (case success help arguments input infeasible limits)
+            foreach (case success help arguments input infeasible limits bidirectional)
                 add_test(NAME dvrp_solve_cli_${case} COMMAND ${CMAKE_COMMAND}
                     "-DPROGRAM=$<TARGET_FILE:dvrp_solve>" "-DCASE=${case}"
                     "-DFIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/test/simulation/fixtures"
@@ -355,6 +371,16 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
         get_target_property(_bp_sources dvrp_bp_solver_test SOURCES)
         list(REMOVE_ITEM _bp_sources test/branch_and_price/bp_solver_test.cpp)
         get_target_property(_bp_includes dvrp_bp_solver_test INCLUDE_DIRECTORIES)
+        add_executable(dvrp_bidirectional_solver_test test/pricing/bidirectional_solver_test.cpp ${_bp_sources} src/simulation/src/simulation_controller.cpp)
+        target_include_directories(dvrp_bidirectional_solver_test PRIVATE ${_bp_includes} src/simulation/include)
+        configure_dvrp_solver_test(dvrp_bidirectional_solver_test)
+        foreach(case fixtures random dynamic limits restricted)
+            add_test(NAME dvrp_bidirectional_solver_${case} COMMAND dvrp_bidirectional_solver_test ${case})
+            set_tests_properties(dvrp_bidirectional_solver_${case} PROPERTIES TIMEOUT 1200)
+            if(CMAKE_CXX_FLAGS MATCHES "fsanitize=address")
+                set_tests_properties(dvrp_bidirectional_solver_${case} PROPERTIES TIMEOUT 3600)
+            endif()
+        endforeach()
         add_executable(dvrp_cut_bp_test test/cuts/cut_bp_test.cpp ${_bp_sources} src/simulation/src/simulation_controller.cpp)
         target_include_directories(dvrp_cut_bp_test PRIVATE ${_bp_includes} src/simulation/include)
         configure_dvrp_solver_test(dvrp_cut_bp_test)

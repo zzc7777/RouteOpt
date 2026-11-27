@@ -63,7 +63,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         }
     }
     Work::Work(const PreparedStage& p,const StartSpec& k,const RmpDuals& d,const Budget& b,PricingStatistics& st,
-               SearchWorkspace* memory,const RoundCosts* preparedCosts)
+               SearchWorkspace* memory,const RoundCosts* preparedCosts,bool seedSource)
         :data(p),start(k),duals(d),budget(b),stats(st),weight(d.phase==RmpPhase::Cost?1.:0.),
          sourceDistances(p.shared->sourceDistances.at(k.startKey)),
          ownedCosts(preparedCosts?std::nullopt:std::optional<RoundCosts>{std::in_place,p,d,b}),
@@ -141,7 +141,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         }
         Label source;source.time=k.startTime;
         source.rc=k.kind==StartKind::External ? -d.externalStarts.at(k.startKey):0;
-        retain(source);
+        if(seedSource)retain(source);
     }
     double Work::arc(int from,int to) const {
         return from==0?sourceDistances.at(to):data.distances.at(from).at(to);
@@ -187,7 +187,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         const double begin=std::max(checked(previous.time+length),c.readyTime);
         const double time=checked(begin+c.serviceTime);
         if(load>start.remainingCapacity+TOLERANCE || begin>c.dueDate+TOLERANCE
-            || time>data.stage.returnDepot.deadline+TOLERANCE)return {};
+            || time>data.stage.returnDepot.deadline+TOLERANCE || time>forwardLimit)return {};
         Label next;next.visits=previous.visits+1;next.vertex=j;next.pendingNext=pending;next.time=time;next.load=load;
         next.cost=checked(previous.cost+length);
         next.rc=checked(checked(previous.rc+weight*length)-costs.customers[j]-branchDual(previous.vertex,j));
@@ -237,7 +237,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
     }
     std::size_t Work::retain(Label l) {
         budget.checkSearch();
-        if(labels.size()>=budget.options.maxLabels)
+        if(otherRetainedLabels>=budget.options.maxLabels || labels.size()>=budget.options.maxLabels-otherRetainedLabels)
             throw Interrupted{PricingStatus::ResourceLimit,"retained label budget exceeded"};
         if(budget.options.level!=PricingLevel::Exact && labels.size()>=budget.options.heuristicMaxLabels)
             throw HeuristicQuotaReached{};
@@ -249,7 +249,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             l.lmState=id;
         }
         labels.push_back(std::move(l));++stats.generatedLabels;
-        stats.peakRetainedLabels=std::max(stats.peakRetainedLabels,labels.size());
+        stats.peakRetainedLabels=std::max(stats.peakRetainedLabels,labels.size()+otherRetainedLabels);
         return id;
     }
     std::optional<std::size_t> Work::insert(std::vector<std::size_t>& list,Label next) {
@@ -286,6 +286,12 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             witness.route.customerSequence.push_back(data.stage.customers.at(labels[id].vertex-1).id);
         }
         std::reverse(witness.route.customerSequence.begin(),witness.route.customerSequence.end());
+        return validateSequence(std::move(witness.route),expectedCost,expectedRc);
+    }
+    PricedRoute Work::validateSequence(StageRoute route,double expectedCost,double expectedRc) const {
+        PricedRoute witness;witness.route=std::move(route);
+        require(witness.route.startKey==start.startKey,"recovered route belongs to another start");
+        require(start.kind==StartKind::External || !witness.route.customerSequence.empty(),"empty origin route");
         require(data.ng?ngRouteAllowed(witness.route,*data.ng,data.context):routeAllowed(witness.route,data.context),"recovered route violates branches");
         // Re-evaluate the recovered route; do not expose an unchecked predecessor chain.
         std::set<int> seen;double time=start.startTime,load=0,cost=0,dualSum=0;

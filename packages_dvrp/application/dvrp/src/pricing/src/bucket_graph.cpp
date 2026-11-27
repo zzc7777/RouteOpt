@@ -56,16 +56,19 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             return ordered;
         }
     }
-    BucketGraph buildBucketGraph(Work& w) {
+    BucketGraph buildBucketGraph(Work& w,bool backward,std::size_t usedNodes,std::size_t usedArcs) {
         Timer timer(w.stats.graphBuildSeconds);w.budget.check();
         BucketGraph g;g.customers=w.data.n();
         if(!g.customers)return g;
         const auto& o=w.budget.options;
+        if(usedNodes>o.maxGraphNodes || usedArcs>o.maxGraphArcs)
+            throw Interrupted{PricingStatus::ResourceLimit,"bidirectional graph budget exceeded"};
+        const auto nodeBudget=o.maxGraphNodes-usedNodes,arcBudget=o.maxGraphArcs-usedArcs;
         const std::size_t count=w.data.stage.returnDepot.deadline==0 ? 1:o.bucketCount;
-        if(count>o.maxGraphNodes/static_cast<std::size_t>(g.customers))
+        if(count>nodeBudget/static_cast<std::size_t>(g.customers))
             throw Interrupted{PricingStatus::ResourceLimit,"bucket node budget exceeded"};
         const std::size_t nodes=count*g.customers;
-        if(nodes && static_cast<std::size_t>(g.customers-1)>o.maxGraphArcs/nodes)
+        if(nodes && static_cast<std::size_t>(g.customers-1)>arcBudget/nodes)
             throw Interrupted{PricingStatus::ResourceLimit,"bucket arc budget exceeded"};
         g.lower.resize(count);g.buckets.resize(nodes);g.order.resize(count);g.componentRank.resize(count);
         w.stats.bucketNodes+=nodes;
@@ -73,7 +76,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         for(std::size_t b=0;b<count;++b)g.lower[b]=upper*(static_cast<double>(b)/static_cast<double>(count));
         std::size_t entries=0;
         auto reserveEntries=[&](std::size_t amount) {
-            if(amount>o.maxGraphArcs-entries)
+            if(amount>arcBudget-entries)
                 throw Interrupted{PricingStatus::ResourceLimit,"bucket/dependency adjacency budget exceeded"};
             entries+=amount;
         };
@@ -85,9 +88,16 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                 // Like RouteOpt initialization: keep all customer successors before arc fixing.
                 reserveEntries(1);g.at(i,b).bucketArcs.push_back(j);++w.stats.bucketArcs;++g.successorEntries;
                 const auto& c=w.data.stage.customers[j-1];
-                const double next=std::max(g.lower[b]+w.arc(i,j),c.readyTime)+c.serviceTime;
+                const double binUpper=b+1<count?g.lower[b+1]:upper;
+                const double next=backward
+                    ? std::min(c.dueDate+TOLERANCE+c.serviceTime,binUpper-w.data.stage.customers[i-1].serviceTime-w.arc(j,i))
+                    : std::max(g.lower[b]+w.arc(i,j),c.readyTime)+c.serviceTime;
                 if(!std::isfinite(next))throw std::runtime_error("nonfinite optimistic bucket propagation");
-                if(next<=upper && g.bin(next)==b) {
+                // Reverse optimistic propagation uses a supremum (upper boundary).
+                // It may land exactly in bin b+1 while real zero-resource moves
+                // remain inside b. Retain that dependency too, never omit an SCC edge.
+                if(next>=0 && next<=upper && (!backward || next>=c.readyTime+c.serviceTime)
+                    && (backward?next>=g.lower[b]:g.bin(next)==b)) {
                     // Lower-bound propagation is monotone: all actual same-bin extensions
                     // are represented. Extra edges only make SCCs bigger, never lose routes.
                     reserveEntries(2);graph[i].push_back(j);transpose[j].push_back(i);

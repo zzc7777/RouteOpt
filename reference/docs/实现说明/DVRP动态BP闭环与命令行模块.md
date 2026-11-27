@@ -2,7 +2,7 @@
 
 > 状态：已完成（小实例生产动态BP闭环；无大规模性能承诺）
 >
-> 最后更新：2026-11-18
+> 最后更新：2026-11-27
 >
 > 实际调用顺序见[方法导读](DVRP动态BP闭环流程与方法导读.md)，稳定边界见[设计07](../设计/M1-标准BP-DVRP/07-动态BP闭环与命令行文件与接口.md)。
 
@@ -50,6 +50,8 @@ ctest --test-dir build/dvrp-simulation -C Release --output-on-failure
 ```
 
 三事件例在0/5/15规划，时间48全部返场，实际总距离28；客户3、车辆1。换成 `--branching arc` 或 `--pricing plain` 即可运行其他组合。
+
+四种弧策略可再加 `--pricing-direction bidirectional` 使用[双向EXACT](DVRP双向精确定价模块.md)，省略或指定 `forward` 仍走单向。方向不自动开启ng/cuts，LIGHT/HEAVY仍前向；RF＋双向报参数错误2，不静默切换。
 
 可选 `--stage-seconds 60 --max-nodes 10000` 是每阶段BP预算，不是整个仿真预算；0允许作为预算边界。LP/节点CG/pricing/标签/图预算仍生效，RUN记录显示所有配置上限。未知、重复、缺失或非法参数报错；不支持-u或静默缩小输入。
 

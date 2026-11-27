@@ -13,8 +13,9 @@
 using namespace NgOracle;
 
 #ifndef DVRP_CG_DATA_BASELINE
-namespace AllocationFault { thread_local long remaining=-1; }
+namespace AllocationFault { thread_local long remaining=-1; thread_local std::size_t calls=0; }
 void* operator new(std::size_t size) {
+    ++AllocationFault::calls;
     if(AllocationFault::remaining>=0 && AllocationFault::remaining--==0) {
         AllocationFault::remaining=-1; throw std::bad_alloc{};
     }
@@ -51,6 +52,44 @@ void auditSnapshot(const StageProblem& s,const RootCgSnapshot& x) {
     if(x.bound)check(x.bound->stamp==lp.stamp && x.bound->modelRevision==lp.modelRevision,"stale snapshot bound");
 }
 #ifndef DVRP_CG_DATA_BASELINE
+void bidirectionalFaults() {
+#if defined(_MSC_VER) && defined(_DEBUG)
+    std::cout<<"Allocation injection requires Release/ASAN, not checked-iterator noexcept moves\n";
+#else
+    auto s=sample();auto data=std::make_shared<const StageData>(s);std::size_t failures=0,retries=0;
+    for(auto backend:backends)for(bool relaxed:{false,true}) {
+        auto ng=relaxed?makeNgState(data,1):nullptr;
+        RmpDuals d;d.stageId=s.stageId;d.phase=RmpPhase::Cost;d.ng=ng;d.stamp.ngRevision=ng?ng->revision:0;
+        for(const auto& c:s.customers)d.customers[c.id]=50;
+        for(const auto& k:s.externalStarts)d.externalStarts[k.startKey]=2;
+        PricingOptions o;o.backend=backend;o.direction=PricingDirection::Bidirectional;
+        o.balanceBidirectional=false;o.maxNegativeRoutesPerStart=16;
+        DVRP_PricingController reference(data,{});reference.bindNg(ng);
+        const auto began=AllocationFault::calls;const auto expected=reference.price(d,o);
+        const auto count=AllocationFault::calls-began;
+        check(expected.status==PricingStatus::Complete,expected.message);
+        for(std::size_t offset=0;offset<count;++offset) {
+            DVRP_PricingController p(data,{});p.bindNg(ng);AllocationFault::remaining=long(offset);
+            try {
+                auto r=p.price(d,o);AllocationFault::remaining=-1;
+                check(r.status==PricingStatus::ResourceLimit,"allocation failure did not stop pricing");
+                check(r.starts.empty()&&r.candidates.empty(),"partial bidirectional evidence escaped");
+            }catch(const std::bad_alloc&) {AllocationFault::remaining=-1;}
+            catch(...){AllocationFault::remaining=-1;throw;}
+            ++failures;
+            const auto retry=p.price(d,o);check(retry.status==PricingStatus::Complete,retry.message);
+            check(retry.starts.size()==expected.starts.size(),"retry lost a start");
+            for(std::size_t i=0;i<retry.starts.size();++i) {
+                check(retry.starts[i].hasFeasibleRoute==expected.starts[i].hasFeasibleRoute,"retry changed route domain");
+                if(retry.starts[i].minimumReducedCost)close(*retry.starts[i].minimumReducedCost,*expected.starts[i].minimumReducedCost);
+            }
+            ++retries;
+        }
+    }
+    check(failures>0&&failures==retries,"fault/retry loop did not run");
+    std::cout<<"BIDIRECTIONAL_FAULTS allocation_points="<<failures<<" clean_retries="<<retries<<'\n';
+#endif
+}
 void coefficients() {
     for(auto strategy:strategies)for(bool ngMode:{false,true}) {
         auto s=sample();s.originStart.remainingCapacity=10;
@@ -287,6 +326,7 @@ try{if(argc>1&&std::string(argv[1])=="dynamic")return dynamicRun(argc,argv);chec
 #ifndef DVRP_CG_DATA_BASELINE
     else if(which=="coefficients")coefficients();else if(which=="registration")registration();
     else if(which=="snapshots")snapshots();else if(which=="incremental")incremental();else if(which=="rebuild")rebuild();
+    else if(which=="bidirectional-faults")bidirectionalFaults();
 #endif
     else throw std::runtime_error("unknown test case");std::cout<<"CG data test passed: "<<which<<'\n';return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

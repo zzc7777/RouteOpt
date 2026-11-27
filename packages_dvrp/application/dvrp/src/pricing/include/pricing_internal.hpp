@@ -97,6 +97,8 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         const Budget& budget;
         PricingStatistics& stats;
         double weight{};
+        double forwardLimit{INF}; // Bidirectional frontier; source is always retained.
+        std::size_t otherRetainedLabels{}; // Backward records share this start's label quota.
         const std::vector<double>& sourceDistances;
         std::optional<RoundCosts> ownedCosts;
         const RoundCosts& costs;
@@ -124,7 +126,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         bool rfAllowed(const routeOptLong& visited, bool finishing) const;
         bool arcAllowed(int from, int to) const;
         Work(const PreparedStage&, const StartSpec&, const RmpDuals&, const Budget&, PricingStatistics&,
-             SearchWorkspace* memory=nullptr,const RoundCosts* preparedCosts=nullptr);
+             SearchWorkspace* memory=nullptr,const RoundCosts* preparedCosts=nullptr,bool seedSource=true);
         Bucket& bucket(int i,std::size_t b) {return workspace.buckets.at(b*data.n()+i-1);}
         double arc(int from, int to) const;
         double branchDual(int from,int to) const;
@@ -135,10 +137,11 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         std::optional<std::size_t> insert(std::vector<std::size_t>& atVertex, Label label);
         void complete(std::size_t id);
         PricedRoute recover(std::size_t id,double cost,double rc) const;
+        PricedRoute validateSequence(StageRoute route,double cost,double rc) const;
         std::vector<PricedRoute> candidates(const StartPricingResult&) const;
         StartPricingResult result() const;
     };
-    BucketGraph buildBucketGraph(Work& work);
+    BucketGraph buildBucketGraph(Work& work,bool backward=false,std::size_t usedNodes=0,std::size_t usedArcs=0);
     void runPlain(Work& work);
     void runBucket(Work& work,const BucketGraph& graph);
 }

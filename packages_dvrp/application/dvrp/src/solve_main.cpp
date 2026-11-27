@@ -17,6 +17,7 @@ void help() {
     std::cout << "Usage: dvrp_solve <instance.txt> --branching rf|arc --pricing plain|bucket\n"
                  "       Additional branching: arc-undirected, arc-aggregate, arc-undirected-aggregate\n"
                  "                  [--stage-seconds N] [--max-nodes N]\n"
+                 "                  [--pricing-direction forward|bidirectional] (default: forward; arc strategies only for bidirectional)\n"
                  "       dvrp_solve --help\n"
                  "Defaults: 60 seconds and 10000 node CG calls PER STAGE; component budgets also apply.\n"
                  "Timeout stops even with an incumbent. No customer truncation or known upper bound.\n"
@@ -35,7 +36,7 @@ Arguments parse(int argc, char** argv) {
             if (!out.file.empty()) throw std::invalid_argument("exactly one input file is required");
             out.file=key; continue;
         }
-        if (key!="--branching" && key!="--pricing" && key!="--stage-seconds" && key!="--max-nodes")
+        if (key!="--branching" && key!="--pricing" && key!="--stage-seconds" && key!="--max-nodes" && key!="--pricing-direction")
             throw std::invalid_argument("unknown option: "+key);
         if (!seen.insert(key).second) throw std::invalid_argument("duplicate option: "+key);
         if (++i==argc) throw std::invalid_argument("missing value for "+key);
@@ -51,6 +52,10 @@ Arguments parse(int argc, char** argv) {
             if(value=="plain")out.options.nodeCg.pricing.backend=PricingBackend::PlainLabeling;
             else if(value=="bucket")out.options.nodeCg.pricing.backend=PricingBackend::BucketGraph;
             else throw std::invalid_argument("--pricing must be plain or bucket");
+        } else if (key=="--pricing-direction") {
+            if(value=="forward")out.options.nodeCg.pricing.direction=PricingDirection::Forward;
+            else if(value=="bidirectional")out.options.nodeCg.pricing.direction=PricingDirection::Bidirectional;
+            else throw std::invalid_argument("--pricing-direction must be forward or bidirectional");
         } else if (key=="--stage-seconds") {
             double seconds{}; const auto p=std::from_chars(value.data(),value.data()+value.size(),seconds);
             if(p.ec!=std::errc{} || p.ptr!=value.data()+value.size() || !std::isfinite(seconds) || seconds<0)
@@ -65,6 +70,8 @@ Arguments parse(int argc, char** argv) {
     }
     if(out.file.empty() || !seen.count("--branching") || !seen.count("--pricing"))
         throw std::invalid_argument("file, --branching and --pricing are required");
+    if(out.options.strategy==BranchStrategy::RyanFoster && out.options.nodeCg.pricing.direction==PricingDirection::Bidirectional)
+        throw std::invalid_argument("RF + bidirectional pricing is not supported");
     return out;
 }
 }

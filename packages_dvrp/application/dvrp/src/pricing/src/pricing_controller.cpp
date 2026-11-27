@@ -4,6 +4,7 @@
  * DVRP: start-specific resources, independent sink, optional ng/RCC/lm-SRC, stable indices.
  * Stage validation mirrors the independent production RMP boundary. */
 #include "pricing_internal.hpp"
+#include "bidirectional_internal.hpp"
 #include "cut_controller.hpp"
 #include "rcc_controller.hpp"
 #include "lm_src_controller.hpp"
@@ -20,6 +21,7 @@ namespace RouteOpt::Application::DVRP {
         SearchWorkspace workspace;
         std::optional<BucketGraph> graph;
         std::size_t graphBucketCount{};
+        BidirectionalWorkspace bidirectional;
         Impl(std::shared_ptr<const StageData> s,const BranchContext& c):data(std::move(s),c){}
     };
     DVRP_PricingController::DVRP_PricingController(const StageProblem& s):DVRP_PricingController(s,BranchContext{}){}
@@ -43,9 +45,15 @@ namespace RouteOpt::Application::DVRP {
         const auto began=Clock::now();
         PricingResult r;r.stageId=impl_->data.stage.stageId;r.modelRevision=d.modelRevision;r.phase=d.phase;r.backend=o.backend;
         r.context=impl_->data.context;r.level=o.level;r.stamp=d.stamp;r.cuts=impl_->data.cuts;
+        r.direction=o.level==PricingLevel::Exact?o.direction:PricingDirection::Forward;
         try {
             auto require=[](bool ok,const char* why){if(!ok)throw std::invalid_argument(why);};
             require(o.backend==PricingBackend::PlainLabeling || o.backend==PricingBackend::BucketGraph,"unknown pricing backend");
+            require(o.direction==PricingDirection::Forward || o.direction==PricingDirection::Bidirectional,"unknown pricing direction");
+            if(o.direction==PricingDirection::Bidirectional) {
+                require(impl_->data.context.strategy!=BranchStrategy::RyanFoster,"RF + bidirectional pricing is not supported");
+                require(std::isfinite(o.meetingFraction)&&o.meetingFraction>=0&&o.meetingFraction<=1,"invalid bidirectional meeting fraction");
+            }
             require(std::isfinite(o.timeLimitSeconds) && o.timeLimitSeconds>=0,"invalid time limit");
             require(o.backend!=PricingBackend::BucketGraph || o.bucketCount>0,"bucketCount must be positive");
             require(o.maxNegativeRoutesPerStart>0,"negative route batch size must be positive");
@@ -72,6 +80,7 @@ namespace RouteOpt::Application::DVRP {
             bool quotaReached=false;
             auto solveStart=[&](const StartSpec& start) {
                 Work w(data,start,d,budget,r.statistics,&impl_->workspace,&costs);
+                const double previousSearchSeconds=r.statistics.searchSeconds;
                 try {
                 if(o.backend==PricingBackend::PlainLabeling)runPlain(w);
                 else {
@@ -92,14 +101,58 @@ namespace RouteOpt::Application::DVRP {
                     budget.check();runBucket(w,*graph);
                 }
                 } catch(const HeuristicQuotaReached&) { quotaReached=true; }
+                r.statistics.forwardLabels+=w.labels.size();
+                r.statistics.forwardSeconds+=r.statistics.searchSeconds-previousSearchSeconds;
                 // Recovery obeys the hard deadline, NOT an exhausted soft search quota.
                 auto answer=w.result();
                 auto candidates=w.candidates(answer);
                 r.candidates.insert(r.candidates.end(),std::make_move_iterator(candidates.begin()),std::make_move_iterator(candidates.end()));
                 if(o.level==PricingLevel::Exact)r.starts.push_back(std::move(answer));
             };
-            solveStart(s.originStart);
-            for(const auto& start:s.externalStarts)solveStart(start);
+            if(o.level==PricingLevel::Exact && o.direction==PricingDirection::Bidirectional) {
+                auto& bi=impl_->bidirectional;
+                Work rules(data,s.originStart,d,budget,r.statistics,nullptr,&costs,false);
+                std::optional<BucketGraph> freshForward,freshBackward;
+                const BucketGraph* forward=nullptr;const BucketGraph* backward=nullptr;
+                if(o.backend==PricingBackend::BucketGraph) {
+                    const bool forwardHit=o.cacheBucketGraph && impl_->graph && impl_->graphBucketCount==o.bucketCount;
+                    const bool backwardHit=o.cacheBucketGraph && bi.graph && bi.bucketCount==o.bucketCount;
+                    if(forwardHit)forward=&*impl_->graph;
+                    else {freshForward=buildBucketGraph(rules);forward=&*freshForward;++r.statistics.graphBuilds;}
+                    if(forward->buckets.size()>o.maxGraphNodes || forward->adjacencyEntries>o.maxGraphArcs)
+                        throw Interrupted{PricingStatus::ResourceLimit,"bidirectional cached forward graph exceeds budget"};
+                    if(backwardHit)backward=&*bi.graph;
+                    else {freshBackward=buildBucketGraph(rules,true,forward->buckets.size(),forward->adjacencyEntries);backward=&*freshBackward;++r.statistics.graphBuilds;}
+                    if(backward->buckets.size()>o.maxGraphNodes-forward->buckets.size()
+                        || backward->adjacencyEntries>o.maxGraphArcs-forward->adjacencyEntries)
+                        throw Interrupted{PricingStatus::ResourceLimit,"bidirectional cached graphs exceed combined budget"};
+                    auto accountHit=[&](const BucketGraph& g){++r.statistics.graphCacheHits;r.statistics.bucketNodes+=g.buckets.size();
+                        r.statistics.bucketArcs+=g.successorEntries;r.statistics.dependencyArcs+=g.dependencyEntries;};
+                    if(forwardHit)accountHit(*forward);if(backwardHit)accountHit(*backward);
+                    // Only publish fresh topologies after the combined budget/build succeeds.
+                    if(o.cacheBucketGraph) {
+                        if(freshForward){impl_->graph=std::move(freshForward);impl_->graphBucketCount=o.bucketCount;}
+                        if(freshBackward){bi.graph=std::move(freshBackward);bi.bucketCount=o.bucketCount;}
+                        forward=&*impl_->graph;backward=&*bi.graph;
+                    }
+                }
+                const bool sameFraction=bi.hasBalance && bi.configuredFraction==o.meetingFraction;
+                const double fraction=o.balanceBidirectional && sameFraction?bi.balancedFraction:o.meetingFraction;
+                const double first=std::min(s.originStart.startTime,s.returnDepot.deadline);
+                const double meeting=first+(s.returnDepot.deadline-first)*fraction;
+                r.statistics.meetingPoint=meeting;
+                runBidirectional(data,d,costs,budget,r,impl_->workspace,bi,forward,backward,meeting);
+                budget.check();
+                if(o.balanceBidirectional) {
+                    double next=fraction;
+                    if(r.statistics.forwardLabels>2*r.statistics.backwardLabels)next-=0.05;
+                    else if(r.statistics.backwardLabels>2*r.statistics.forwardLabels)next+=0.05;
+                    bi.balancedFraction=std::clamp(next,0.05,0.95);bi.configuredFraction=o.meetingFraction;bi.hasBalance=true;
+                }
+            } else {
+                solveStart(s.originStart);
+                for(const auto& start:s.externalStarts)solveStart(start);
+            }
             budget.check();
             if(o.level==PricingLevel::Exact){r.status=PricingStatus::Complete;r.message="all starts completely priced";}
             else {r.status=quotaReached?PricingStatus::HeuristicLimit:PricingStatus::HeuristicFinished;r.message="heuristic candidates only; no pricing certificate";}

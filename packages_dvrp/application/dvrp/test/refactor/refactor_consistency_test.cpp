@@ -2,6 +2,9 @@
 // Compile this SAME harness against frozen sources with DVRP_FROZEN_BASELINE for old/new comparison.
 #include "bp_controller.hpp"
 #include "stage_reference.hpp"
+#ifndef DVRP_FROZEN_BASELINE
+#include "../cuts/cut_test_support.hpp"
+#endif
 #include <algorithm>
 #include <cmath>
 #include <iomanip>
@@ -81,20 +84,14 @@ void fixtures(){auto s=base();s.customers={{3,{10,0},1,0,90,0},{8,{10,0},1,0,90,
     s.externalStarts={{3,StartKind::External,99,{9,0},3,2},{42,StartKind::External,98,{0,0},0,0}};matrix(s,101);
     s.customers[0].dueDate=1;matrix(s,102);s.customers.clear();matrix(s,103);s.externalStarts.clear();matrix(s,104);
 }
-// Observational harness compiled against either production version. No oracle supplies columns.
-int performance(int argc,char** argv){
-    const bool cutProfile=argc>1&&std::string(argv[1])=="performance-cuts";
-    const bool ngProfile=argc>1&&std::string(argv[1])=="performance-ng";
-    const bool layered=ngProfile||(argc>1&&std::string(argv[1])=="performance-layered");
-    const bool scale=cutProfile||(argc>1&&(std::string(argv[1])=="performance-scale"||layered));
-    check((cutProfile&&(argc==8||argc==9||argc==11))||(!cutProfile&&((!layered&&(argc==6||(scale&&argc==7)))||(layered&&argc==7)||(ngProfile&&argc==11))),"performance[-scale|-layered|-ng|-cuts] file seconds strategy plain|bucket [mode [scope [max-labels [max-base memory-on/off]]]]");
+StageProblem performanceStage(const std::string& path){
     StageProblem s=base();s.originStart.remainingCapacity=0;
-    if(std::string(argv[2])=="external20") {
+    if(path=="external20") {
         s.originStart.remainingCapacity=1;
         for(int i=0;i<20;++i)s.customers.push_back({100+2*i,{1,0},1,0,90,0});
         for(int k=0;k<6;++k)s.externalStarts.push_back({200+k,StartKind::External,900+k,{0,0},10,0});
     } else {
-        std::ifstream file(argv[2]);check(bool(file),"cannot open performance input");std::string line;
+        std::ifstream file(path);check(bool(file),"cannot open performance input");std::string line;
         while(std::getline(file,line)){
             // Test-only frozen stage records, not an extension of the production TXT reader.
             if(line.starts_with("START ")) {std::istringstream row(line.substr(6));StartSpec k;
@@ -109,6 +106,68 @@ int performance(int argc,char** argv){
             else s.customers.push_back({int(v[0]),{v[1],v[2]},v[3],v[4],v[5],v[6]});
         }
     }
+    return s;
+}
+#ifndef DVRP_FROZEN_BASELINE
+// Freeze ONE actual RMP dual/ng/cut snapshot; replay all variants against it.
+// Route checking below uses original IDs and independent full-sequence formulas.
+int snapshotPerformance(int argc,char** argv) {
+    check(argc==4,"snapshot-bidirectional file seconds");const auto s=performanceStage(argv[2]);
+    const double seconds=std::stod(argv[3]);check(seconds>0&&seconds<=300,"snapshot budget 0..300");
+    StageSolveSession session(s);RootCgOptions cg(PricingBackend::PlainLabeling);
+    cg.timeLimitSeconds=std::min(5.,seconds);cg.pricing.timeLimitSeconds=cg.timeLimitSeconds;
+    cg.rmp.timeLimitSeconds=cg.timeLimitSeconds;cg.ng.enabled=true;cg.ng.initialSize=8;
+    cg.useHeuristicPricing=true;cg.cuts.mode=CutMode::Both;cg.maxIterations=60;
+    auto root=DVRP_NodeSolver{}.solve(session,NodeState{{0,BranchStrategy::StartDirectedArc,{}}},cg);
+    check(root.snapshot&&root.snapshot->lp.duals,"no LP snapshot available");const auto d=*root.snapshot->lp.duals;
+    std::cout<<std::unitbuf<<std::setprecision(17)<<"SNAPSHOT phase="<<int(d.phase)<<" revision="<<d.modelRevision
+        <<" customers="<<s.customers.size()<<" starts="<<1+s.externalStarts.size()<<" cuts="<<(d.cuts?d.cuts->definitions.size():0)<<'\n';
+    for(const auto& [id,value]:d.customers)std::cout<<"DUAL customer="<<id<<" value="<<value<<'\n';
+    for(const auto& [id,value]:d.externalStarts)std::cout<<"DUAL start="<<id<<" value="<<value<<'\n';
+    if(d.ng)for(std::size_t i=1;i<d.ng->neighborhoods.size();++i)std::cout<<"NG local="<<i<<" bits="<<d.ng->neighborhoods[i]<<'\n';
+    if(d.cuts)for(const auto& c:d.cuts->definitions){std::cout<<"CUT id="<<c.id<<" family="<<int(c.family)<<" denominator="<<c.denominator<<" dual="<<d.cutDuals.at(c.id)<<" base=";
+        for(int i:c.customers)std::cout<<i<<',';std::cout<<" weights=";for(int w:c.multipliers)std::cout<<w<<',';std::cout<<" memory=";for(int i:c.memory)std::cout<<i<<',';std::cout<<'\n';}
+    std::optional<std::vector<StartPricingResult>> reference;
+    auto verify=[&](const PricedRoute& r){
+        const StartSpec* k=&s.originStart;for(const auto& x:s.externalStarts)if(x.startKey==r.route.startKey)k=&x;
+        check(k->startKey==r.route.startKey,"unknown start");check(k->startKey||!r.route.customerSequence.empty(),"empty origin");
+        check(!d.ng||NgOracle::allowedWalk(r.route,*d.ng,d.context),"invalid ng/branch witness");
+        double t=k->startTime,q=0,cost=0;auto pos=k->location;
+        for(int id:r.route.customerSequence){const auto it=std::find_if(s.customers.begin(),s.customers.end(),[&](const auto& c){return c.id==id;});check(it!=s.customers.end(),"unknown customer");
+            const double arc=NgOracle::distance(pos,it->location);cost+=arc;t=std::max(t+arc,it->readyTime);q+=it->demand;
+            check(t<=it->dueDate+1e-6&&q<=k->remainingCapacity+1e-6,"route resources");t+=it->serviceTime;pos=it->location;}
+        const double home=NgOracle::distance(pos,s.returnDepot.location);cost+=home;check(t+home<=s.returnDepot.deadline+1e-6,"return deadline");
+        close(cost,r.cost);close(CutTest::mixedRc({r.route,cost},d),r.reducedCost);
+    };
+    for(int repeat=0;repeat<3;++repeat)for(auto backend:{PricingBackend::PlainLabeling,PricingBackend::BucketGraph})
+        for(int mode=0;mode<(s.externalStarts.empty()?2:3);++mode) {
+            DVRP_PricingController p(session.data(),d.context);p.bindNg(d.ng);p.bindCuts(d.cuts);
+            PricingOptions o;o.backend=backend;o.timeLimitSeconds=seconds;o.maxLabels=4000000;o.maxNegativeRoutesPerStart=16;
+            o.direction=mode?PricingDirection::Bidirectional:PricingDirection::Forward;o.shareBackwardLabels=mode!=2;
+            auto r=p.price(d,o);check(r.status!=PricingStatus::Error,r.message);
+            std::cout<<"KERNEL repeat="<<repeat<<" backend="<<int(backend)<<" mode="<<mode<<" status="<<int(r.status)
+                <<" seconds="<<r.seconds<<" labels="<<r.statistics.generatedLabels<<" dominance="<<r.statistics.dominanceChecks
+                <<" forward="<<r.statistics.forwardLabels<<" backward="<<r.statistics.backwardLabels<<" groups="<<r.statistics.backwardGroups
+                <<" reused="<<r.statistics.backwardReuseStarts<<" joins="<<r.statistics.joinChecks<<" join_seconds="<<r.statistics.joinSeconds<<'\n';
+            if(r.status!=PricingStatus::Complete){check(r.starts.empty()&&r.candidates.empty(),"partial evidence");continue;}
+            for(const auto& a:r.starts){std::cout<<"MIN start="<<a.startKey<<" value="<<a.minimumReducedCost.value_or(1e100)<<'\n';if(a.bestRoute)verify(*a.bestRoute);}
+            for(const auto& a:r.candidates)verify(a);
+            if(reference)for(std::size_t i=0;i<r.starts.size();++i){check(r.starts[i].hasFeasibleRoute==reference->at(i).hasFeasibleRoute,"fixed snapshot feasibility mismatch");
+                if(r.starts[i].minimumReducedCost)close(*r.starts[i].minimumReducedCost,*reference->at(i).minimumReducedCost);}
+            else reference=r.starts;
+        }
+    std::cout<<"SNAPSHOT_AUDIT verified=true complete_reference="<<bool(reference)<<'\n';return 0;
+}
+#endif
+// Observational harness compiled against either production version. No oracle supplies columns.
+int performance(int argc,char** argv){
+    const bool bidirectionalProfile=argc>1&&std::string(argv[1])=="performance-bidirectional";
+    const bool cutProfile=bidirectionalProfile||(argc>1&&std::string(argv[1])=="performance-cuts");
+    const bool ngProfile=argc>1&&std::string(argv[1])=="performance-ng";
+    const bool layered=ngProfile||(argc>1&&std::string(argv[1])=="performance-layered");
+    const bool scale=cutProfile||(argc>1&&(std::string(argv[1])=="performance-scale"||layered));
+    check((bidirectionalProfile&&argc==12)||(!bidirectionalProfile&&cutProfile&&(argc==8||argc==9||argc==11))||(!cutProfile&&((!layered&&(argc==6||(scale&&argc==7)))||(layered&&argc==7)||(ngProfile&&argc==11))),"performance-bidirectional file seconds strategy plain|bucket cuts scope max-labels forward|bidirectional sharing-on|off fraction; legacy performance modes unchanged");
+    const auto s=performanceStage(argv[2]);
     auto strategy=BranchStrategy::None;const std::string mode=argv[4];
     if(mode=="rf")strategy=BranchStrategy::RyanFoster;else if(mode=="arc")strategy=BranchStrategy::StartDirectedArc;
 #ifndef DVRP_FROZEN_BASELINE
@@ -120,6 +179,12 @@ int performance(int argc,char** argv){
     const auto backend=std::string(argv[5])=="plain"?PricingBackend::PlainLabeling:PricingBackend::BucketGraph;
     BpOptions options(strategy,backend);options.timeLimitSeconds=std::stod(argv[3]);
 #ifndef DVRP_FROZEN_BASELINE
+    if(bidirectionalProfile) {
+        const std::string direction=argv[9],share=argv[10];
+        check(direction=="forward"||direction=="bidirectional","invalid pricing direction");check(share=="on"||share=="off","invalid sharing setting");
+        options.nodeCg.pricing.direction=direction=="bidirectional"?PricingDirection::Bidirectional:PricingDirection::Forward;
+        options.nodeCg.pricing.shareBackwardLabels=share=="on";options.nodeCg.pricing.meetingFraction=std::stod(argv[11]);
+    }
     if(cutProfile){const std::string cut=argv[6],scope=argv[7];
         check(cut=="off"||cut=="rcc"||cut=="lm"||cut=="both","unknown cut mode");check(scope=="root"||scope=="tree","unknown cut scope");
         options.nodeCg.cuts.mode=cut=="off"?CutMode::Off:cut=="rcc"?CutMode::Rcc:cut=="lm"?CutMode::LmSrc:CutMode::Both;
@@ -184,6 +249,12 @@ int performance(int argc,char** argv){
     std::cout<<" ng_augmentations="<<r.ngAugmentations<<" ng_mandatory="<<r.ngMandatoryAugmentations
              <<" ng_full_fallbacks="<<r.ngFullFallbacks<<" ng_filtered_columns="<<r.ngFilteredColumns;
     std::cout<<" graph_builds="<<p.graphBuilds<<" cache_hits="<<p.graphCacheHits<<" inherited_columns="<<r.inheritedColumns;
+    // Keep SOLVE fields numeric for the established Python benchmark parsers.
+    std::cout<<" pricing_direction="<<int(r.direction==PricingDirection::Bidirectional)
+        <<" forward_labels="<<p.forwardLabels<<" backward_labels="<<p.backwardLabels
+        <<" backward_groups="<<p.backwardGroups<<" backward_reuse_starts="<<p.backwardReuseStarts
+        <<" join_checks="<<p.joinChecks<<" feasible_joins="<<p.feasibleJoins
+        <<" forward_seconds="<<p.forwardSeconds<<" backward_seconds="<<p.backwardSeconds<<" join_seconds="<<p.joinSeconds;
     std::cout<<" light_calls="<<r.lightPricingCalls<<" heavy_calls="<<r.heavyPricingCalls<<" exact_calls="<<r.exactPricingCalls
              <<" light_seconds="<<r.lightPricingSeconds<<" heavy_seconds="<<r.heavyPricingSeconds<<" exact_seconds="<<r.exactPricingSeconds;
     double optimizeSeconds=0,readSeconds=0,verifySeconds=0,registrationSeconds=0,snapshotSeconds=0;
@@ -235,7 +306,11 @@ int performance(int argc,char** argv){
     return r.status==BpStatus::Optimal?0:4;
 }
 }
-int main(int argc,char** argv){try{if(argc>1&&(std::string(argv[1])=="performance"||std::string(argv[1])=="performance-scale"||std::string(argv[1])=="performance-layered"||std::string(argv[1])=="performance-ng"||std::string(argv[1])=="performance-cuts"))return performance(argc,argv);check(argc==2,"case required");std::string name=argv[1];
+int main(int argc,char** argv){try{
+#ifndef DVRP_FROZEN_BASELINE
+if(argc>1&&std::string(argv[1])=="snapshot-bidirectional")return snapshotPerformance(argc,argv);
+#endif
+if(argc>1&&(std::string(argv[1])=="performance"||std::string(argv[1])=="performance-scale"||std::string(argv[1])=="performance-layered"||std::string(argv[1])=="performance-ng"||std::string(argv[1])=="performance-cuts"||std::string(argv[1])=="performance-bidirectional"))return performance(argc,argv);check(argc==2,"case required");std::string name=argv[1];
     if(name=="random")randomCases();else if(name=="fixtures")fixtures();else throw std::runtime_error("unknown case");
     std::cout<<"verified BP solves="<<solves<<'\n';return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

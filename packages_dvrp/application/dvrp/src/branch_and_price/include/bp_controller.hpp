@@ -47,6 +47,7 @@ struct BpResult {
     std::size_t stageId{};
     BranchStrategy strategy{BranchStrategy::None};
     PricingBackend backend{PricingBackend::PlainLabeling};
+    PricingDirection direction{PricingDirection::Forward};
     BpStatus status{BpStatus::Error};
     std::optional<IntegerWitness> incumbent;
     std::optional<double> lowerBound, upperBound, totalLowerBound, totalUpperBound, absoluteGap, relativeGap;
