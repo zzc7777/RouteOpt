@@ -1,6 +1,6 @@
 # 参考材料与项目文档
 
-> 状态：已确认；最后更新：2026-11-26。
+> 状态：已确认；最后更新：2026-11-27。
 
 这里存放研究材料、Java参考实现、参考实例和项目文档；DVRP生产源码位于 `packages_dvrp/`，不在本目录开发。
 
@@ -15,6 +15,13 @@
 | [benchmark-reference/](benchmark-reference/) | benchmark参考表及说明，用于实验结果核查，不作为求解器已知上界输入 |
 
 测试工具可以显式读取参考实例或benchmark表；不要把“参考材料”理解为所有构建/测试都完全不会访问，也不要把目录存在理解为已接入生产算法。
+
+## Solomon benchmark 参考值
+
+- [参考表](benchmark-reference/benchmark-reference.csv) 的 56 个距离值于 2026-11-27 对照 [CVRPLIB Solomon 表](https://galgos.inf.puc-rio.br/cvrplib/en/vrptw/instances)逐项核对，车辆数另按各条目的官方解文件统计。
+- 口径是最小总距离、欧氏距离逐弧截断到一位小数，不是先最少车辆再最短距离。`benchmark_vehicles` 是对应参考解使用的车辆数，不是实例车队上限，也不用于限制 DVRP 的原始车场车辆数。
+- 本次仅修正 C206 的距离 `586.4 → 586.0`；其余 55 个距离及全部车辆数一致。[C206 官方解](https://galgos.inf.puc-rio.br/cvrplib/en/plot/394)
+- 已冻结批次中的参考副本、清单和原始结果不随此表更新；遇到参考值更正须单独留痕复核，不能直接改写旧结果或绕过续跑完整性检查。
 
 ## SRC相关阅读入口
 

@@ -1,0 +1,1034 @@
+{
+  "schemaVersion": 1,
+  "baselineTag": "routeopt-baseline-20261129",
+  "adoptedOn": "2026-11-29",
+  "scope": "Static Solomon100; 55 cases excluding R208; local repaired RouteOpt, not DVRP.",
+  "sourceSummary": "build/routeopt-paper-20261128/grb640-full55-summary.json",
+  "rawEvidenceCommitted": false,
+  "configuration": {
+    "solver": "Gurobi 13.0",
+    "buildType": "Release",
+    "solverThreads": 1,
+    "initialUpperBound": "reference optimum + 0.1",
+    "initialLabelAllocation": 640000,
+    "labelAllocationIsHardLimit": false,
+    "externalWallLimitSeconds": 700,
+    "workingSetLimitMiB": 6144,
+    "stabilization": true,
+    "initialStabilizationGamma": 0.1,
+    "type1": {
+      "families": [
+        "C1",
+        "R1",
+        "RC1"
+      ],
+      "resourceMode": "CAP_MAIN_RESOURCE",
+      "rank1NodeMemoryRouteLength": 8
+    },
+    "type2": {
+      "families": [
+        "C2",
+        "R2",
+        "RC2"
+      ],
+      "resourceMode": "SINGLE_RESOURCE",
+      "rank1NodeMemoryRouteLength": 30
+    }
+  },
+  "deferredCases": [
+    "r208"
+  ],
+  "evidence": {
+    "repairVersion": "grb640",
+    "baseHeadBeforeRepairs": "f7d60896c3698eefa30563259cf8747056a7e74a",
+    "officialCommit": "c099c8e4440135ec99616acc5bbbc96835ccf86e",
+    "host": {
+      "platform": "Windows-11-10.0.26300-SP0",
+      "machine": "AMD64",
+      "cpu": "AMD64 Family 25 Model 97 Stepping 2, AuthenticAMD",
+      "logicalCpus": 32,
+      "powerPlan": "电源方案 GUID: 85d583c5-cf2e-4197-80fd-3789a227a72c  (均衡模式)",
+      "python": "3.12.3 (tags/v3.12.3:f6650f9, Apr  9 2024, 14:05:25) [MSC v.1938 64 bit (AMD64)]"
+    },
+    "expectedCases": 55,
+    "expectedRuns": 62,
+    "recordedRuns": 62,
+    "auditedOptimalCases": 55,
+    "under10xCases": 55,
+    "review": false,
+    "batches": [
+      {
+        "name": "grb640-focus-ubplus01",
+        "manifestSha256": "11f6a40e46d50eaa64dbbb575c70f2d38688d40db69fcb68f5b723cef2992681",
+        "expected": 14,
+        "recorded": 14,
+        "mode": "single"
+      },
+      {
+        "name": "grb640-type1-ubplus01",
+        "manifestSha256": "56cfff85bfaba142fd6f8598e01125f935f19e3056a0618cd505e6e681213f17",
+        "expected": 29,
+        "recorded": 29,
+        "mode": "capmain"
+      },
+      {
+        "name": "grb640-type2-tail-ubplus01",
+        "manifestSha256": "ca065b104b7d3d4059e957454aee6e1250b5266a03e86bfd7ff0bcf5e15814ff",
+        "expected": 19,
+        "recorded": 19,
+        "mode": "single"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "case": "c101",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 1.4474609000026248,
+      "paperSeconds": 0.7,
+      "ratio": 2.0678012857180357,
+      "objective": 827.3,
+      "peakMiB": 159.81640625,
+      "review": false
+    },
+    {
+      "case": "c102",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 3.630588899999566,
+      "paperSeconds": 1.4,
+      "ratio": 2.5932777857139757,
+      "objective": 827.3,
+      "peakMiB": 161.640625,
+      "review": false
+    },
+    {
+      "case": "c103",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 8.958142100003897,
+      "paperSeconds": 2.2,
+      "ratio": 4.071882772729044,
+      "objective": 826.3,
+      "peakMiB": 171.6875,
+      "review": false
+    },
+    {
+      "case": "c104",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 15.239629399999103,
+      "paperSeconds": 4.1,
+      "ratio": 3.7169827804875863,
+      "objective": 822.9,
+      "peakMiB": 188.11328125,
+      "review": false
+    },
+    {
+      "case": "c105",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 1.8315932999976212,
+      "paperSeconds": 0.7,
+      "ratio": 2.616561857139459,
+      "objective": 827.3,
+      "peakMiB": 156.97265625,
+      "review": false
+    },
+    {
+      "case": "c106",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 1.6645101999965846,
+      "paperSeconds": 0.9,
+      "ratio": 1.8494557777739828,
+      "objective": 827.3,
+      "peakMiB": 157.69921875,
+      "review": false
+    },
+    {
+      "case": "c107",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 2.0547716000000946,
+      "paperSeconds": 0.7,
+      "ratio": 2.9353880000001356,
+      "objective": 827.3,
+      "peakMiB": 158.015625,
+      "review": false
+    },
+    {
+      "case": "c108",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 3.053609399998095,
+      "paperSeconds": 1.3,
+      "ratio": 2.3489303076908423,
+      "objective": 827.3,
+      "peakMiB": 160.484375,
+      "review": false
+    },
+    {
+      "case": "c109",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 4.9386833000025945,
+      "paperSeconds": 1.4,
+      "ratio": 3.527630928573282,
+      "objective": 827.3,
+      "peakMiB": 162.078125,
+      "review": false
+    },
+    {
+      "case": "c201",
+      "batch": "grb640-type2-tail-ubplus01",
+      "profile": "single",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 3.6089976000075694,
+      "paperSeconds": 1.2,
+      "ratio": 3.007498000006308,
+      "objective": 589.1,
+      "peakMiB": 165.79296875,
+      "review": false
+    },
+    {
+      "case": "c202",
+      "batch": "grb640-type2-tail-ubplus01",
+      "profile": "single",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 32.81240410001192,
+      "paperSeconds": 10.5,
+      "ratio": 3.124990866667802,
+      "objective": 589.1,
+      "peakMiB": 190.265625,
+      "review": false
+    },
+    {
+      "case": "c203",
+      "batch": "grb640-type2-tail-ubplus01",
+      "profile": "single",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 66.90573790000053,
+      "paperSeconds": 11.3,
+      "ratio": 5.920861761061993,
+      "objective": 588.7,
+      "peakMiB": 210.8515625,
+      "review": false
+    },
+    {
+      "case": "c204",
+      "batch": "grb640-focus-ubplus01",
+      "profile": "single",
+      "expectedRuns": 2,
+      "recordedRuns": 2,
+      "statuses": [
+        "Optimal",
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 90.5511946000006,
+      "paperSeconds": 36.8,
+      "ratio": 2.460630288043495,
+      "objective": 588.1,
+      "peakMiB": 211.7109375,
+      "review": false
+    },
+    {
+      "case": "c205",
+      "batch": "grb640-type2-tail-ubplus01",
+      "profile": "single",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 13.051739500006079,
+      "paperSeconds": 6.5,
+      "ratio": 2.007959923077858,
+      "objective": 586.4,
+      "peakMiB": 190.91796875,
+      "review": false
+    },
+    {
+      "case": "c206",
+      "batch": "grb640-type2-tail-ubplus01",
+      "profile": "single",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 16.085018900004798,
+      "paperSeconds": 4,
+      "ratio": 4.021254725001199,
+      "objective": 586,
+      "peakMiB": 186.828125,
+      "review": false
+    },
+    {
+      "case": "c207",
+      "batch": "grb640-type2-tail-ubplus01",
+      "profile": "single",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 21.484292199995252,
+      "paperSeconds": 6.3,
+      "ratio": 3.4102051111103577,
+      "objective": 585.8,
+      "peakMiB": 195.87890625,
+      "review": false
+    },
+    {
+      "case": "c208",
+      "batch": "grb640-type2-tail-ubplus01",
+      "profile": "single",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 17.976171499991324,
+      "paperSeconds": 3.9,
+      "ratio": 4.609274743587519,
+      "objective": 585.8,
+      "peakMiB": 204.06640625,
+      "review": false
+    },
+    {
+      "case": "r101",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 1.193012900002941,
+      "paperSeconds": 0.7,
+      "ratio": 1.7043041428613444,
+      "objective": 1637.7,
+      "peakMiB": 332.8984375,
+      "review": false
+    },
+    {
+      "case": "r102",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 1.5599262999967323,
+      "paperSeconds": 1,
+      "ratio": 1.5599262999967323,
+      "objective": 1466.6,
+      "peakMiB": 157.08203125,
+      "review": false
+    },
+    {
+      "case": "r103",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 7.638892499999201,
+      "paperSeconds": 2.6,
+      "ratio": 2.9380355769227697,
+      "objective": 1208.7,
+      "peakMiB": 352.4453125,
+      "review": false
+    },
+    {
+      "case": "r104",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 60.83377620000101,
+      "paperSeconds": 17.2,
+      "ratio": 3.536847453488431,
+      "objective": 971.5,
+      "peakMiB": 1878.92578125,
+      "review": false
+    },
+    {
+      "case": "r105",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 3.38168069999665,
+      "paperSeconds": 1.2,
+      "ratio": 2.818067249997209,
+      "objective": 1355.3,
+      "peakMiB": 388.8359375,
+      "review": false
+    },
+    {
+      "case": "r106",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 8.785802899998089,
+      "paperSeconds": 2.8,
+      "ratio": 3.1377867499993175,
+      "objective": 1234.6,
+      "peakMiB": 488.95703125,
+      "review": false
+    },
+    {
+      "case": "r107",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 28.6508898999964,
+      "paperSeconds": 6.5,
+      "ratio": 4.407829215384061,
+      "objective": 1064.6,
+      "peakMiB": 1242.42578125,
+      "review": false
+    },
+    {
+      "case": "r108",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 94.92246399999567,
+      "paperSeconds": 25.7,
+      "ratio": 3.693481089493995,
+      "objective": 932.1,
+      "peakMiB": 1916.7890625,
+      "review": false
+    },
+    {
+      "case": "r109",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 15.34577469999931,
+      "paperSeconds": 4.2,
+      "ratio": 3.653755880952217,
+      "objective": 1146.9,
+      "peakMiB": 646.7578125,
+      "review": false
+    },
+    {
+      "case": "r110",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 21.39783410000382,
+      "paperSeconds": 5.3,
+      "ratio": 4.037327188679966,
+      "objective": 1068,
+      "peakMiB": 1007.19140625,
+      "review": false
+    },
+    {
+      "case": "r111",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 40.9835535999955,
+      "paperSeconds": 9.2,
+      "ratio": 4.454734086956034,
+      "objective": 1048.7,
+      "peakMiB": 1231.98828125,
+      "review": false
+    },
+    {
+      "case": "r112",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 139.20326260000002,
+      "paperSeconds": 38.2,
+      "ratio": 3.6440644659685866,
+      "objective": 948.6,
+      "peakMiB": 3192.3203125,
+      "review": false
+    },
+    {
+      "case": "r201",
+      "batch": "grb640-type2-tail-ubplus01",
+      "profile": "single",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 13.499724900000729,
+      "paperSeconds": 4.5,
+      "ratio": 2.9999388666668287,
+      "objective": 1143.2,
+      "peakMiB": 352.96484375,
+      "review": false
+    },
+    {
+      "case": "r202",
+      "batch": "grb640-type2-tail-ubplus01",
+      "profile": "single",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 77.83341629999632,
+      "paperSeconds": 22.2,
+      "ratio": 3.5060097432430775,
+      "objective": 1029.6,
+      "peakMiB": 3955.64453125,
+      "review": false
+    },
+    {
+      "case": "r203",
+      "batch": "grb640-type2-tail-ubplus01",
+      "profile": "single",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 76.87456129999191,
+      "paperSeconds": 17.5,
+      "ratio": 4.392832074285252,
+      "objective": 870.8,
+      "peakMiB": 641.88671875,
+      "review": false
+    },
+    {
+      "case": "r204",
+      "batch": "grb640-focus-ubplus01",
+      "profile": "single",
+      "expectedRuns": 2,
+      "recordedRuns": 2,
+      "statuses": [
+        "Optimal",
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 302.6482445000038,
+      "paperSeconds": 64.7,
+      "ratio": 4.677716298299904,
+      "objective": 731.3,
+      "peakMiB": 4194.07421875,
+      "review": false
+    },
+    {
+      "case": "r205",
+      "batch": "grb640-type2-tail-ubplus01",
+      "profile": "single",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 120.19003040000098,
+      "paperSeconds": 23.8,
+      "ratio": 5.050001277310965,
+      "objective": 949.8,
+      "peakMiB": 2995.5078125,
+      "review": false
+    },
+    {
+      "case": "r206",
+      "batch": "grb640-type2-tail-ubplus01",
+      "profile": "single",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 173.24117300000216,
+      "paperSeconds": 46.6,
+      "ratio": 3.717621738197471,
+      "objective": 875.9,
+      "peakMiB": 3554.1875,
+      "review": false
+    },
+    {
+      "case": "r207",
+      "batch": "grb640-type2-tail-ubplus01",
+      "profile": "single",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 96.98475989999133,
+      "paperSeconds": 21.2,
+      "ratio": 4.57475282547129,
+      "objective": 794,
+      "peakMiB": 916.28125,
+      "review": false
+    },
+    {
+      "case": "r209",
+      "batch": "grb640-focus-ubplus01",
+      "profile": "single",
+      "expectedRuns": 2,
+      "recordedRuns": 2,
+      "statuses": [
+        "Optimal",
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 158.88488659999712,
+      "paperSeconds": 30,
+      "ratio": 5.29616288666657,
+      "objective": 854.8,
+      "peakMiB": 4854.07421875,
+      "review": false
+    },
+    {
+      "case": "r210",
+      "batch": "grb640-focus-ubplus01",
+      "profile": "single",
+      "expectedRuns": 2,
+      "recordedRuns": 2,
+      "statuses": [
+        "Optimal",
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 193.17156160000013,
+      "paperSeconds": 42.7,
+      "ratio": 4.523924159250588,
+      "objective": 900.5,
+      "peakMiB": 3884.12109375,
+      "review": false
+    },
+    {
+      "case": "r211",
+      "batch": "grb640-focus-ubplus01",
+      "profile": "single",
+      "expectedRuns": 2,
+      "recordedRuns": 2,
+      "statuses": [
+        "Optimal",
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 147.09706365000602,
+      "paperSeconds": 32.5,
+      "ratio": 4.526063496923262,
+      "objective": 746.7,
+      "peakMiB": 3769.71875,
+      "review": false
+    },
+    {
+      "case": "rc101",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 3.0376605999990716,
+      "paperSeconds": 1.3,
+      "ratio": 2.336661999999286,
+      "objective": 1619.8,
+      "peakMiB": 434.05859375,
+      "review": false
+    },
+    {
+      "case": "rc102",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 20.050800700002583,
+      "paperSeconds": 6.1,
+      "ratio": 3.2870165081971447,
+      "objective": 1457.4,
+      "peakMiB": 776.45703125,
+      "review": false
+    },
+    {
+      "case": "rc103",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 29.34546060000139,
+      "paperSeconds": 8.1,
+      "ratio": 3.622896370370542,
+      "objective": 1258,
+      "peakMiB": 1065.02734375,
+      "review": false
+    },
+    {
+      "case": "rc104",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 80.45500650000031,
+      "paperSeconds": 22.8,
+      "ratio": 3.5287283552631714,
+      "objective": 1132.3,
+      "peakMiB": 2068.6796875,
+      "review": false
+    },
+    {
+      "case": "rc105",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 11.171482800004014,
+      "paperSeconds": 2.5,
+      "ratio": 4.468593120001605,
+      "objective": 1513.7,
+      "peakMiB": 595.4375,
+      "review": false
+    },
+    {
+      "case": "rc106",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 60.958438800000295,
+      "paperSeconds": 16.4,
+      "ratio": 3.7169779756097743,
+      "objective": 1372.7,
+      "peakMiB": 1286.33984375,
+      "review": false
+    },
+    {
+      "case": "rc107",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 34.39866299999994,
+      "paperSeconds": 8.1,
+      "ratio": 4.246748518518512,
+      "objective": 1207.8,
+      "peakMiB": 977.984375,
+      "review": false
+    },
+    {
+      "case": "rc108",
+      "batch": "grb640-type1-ubplus01",
+      "profile": "capmain",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 122.97810500000196,
+      "paperSeconds": 39.9,
+      "ratio": 3.0821580200501746,
+      "objective": 1114.2,
+      "peakMiB": 1914.72265625,
+      "review": false
+    },
+    {
+      "case": "rc201",
+      "batch": "grb640-type2-tail-ubplus01",
+      "profile": "single",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 17.99753779999446,
+      "paperSeconds": 4.6,
+      "ratio": 3.9125082173901005,
+      "objective": 1261.8,
+      "peakMiB": 366.9296875,
+      "review": false
+    },
+    {
+      "case": "rc202",
+      "batch": "grb640-type2-tail-ubplus01",
+      "profile": "single",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 34.46810420000111,
+      "paperSeconds": 9,
+      "ratio": 3.8297893555556786,
+      "objective": 1092.3,
+      "peakMiB": 401.48828125,
+      "review": false
+    },
+    {
+      "case": "rc203",
+      "batch": "grb640-type2-tail-ubplus01",
+      "profile": "single",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 67.62838329999067,
+      "paperSeconds": 18,
+      "ratio": 3.7571324055550375,
+      "objective": 923.7,
+      "peakMiB": 415.7265625,
+      "review": false
+    },
+    {
+      "case": "rc204",
+      "batch": "grb640-focus-ubplus01",
+      "profile": "single",
+      "expectedRuns": 2,
+      "recordedRuns": 2,
+      "statuses": [
+        "Optimal",
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 217.05639439999868,
+      "paperSeconds": 46.7,
+      "ratio": 4.647888531049222,
+      "objective": 783.5,
+      "peakMiB": 2642.9296875,
+      "review": false
+    },
+    {
+      "case": "rc205",
+      "batch": "grb640-type2-tail-ubplus01",
+      "profile": "single",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 22.95978990000731,
+      "paperSeconds": 6,
+      "ratio": 3.826631650001218,
+      "objective": 1154,
+      "peakMiB": 398.83203125,
+      "review": false
+    },
+    {
+      "case": "rc206",
+      "batch": "grb640-type2-tail-ubplus01",
+      "profile": "single",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 39.234291600005236,
+      "paperSeconds": 11,
+      "ratio": 3.5667537818186577,
+      "objective": 1051.1,
+      "peakMiB": 1552.7578125,
+      "review": false
+    },
+    {
+      "case": "rc207",
+      "batch": "grb640-type2-tail-ubplus01",
+      "profile": "single",
+      "expectedRuns": 1,
+      "recordedRuns": 1,
+      "statuses": [
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 131.3544339999935,
+      "paperSeconds": 27.3,
+      "ratio": 4.81151772893749,
+      "objective": 962.9,
+      "peakMiB": 5919.76953125,
+      "review": false
+    },
+    {
+      "case": "rc208",
+      "batch": "grb640-focus-ubplus01",
+      "profile": "single",
+      "expectedRuns": 2,
+      "recordedRuns": 2,
+      "statuses": [
+        "Optimal",
+        "Optimal"
+      ],
+      "auditedOptimal": true,
+      "wallMedianSeconds": 150.8446534499999,
+      "paperSeconds": 47.2,
+      "ratio": 3.195861301906777,
+      "objective": 776.1,
+      "peakMiB": 3125.92578125,
+      "review": false
+    }
+  ],
+  "caveats": [
+    "wallMedianSeconds uses both runs for seven focus cases; the other 48 cases have one run.",
+    "Ratios to official times are raw, not hardware-normalized.",
+    "A route feasibility audit is not an independent global-optimality proof.",
+    "Different solvers, upper bounds, machines, or budgets must be disclosed; no-u comparisons need paired runs of this version.",
+    "Production defaults are unchanged; the legacy CPLEX/no-u/300s script is not this Gurobi benchmark profile."
+  ]
+}
