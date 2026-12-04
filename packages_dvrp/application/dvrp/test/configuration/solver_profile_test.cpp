@@ -1,0 +1,235 @@
+/* Solver-independent shared-profile checks. RouteOpt DVRP GPL-3.0. */
+#include "solver_profile.hpp"
+#include <cmath>
+#include <functional>
+#include <iostream>
+#include <locale>
+#include <sstream>
+#include <stdexcept>
+#include <vector>
+using namespace RouteOpt::Application::DVRP;
+namespace {
+void check(bool condition,const char* message) {if(!condition)throw std::runtime_error(message);}
+SolverArguments parse(std::initializer_list<std::string_view> args) {
+    return parseSolverArguments(std::span<const std::string_view>(args.begin(),args.size()));
+}
+void rejects(std::initializer_list<std::string_view> args,std::string_view message) {
+    bool failed=false;
+    try{(void)parse(args);}catch(const std::invalid_argument& error){
+        failed=true;check(std::string_view(error.what()).find(message)!=std::string_view::npos,"wrong argument error");
+    }
+    check(failed,"invalid arguments accepted");
+}
+void defaults() {
+    const auto args=parse({"file.txt","--branching","rf","--pricing","plain"});
+    BpOptions old(BranchStrategy::RyanFoster,PricingBackend::PlainLabeling);
+    check(args.file=="file.txt" && args.profile.name=="legacy","legacy route changed");
+    check(solverOptionFields(args.profile.options)==solverOptionFields(old),"legacy options changed");
+    check(!args.profile.options.searchCutoff,"legacy supplied a cutoff");
+    check(!args.profile.options.enumeration.enabled,"legacy unexpectedly enables enumeration");
+    check(!args.profile.options.nodeCg.exactMaxNegativeRoutesPerStart,"legacy exact batch no longer inherits");
+    const auto longer=parse({"file.txt","--branching","arc","--pricing","bucket","--stage-seconds","123"});
+    check(longer.profile.options.timeLimitSeconds==123 && longer.profile.options.nodeCg.timeLimitSeconds==60,
+          "legacy stage option changed nested budget semantics");
+    const auto zero=parse({"file.txt","--branching","arc","--pricing","plain","--stage-seconds","0","--max-nodes","0"});
+    check(zero.profile.options.timeLimitSeconds==0 && zero.profile.options.maxNodes==0,"zero stop controls rejected");
+}
+void baseline() {
+    const auto actual=parse({"file.txt","--profile","baseline"});
+    BpOptions expected(BranchStrategy::StartDirectedArc,PricingBackend::BucketGraph);
+    expected.timeLimitSeconds=expected.nodeCg.timeLimitSeconds=expected.nodeCg.rmp.timeLimitSeconds=expected.nodeCg.pricing.timeLimitSeconds=300;
+    expected.nodeCg.pricing.direction=PricingDirection::Bidirectional;
+    expected.nodeCg.pricing.maxLabels=4000000;
+    expected.nodeCg.ng.enabled=true;
+    expected.nodeCg.cuts.mode=CutMode::Both;expected.nodeCg.cuts.scope=CutScope::EveryNode;
+    check(solverOptionFields(expected)==solverOptionFields(actual.profile.options),"baseline differs from frozen static-gap profile");
+    check(!actual.profile.options.searchCutoff,"baseline must be no-u");
+    check(!actual.profile.options.nodeCg.exactMaxNegativeRoutesPerStart,"baseline exact batch default changed");
+    const auto aligned=makeSolverProfile("aligned");
+    auto candidate=expected;
+    candidate.nodeCg.cuts.rootSchedule.enabled=true;
+    candidate.nodeCg.pricing.bidirectionalBucketBounds=true;
+    check(solverOptionFields(aligned.options)==solverOptionFields(candidate),"aligned differs from selected global candidate");
+    check(!aligned.options.nodeCg.earlySupply.restartAfterExact &&
+          !aligned.options.nodeCg.pricing.resourceCertifiedVisitDominance &&
+          aligned.options.nodeCg.pricing.splitResource==BidirectionalSplitResource::Time,
+          "mixed ablations enabled without evidence");
+    const auto overridden=parse({"file.txt","--stage-seconds","25","--profile","baseline","--lp-seconds","4"});
+    check(overridden.profile.options.timeLimitSeconds==25 && overridden.profile.options.nodeCg.timeLimitSeconds==25
+          && overridden.profile.options.nodeCg.pricing.timeLimitSeconds==25 && overridden.profile.options.nodeCg.rmp.timeLimitSeconds==4,
+          "named profile budget override is inconsistent");
+}
+void overrides() {
+    const auto a=parse({"--pricing","plain","file.txt","--profile","aligned","--stage-seconds","9",
+        "--stabilization","on","--pool-mip","on","--safe-arcs","on","--branch-testing","history",
+        "--lp-reuse","basis","--lm-memory","arc","--shrink-memory","on","--batch-size","7","--search-cutoff","42.1"});
+    const auto& o=a.profile.options;
+    check(o.nodeCg.pricing.backend==PricingBackend::PlainLabeling && o.nodeCg.stabilization.enabled
+          && o.nodeCg.poolMip.enabled && o.nodeCg.pricing.safeArcs.enabled,"technology override lost");
+    check(o.branchTesting.enabled && !o.branchTesting.useBkf && o.branchTesting.nodeSeconds==0,"history preset wrong");
+    check(o.nodeCg.lpReuse.enabled && o.nodeCg.lpReuse.inheritBasis && !o.nodeCg.lpReuse.cloneParentModel
+          && !o.nodeCg.lpReuse.cleanColumns,"basis preset wrong");
+    check(o.nodeCg.cuts.lm.memoryMode==RouteOpt::Cuts::LmMemoryMode::Arc && o.nodeCg.cuts.lm.shrinkMemory,"memory override lost");
+    check(o.searchCutoff && std::abs(*o.searchCutoff-42.1)<1e-12,"explicit cutoff lost");
+    auto root=makeSolverProfile("baseline");applySolverOption(root,"root-cuts","on");
+    applySolverOption(root,"join-bounds","on");
+    applySolverOption(root,"heuristic-restart","on");
+    check(root.options.nodeCg.earlySupply.restartAfterExact,"heuristic restart option lost");
+    check(solverOptionFields(root.options).find("heuristic_restart=true")!=std::string::npos,"restart option not echoed");
+    applySolverOption(root,"split-resource","capacity");
+    check(root.options.nodeCg.pricing.splitResource==BidirectionalSplitResource::Capacity,"split resource lost");
+    check(root.options.nodeCg.pricing.bidirectionalBucketBounds,"join bound option lost");
+    check(solverOptionFields(root.options).find("join_bounds=true")!=std::string::npos,"join option not echoed");
+    check(root.options.nodeCg.cuts.rootSchedule.enabled,"root schedule override lost");
+    const auto visitId=solverOptionsId(root.options);
+    const auto enumId=solverOptionsId(root.options);
+    applySolverOption(root,"enumeration","on");
+    check(root.options.enumeration.enabled && solverOptionsId(root.options)!=enumId &&
+          solverOptionFields(root.options).find("enumeration=true")!=std::string::npos,"enumeration identity missing");
+    applySolverOption(root,"enumeration","off");
+    check(solverOptionsId(root.options)==enumId,"enumeration switch not reversible");
+    applySolverOption(root,"ng-adaptive","on");
+    check(root.options.nodeCg.ng.adaptive.enabled && solverOptionsId(root.options)!=enumId &&
+          solverOptionFields(root.options).find("ng_adaptive=true")!=std::string::npos,"adaptive ng identity missing");
+    applySolverOption(root,"ng-adaptive","off");
+    check(solverOptionsId(root.options)==enumId,"adaptive ng switch not reversible");
+    applySolverOption(root,"bidirectional-heuristics","on");
+    check(root.options.nodeCg.pricing.bidirectionalHeuristics && solverOptionsId(root.options)!=enumId &&
+          solverOptionFields(root.options).find("bidirectional_heuristics=true")!=std::string::npos,"bidirectional heuristic identity missing");
+    applySolverOption(root,"bidirectional-heuristics","off");
+    check(solverOptionsId(root.options)==enumId,"bidirectional heuristic switch not reversible");
+    applySolverOption(root,"visit-dominance","on");
+    check(root.options.nodeCg.pricing.resourceCertifiedVisitDominance &&
+          solverOptionFields(root.options).find("visit_dominance=true")!=std::string::npos &&
+          solverOptionsId(root.options)!=visitId,"visit dominance option not reflected in config identity");
+    applySolverOption(root,"visit-dominance","off");
+    check(solverOptionsId(root.options)==visitId,"visit dominance toggle not reversible");
+    const auto separate=parse({"file.txt","--profile","baseline","--root-cuts","on",
+        "--root-cut-rounds","6","--root-cut-updates","12","--root-cut-work","123456",
+        "--root-lm-quota","48","--root-lm-states","8","--root-repricing-seconds","2.5",
+        "--cut-rounds","2","--lm-quota","16"});
+    const auto& cuts=separate.profile.options.nodeCg.cuts;
+    check(cuts.rootSchedule.maxRounds==6 && cuts.rootSchedule.maxUpdatesPerRound==12
+          && cuts.rootSchedule.maxWorkPerNode==123456 && cuts.rootSchedule.maxActiveLm==48
+          && cuts.rootSchedule.maxLmStatesPerCustomer==8 && cuts.rootSchedule.maxRepricingSeconds==2.5,
+          "root override missing");
+    check(cuts.maxRounds==2 && cuts.lm.maxActiveCuts==16,"root override changed nonroot policy");
+    const auto b=parse({"--lp-seconds","4","file.txt","--profile","baseline","--stage-seconds","25"});
+    const auto c=parse({"--stage-seconds","25","--profile","baseline","file.txt","--lp-seconds","4"});
+    check(solverOptionsId(b.profile.options)==solverOptionsId(c.profile.options),"option order changes semantics");
+    const auto exactFirst=parse({"file.txt","--exact-batch-size","1000","--profile","baseline","--batch-size","7"});
+    const auto exactLast=parse({"file.txt","--batch-size","7","--profile","baseline","--exact-batch-size","1000"});
+    check(exactFirst.profile.options.nodeCg.pricing.maxNegativeRoutesPerStart==7 &&
+          exactFirst.profile.options.nodeCg.exactMaxNegativeRoutesPerStart==1000,
+          "EXACT override changed heuristic/common batch");
+    check(solverOptionsId(exactFirst.profile.options)==solverOptionsId(exactLast.profile.options),
+          "exact batch depends on argument order");
+    auto direct=makeSolverProfile("baseline");
+    applySolverOption(direct,"exact-batch-size","3");applySolverOption(direct,"batch-size","9");
+    check(direct.options.nodeCg.exactMaxNegativeRoutesPerStart==3 && direct.options.nodeCg.pricing.maxNegativeRoutesPerStart==9,
+          "later generic batch erased explicit EXACT override");
+    const auto rf=parse({"file.txt","--profile","baseline","--branching","rf","--ng","off","--cuts","off","--pricing-direction","forward"});
+    check(rf.profile.options.strategy==BranchStrategy::RyanFoster,"explicit RF fallback unavailable");
+}
+void rejections() {
+    rejects({},"required");rejects({"file.txt"},"required");
+    rejects({"file.txt","--profile","baseline","--profile","aligned"},"duplicate");
+    rejects({"file.txt","--profile","fastest"},"legacy, baseline or aligned");
+    rejects({"file.txt","--profile","baseline","--pricing"},"missing value");
+    rejects({"file.txt","second.txt","--profile","baseline"},"exactly one");
+    rejects({"file.txt","--profile","baseline","-u","12"},"unknown option");
+    rejects({"file.txt","--profile","baseline","--set","anything=1"},"unknown option");
+    rejects({"file.txt","--profile","baseline","--branching","rf"},"RF");
+    rejects({"file.txt","--profile","baseline","--batch-size","0"},"positive");
+    rejects({"file.txt","--profile","baseline","--exact-batch-size","0"},"positive");
+    for(const auto value:{"-1","1.5","1x","184467440737095516160","inherit"})
+        rejects({"file.txt","--profile","baseline","--exact-batch-size",value},"nonnegative integer");
+    rejects({"file.txt","--profile","baseline","--exact-batch-size","2","--exact-batch-size","3"},"duplicate");
+    rejects({"file.txt","--profile","baseline","--bucket-count","0"},"positive");
+    rejects({"file.txt","--profile","baseline","--ng-size","0"},"positive");
+    rejects({"file.txt","--profile","baseline","--ng","off","--ng-adaptive","on"},"requires --ng on");
+    rejects({"file.txt","--profile","baseline","--pricing-direction","forward","--bidirectional-heuristics","on"},"requires bidirectional");
+    rejects({"file.txt","--profile","baseline","--split-resource","capacity","--bidirectional-heuristics","on"},"requires bidirectional");
+    for(const auto value:{"-1","nan","inf","1x","1e999"," "})
+        rejects({"file.txt","--profile","baseline","--stage-seconds",value},"finite nonnegative");
+    for(const auto value:{"-1","1.5","1x","184467440737095516160"})
+        rejects({"file.txt","--profile","baseline","--max-labels",value},"nonnegative integer");
+    rejects({"file.txt","--profile","baseline","--stabilization","maybe"},"on or off");
+    rejects({"file.txt","--profile","baseline","--heuristic-restart","maybe"},"on or off");
+    rejects({"file.txt","--profile","baseline","--visit-dominance","maybe"},"on or off");
+    rejects({"file.txt","--profile","baseline","--lp-reuse","all"},"off, basis or full");
+    rejects({"file.txt","--profile","baseline","--search-cutoff","nan"},"finite nonnegative");
+    rejects({"file.txt","--profile","baseline","--root-lm-quota","-2"},"nonnegative integer");
+    rejects({"file.txt","--profile","baseline","--root-repricing-seconds","inf"},"finite nonnegative");
+    rejects({"file.txt","--profile","baseline","--split-resource","other"},"time or capacity");
+    rejects({"file.txt","--profile","baseline","--root-cuts","on","--root-cut-rounds","1"},"root schedule minimum");
+}
+struct Comma : std::numpunct<char> {char do_decimal_point() const override{return ',';}};
+void echo() {
+    auto p=makeSolverProfile("baseline");
+    const auto id=solverOptionsId(p.options);
+    check(id.size()==16,"options identity size");
+    auto out=std::ostringstream{};out.imbue(std::locale(std::locale::classic(),new Comma));
+    writeEffectiveSolverProfile(out,p,"CPLEX");
+    const auto text=out.str();
+    check(text.starts_with("CONFIG schema=1 profile=\"baseline\""),"missing config schema");
+    for(const auto token:{"solver=\"CPLEX\"","search_cutoff=NA","ng=true","lm_active=16","manual_rcc_sets=[]","max_labels_per_start=4000000",
+        "exact_batch=inherit","effective_exact_batch=16"})
+        check(text.find(token)!=std::string::npos,"missing effective setting");
+    check(text.find("meeting_fraction=0.5")!=std::string::npos,"locale changed effective values");
+    p.options.nodeCg.cuts.lm.maxActiveCuts=32;
+    check(solverOptionsId(p.options)!=id,"changed option has same identity");
+    p.options.nodeCg.cuts.lm.maxActiveCuts=16;
+    check(solverOptionsId(p.options)==id,"same options not deterministic");
+    p.options.nodeCg.exactMaxNegativeRoutesPerStart=16;
+    check(solverOptionsId(p.options)!=id,"explicit exact batch not represented in identity");
+    check(solverOptionFields(p.options).find("exact_batch=16 effective_exact_batch=16")!=std::string::npos,
+          "explicit/effective exact batch missing");
+    p.options.nodeCg.exactMaxNegativeRoutesPerStart.reset();
+    check(solverOptionsId(p.options)==id,"cleared exact override did not restore identity");
+    auto run=std::ostringstream{};writeSolverRunLog(run,p.options);
+    check(run.str().starts_with("RUN branching=arc pricing=bucket"),"legacy RUN prefix changed");
+    out.str("");writeEffectiveSolverProfile(out,makeSolverProfile("aligned"),"GUROBI");
+    check(out.str().find("profile_status=candidate")!=std::string::npos,"candidate misrepresented as tuned");
+}
+void metrics() {
+    BpResult result;result.stageId=7;result.lpSeconds=10;result.seconds=20;result.nodesSolved=2;result.cgIterations=2;
+    BpNodeRecord first;first.nodeLowerBound=5;first.lpObjective=6;first.seconds=4;first.action="split";
+    first.cgStatus=RootCgStatus::LpConverged;
+    first.cutStatistics.stopReason=CutStopReason::RoundLimit;
+    CutRoundRecord round;round.boundBefore=4;round.boundAfter=5;round.updates=2;round.repricingSeconds=.5;
+    first.cutRounds.push_back(round);
+    RootCgIteration a;a.rmpData.optimizeSeconds=.5;a.rmpData.readSeconds=.25;a.rmpData.verificationSeconds=.125;
+    a.registrationSeconds=.5;a.snapshotSeconds=.25;a.heuristicRestartedAfterExact=true;
+    a.pricingBatchSize=1000;first.iterations.push_back(a);
+    result.nodes.push_back(first);result.nodes.push_back(first);
+    result.nodes.back().iterations.front().pricingLevel=PricingLevel::Light;
+    result.nodes.back().iterations.front().pricingBatchSize=16;
+    result.searchCutoff=42;result.cutoffPrunedNodes=1;
+    result.pricingStatistics.certifiedVisitStarts=7;result.pricingStatistics.certifiedVisitBackwardGroups=3;
+    result.pricingStatistics.visitComparisonsSkipped=90;result.pricingStatistics.forwardReverseVisitDominations=11;
+    result.pricingStatistics.backwardReverseVisitDominations=4;
+    std::ostringstream out;writeSolverMetrics(out,result);
+    const auto text=out.str();
+    for(const auto token:{"METRICS schema=1 stage=7","observations=2","lp_total_seconds=10","lp_optimize_seconds=1",
+        "lp_read_seconds=0.5","lp_verify_seconds=0.25","registration_seconds=1","snapshot_seconds=0.5",
+        "lp_detail_is_nested=true","first_incumbent_seconds=NA","root_lower_bound=5","cutoff_pruned_nodes=1","heuristic_restarts=2",
+        "root_status=LpConverged","root_lp_closed=true","ROOT_CUT schema=1 stage=7","bound_before=4 bound_after=5",
+        "ROOT_CUT_STOP schema=1 stage=7 reason=RoundLimit","certified_visit_starts=7","certified_visit_backward_groups=3",
+        "visit_comparisons_skipped=90","forward_reverse_visit_dominations=11","backward_reverse_visit_dominations=4",
+        "exact_batch_min=1000 exact_batch_max=1000","heuristic_batch_min=16 heuristic_batch_max=16"})
+        check(text.find(token)!=std::string::npos,"incorrect metrics field");
+    check(result.nodes.size()==2 && result.lpSeconds==10,"reporting mutated solver state");
+    result.nodes.front().cgStatus=RootCgStatus::TimeLimit;out.str("");writeSolverMetrics(out,result);
+    check(out.str().find("root_status=TimeLimit root_lp_closed=false")!=std::string::npos,"unclosed root reported as closed");
+}
+}
+int main(int argc,char** argv) {
+    try {
+        check(argc==2,"case required");const std::string name=argv[1];
+        if(name=="defaults")defaults();else if(name=="baseline")baseline();else if(name=="overrides")overrides();
+        else if(name=="rejections")rejections();else if(name=="echo")echo();else if(name=="metrics")metrics();
+        else throw std::runtime_error("unknown case");
+        std::cout<<"PASS "<<name<<'\n';return 0;
+    } catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
+}

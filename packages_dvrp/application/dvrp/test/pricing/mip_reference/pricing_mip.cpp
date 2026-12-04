@@ -226,8 +226,9 @@ namespace RouteOpt::Application::DVRP::Testing {
                 Owner owner; owner.open(limit); Model m{owner.solver}; m.build(s,d,k);
                 checked(owner.solver.mipOptimize(), "mipOptimize");
                 int raw=0; checked(owner.solver.getStatus(&raw), "status"); r.rawStatus=raw;
-                const auto status=Solver::classifyStatus(raw,true);
-                r.message="CPLEX status="+std::to_string(raw);
+                SolverStatusInfo status;
+                checked(owner.solver.getStatusInfo(true,&status),"MIP status and solution availability");
+                r.message=std::string(Solver::backendName())+" status="+std::to_string(raw);
                 if(status.termination==SolverTermination::Infeasible)r.status=PricingMipStatus::Infeasible;
                 else if(status.termination==SolverTermination::Optimal)r.status=PricingMipStatus::Optimal;
                 else if(status.termination==SolverTermination::TimeLimit || status.termination==SolverTermination::Feasible)

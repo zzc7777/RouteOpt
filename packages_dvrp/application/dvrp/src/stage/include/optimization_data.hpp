@@ -14,6 +14,15 @@ namespace RouteOpt::Application::DVRP {
         std::vector<Cuts::CutDefinition> definitions;
         std::size_t revision{};
     };
+    // Heuristic activity evidence only; never an LP closure certificate.
+    // Value-copied to children. A changed memory or a new CutId starts at zero.
+    struct CutActivityState {
+        std::shared_ptr<const CutState> cuts;
+        std::map<Cuts::CutId,std::size_t> inactiveClosures;
+        OptimizationStamp stamp;
+        BranchContext context;
+        std::size_t modelRevision{};
+    };
     enum class RmpPhase { Feasibility, Cost };
     enum class RmpLpStatus { OptimalRmp, TimeLimit, Error };
     enum class RmpRowKind { Customer, ExternalStart, Branch, Cut };
@@ -43,6 +52,7 @@ namespace RouteOpt::Application::DVRP {
         std::map<DirectedArc,double> branches;
         std::shared_ptr<const CutState> cuts;
         std::map<Cuts::CutId,double> cutDuals;
+        bool heuristicOnly{}; // Search vector, never an original LP/EXACT certificate.
     };
     struct RmpReadStatistics {
         double optimizeSeconds{}, readSeconds{}, verificationSeconds{}; // Per solve, contained in solveSeconds.
@@ -50,6 +60,7 @@ namespace RouteOpt::Application::DVRP {
         std::size_t verifiedColumns{}; // This solve, including zero-valued columns.
         std::size_t projectedCutDuals{}; // Tiny positive solver duals projected to the <= cone, then reverified.
         double largestProjectedCutDual{};
+        std::size_t simplexIterations{}; // This LP call; presolve/retained optimum can require zero.
     };
     struct RmpLpResult {
         std::size_t stageId{}, modelRevision{};
@@ -57,7 +68,7 @@ namespace RouteOpt::Application::DVRP {
         RmpLpStatus status{RmpLpStatus::Error};
         std::optional<int> rawStatus;
         std::optional<double> objective, artificialSum, routeCost, totalPlannedCost;
-        std::vector<double> lambda, reducedCosts; // Indexed by stable real column ID.
+        std::vector<double> lambda, reducedCosts; // Current snapshot's dense real ID; NOT stable across model revisions.
         std::vector<double> artificial; // Indexed by LP row.
         std::optional<RmpDuals> duals;
         double solveSeconds{};
@@ -72,6 +83,7 @@ namespace RouteOpt::Application::DVRP {
         double timeLimitSeconds{60.0}; // Per LP, not a BP time budget.
         std::shared_ptr<const NgState> ng;
         std::shared_ptr<const CutState> cuts; // Null means OFF. Shared StageData overload required.
+        bool dualSimplex{false}; // Explicit method per call; false restores automatic selection.
     };
 
     struct RmpSnapshotColumn {

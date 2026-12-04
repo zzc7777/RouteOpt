@@ -9,10 +9,19 @@ std::shared_ptr<const CutState> appendRccCuts(std::shared_ptr<const StageData> d
     std::shared_ptr<const CutState> previous, const std::vector<std::vector<int>>& sets,
     Cuts::CutId& nextId);
 void validateCutState(const CutState&, const StageData&);
+// Remove valid inequalities only; preserve retained IDs and increment revision,
+// including when the resulting definitions are empty. Never mutates previous.
+std::shared_ptr<const CutState> removeCuts(std::shared_ptr<const StageData>,
+    std::shared_ptr<const CutState> previous,std::span<const Cuts::CutId> ids);
 std::vector<std::pair<Cuts::CutId,int>> evaluateCuts(const CutState&,const StageRoute&);
 int cutCoefficient(const Cuts::CutDefinition&,std::span<const int> localSequence);
 std::shared_ptr<const CutState> appendLmSrcCuts(std::shared_ptr<const StageData>,
     std::shared_ptr<const CutState>,const std::vector<Cuts::LmSrcSpec>&,Cuts::CutId& nextId);
+// Preserve each strictly nonzero LP column's coefficient while shrinking memory.
+// Atomic immutable publication; caller must rebuild and reprice before using a new LP proof.
+std::shared_ptr<const CutState> reduceLmSrcMemory(const std::shared_ptr<const StageData>&,
+    const RmpLpResult&,std::span<const RmpColumn>,const Cuts::SeparationBudget& = {},
+    std::size_t* workUsed = nullptr);
 void validateCutDuals(const std::shared_ptr<const CutState>&,const RmpDuals&);
 struct RccCutBatch : Cuts::RccSeparationResult {
     std::shared_ptr<const StageData> data;
@@ -33,8 +42,11 @@ struct LmSrcCutBatch : Cuts::LmSrcSeparationResult {
 };
 // Upper bound on commit work.check() calls, not validation or a proof of feasibility.
 // The estimate itself is charged to planningWork and saturates on size overflow.
+// Optional discoveryPreparation reports the fixed snapshot/index preparation work,
+// not a guarantee that candidate search will finish or find a cut.
 std::size_t estimateLmCommitWork(const RmpLpResult&,std::span<const RmpColumn>,
-    std::size_t maxUpdates,std::size_t maxMemory,Cuts::SeparationWork& planningWork);
+    std::size_t maxUpdates,std::size_t maxMemory,Cuts::SeparationWork& planningWork,
+    std::size_t* discoveryPreparation = nullptr,std::size_t stateQuotaCustomerCount = 0);
 LmSrcCutBatch separateLmSrcCuts(std::shared_ptr<const StageData>,const RmpLpResult&,
     std::span<const RmpColumn>,const Cuts::LmSrcSeparationOptions& = {},const Cuts::SeparationBudget& = {});
 std::shared_ptr<const CutState> commitLmSrcBatch(const std::shared_ptr<const StageData>&,

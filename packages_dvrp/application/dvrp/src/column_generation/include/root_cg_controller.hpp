@@ -6,14 +6,30 @@
 #include "pricing_controller.hpp"
 #include "rmp_controller.hpp"
 #include "node_state.hpp"
+#include "integer_witness.hpp"
+#include "pool_mip.hpp"
 
 namespace RouteOpt::Application::DVRP {
     enum class RootCgStatus {
         LpConverged, LpInfeasible, TimeLimit, ResourceLimit,
-        IterationLimit, NumericalUnresolved, Error
+        IterationLimit, NumericalUnresolved, Error, HeuristicProbeFinished
     };
     enum class CutMode { Off, Rcc, LmSrc, Both };
     enum class CutScope { RootOnly, EveryNode };
+    struct CutManagementOptions {
+        bool enabled{true}; // Only within enabled cut mode/scope; false reproduces append-only scheduling.
+        std::size_t inactiveClosures{2}, maxRemovalsPerNode{4};
+        double dualTolerance{1e-9}, slackTolerance{1e-6};
+    };
+    // Optional root-only experiment. These are hard ceilings, not a promise to
+    // consume every round. Descendants retain the ordinary per-node budgets.
+    struct RootCutScheduleOptions {
+        bool enabled{false};
+        std::size_t maxRounds{12}, maxUpdatesPerRound{32}, maxWorkPerNode{20000000};
+        std::size_t maxActiveRcc{64}, maxActiveLm{128}, maxLmStatesPerCustomer{24};
+        std::size_t minimumRounds{2}, stagnantRounds{2};
+        double minimumRelativeGain{1e-4}, maxRepricingSeconds{10};
+    };
     struct CutOptions {
         CutMode mode{CutMode::Off};
         CutScope scope{CutScope::RootOnly};
@@ -21,11 +37,25 @@ namespace RouteOpt::Application::DVRP {
         std::size_t maxLibraryBytes{64*1024*1024};
         Cuts::RccSeparationOptions rcc;
         Cuts::LmSrcSeparationOptions lm;
+        CutManagementOptions management;
+        RootCutScheduleOptions rootSchedule;
     };
+    enum class CutStopReason { None, RoundLimit, WorkLimit, UpdatesDisabled,
+        BoundTailOff, RepricingCost, NoUsableCandidate, IntegerGapClosed };
     struct CutRunStatistics {
         std::size_t calls{}, rounds{}, work{}, softStops{}, skipped{};
         std::size_t newRcc{}, newLm{}, memoryUpdates{}, inherited{}, active{}, maxMemory{};
         double seconds{}; // Separation plus commit validation, not rebuilding/pricing.
+        std::size_t managementObservations{}, managementWork{}, retirementPasses{}, retiredRcc{}, retiredLm{};
+        std::size_t managementQuotaHits{}, managementCandidates{};
+        double managementSeconds{}; // Also included in seconds; work is included in work above.
+        std::size_t memoryReductionAttempts{}, memoryReductions{}, memoryEntriesRemoved{}, memoryReductionWork{};
+        std::size_t maxArcMemory{}; // Edge count; do not compare with node-memory cardinality.
+        double memoryReductionSeconds{};
+        // Per-node diagnostics. The aggregate BP statistics do not combine
+        // terminal reasons belonging to different nodes.
+        CutStopReason stopReason{CutStopReason::None};
+        bool rootScheduleUsed{};
     };
     struct CutRoundRecord {
         Cuts::CutFamily family{Cuts::CutFamily::Rcc};
@@ -34,6 +64,23 @@ namespace RouteOpt::Application::DVRP {
         std::size_t planningWork{}, discoveryLimit{}, discoveryWork{}, commitReserve{}, commitWork{};
         double seconds{};
         std::string message;
+        std::size_t activeRccBefore{}, activeLmBefore{}, candidateCount{};
+        std::size_t effectiveMaxRounds{}, effectiveMaxWork{}, effectiveMaxUpdates{};
+        std::size_t effectiveMaxActiveRcc{}, effectiveMaxActiveLm{}, effectiveStatesPerCustomer{};
+        Cuts::SeparationStatistics discovery;
+        std::optional<double> boundBefore, boundAfter, repricingSeconds;
+        double cgWorkSecondsBefore{}; // Sum of measured LP/pricing work, not wall time.
+    };
+    struct EarlySupplyOptions {
+        bool enabled{true}; // Only with useHeuristicPricing; false restores legacy escalation.
+        bool stopAfterBatch{false}; // Independent heuristic early-stop experiment; Exact ignores it.
+        bool restartAfterExact{false}; // Cost/Full only: resume quota-deferred heuristics after real EXACT supply.
+        std::size_t maxProductiveSoftLimitRoundsPerLevel{32}; // Per Phase/domain/level, productive soft-limit calls only.
+    };
+    struct DualStabilizationOptions {
+        bool enabled{false}; // Cost heuristics only; raw RMP/EXACT proofs remain untouched.
+        double centerWeight{0.5}; // [0,1); zero restores raw search.
+        std::size_t maxConsecutiveRounds{8}; // Periodically refresh with the raw dual.
     };
     struct RootCgOptions {
         explicit RootCgOptions(PricingBackend backend) { pricing.backend = backend; }
@@ -42,12 +89,20 @@ namespace RouteOpt::Application::DVRP {
         NgOptions ng;
         CutOptions cuts;
         RmpOptions rmp;
+        LpReuseOptions lpReuse; // A10, off by default; model/basis are never closure certificates.
         PricingOptions pricing;
+        // Optional CG-only supply cap. Nullopt inherits pricing's common cap;
+        // changing it never permits Exact to stop before its full-domain proof.
+        std::optional<std::size_t> exactMaxNegativeRoutesPerStart;
         bool addInitialRoutes{true};
         double absoluteGapTolerance{1e-6}, relativeGapTolerance{1e-8};
         bool useHeuristicPricing{false}; // BP opts in; standalone root/exact oracle API stays unchanged.
         double lightTimeLimitSeconds{0.25}, heavyTimeLimitSeconds{1};
         std::size_t lightMaxLabels{5000}, heavyMaxLabels{20000};
+        EarlySupplyOptions earlySupply;
+        DualStabilizationOptions stabilization;
+        PoolMipOptions poolMip; // Optional, separate restricted MIP; never a node lower-bound proof.
+        std::shared_ptr<const IntegerWitness> stageIncumbent; // Optional global UB; rechecked against the stage, not this node's branches.
         std::vector<std::vector<int>> manualRccSets; // C0 root/node experiments, original IDs. Empty = OFF.
     };
     struct RootCgBound {
@@ -80,24 +135,46 @@ namespace RouteOpt::Application::DVRP {
         std::size_t nodeId{};
         std::optional<PricingStatistics> pricingStatistics; // Empty when pricing was not called.
         PricingLevel pricingLevel{PricingLevel::Exact};
+        std::size_t pricingBatchSize{}; // Actual per-start cap; zero if pricing was not invoked.
+        std::optional<double> pricingStartedSeconds; // Node CG clock, including incomplete calls.
+        std::size_t heuristicCandidates{}, heuristicProductiveRounds{}, heuristicProductiveSoftLimitRounds{};
+        std::string heuristicEscalationReason; // Empty when staying at this level.
+        bool heuristicRestartedAfterExact{};
+        std::string heuristicRestartReason; // Nonempty only when a quota-deferred cycle is consumed.
+        bool stabilizedPricing{}, stabilizationRawRetry{};
+        std::size_t stabilizationRejectedCandidates{};
+        double stabilizationSeconds{}; // Mixing plus raw re-scoring; outside pricingSeconds.
         PricingDirection pricingDirection{PricingDirection::Forward};
         std::size_t ngMaxNeighborhood{}, ngPositiveRepeatedColumns{}, ngBranchRows{};
+        bool ngMemoryReduced{}, ngRolledBack{}, ngRecovery{};
         RmpReadStatistics rmpData;
         double registrationSeconds{}, snapshotSeconds{};
         std::size_t registeredColumns{}, copiedSnapshotColumns{}; // Actual inputs/copies in this iteration.
+        std::optional<double> integerRouteCost; // Verified proposal from this LP, not its objective or a bound.
+        bool integerImproved{};
+        double integerCheckSeconds{};
+        std::optional<PoolMipResult> poolMip; // Diagnostics only; witness is moved to the node result.
+        bool poolMipWitnessFound{}, poolMipImproved{};
+        std::optional<double> poolMipFoundSeconds; // Node clock after independent verification.
+        std::vector<Cuts::CutId> retiredCutIds;
     };
     struct RootCgResult {
+        std::shared_ptr<const StageData> data; // Immutable certificate identity; a stageId alone is not sufficient.
         std::size_t stageId{};
         PricingBackend backend{PricingBackend::PlainLabeling};
         PricingDirection direction{PricingDirection::Forward};
         RootCgStatus status{RootCgStatus::Error};
         std::optional<RootCgSnapshot> snapshot;
+        std::optional<IntegerWitness> incumbent; // Owned real routes survive later LPs and model rebuilds.
+        std::optional<double> firstIntegerSeconds; // Since this node CG began, after independent verification.
+        std::optional<double> firstExactSeconds; // Since node CG began, before the first EXACT call.
         std::vector<RootCgIteration> iterations;
         std::vector<RouteId> inheritableRoutes;
         std::size_t inheritedColumns{};
         std::shared_ptr<const NgState> ng;
         std::size_t ngAugmentations{}, ngMandatoryAugmentations{}, ngFullFallbacks{}, ngFilteredColumns{};
-        std::optional<double> retainedLowerBound; // Valid scalar across monotone ng rebuilds, never closure evidence.
+        std::size_t ngReductions{}, ngMemoryEntriesRemoved{}, ngRollbacks{}, ngRecoveryRounds{};
+        std::optional<double> retainedLowerBound; // Valid INTEGER-domain bound across ng/cut rebuilds, never current-LP closure evidence.
         double seconds{};
         std::string message;
         BranchContext context;
@@ -105,10 +182,15 @@ namespace RouteOpt::Application::DVRP {
         std::shared_ptr<const CutState> cuts;
         CutRunStatistics cutStatistics;
         std::vector<CutRoundRecord> cutRounds;
+        CutActivityState cutActivity;
+        std::shared_ptr<const RmpBasisSnapshot> basis;
+        std::optional<std::size_t> modelToken;
+        LpReuseStatistics lpReuse;
     };
     class DVRP_NodeSolver {
     public:
-        RootCgResult solve(StageSolveSession&,const NodeState&,const RootCgOptions&) const;
+        enum class Mode { Full, HeuristicProbe }; // Probe stops BEFORE EXACT; never supplies a closure certificate.
+        RootCgResult solve(StageSolveSession&,const NodeState&,const RootCgOptions&,Mode=Mode::Full) const;
     };
     class DVRP_RootCgController {
     public:

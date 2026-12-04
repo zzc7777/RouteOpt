@@ -66,7 +66,14 @@ void limits(){auto s=sample();
         o.timeLimitSeconds=0;auto r=DVRP_BpController{}.solve(s,o);check(r.status==BpStatus::TimeLimit&&!r.incumbent&&r.remainingNodes==1,"zero time");
         o.timeLimitSeconds=60;o.maxNodes=0;r=DVRP_BpController{}.solve(s,o);check(r.status==BpStatus::NodeLimit&&r.stoppedNode&&*r.lowerBound==0,"zero nodes lost active");
         o.maxNodes=1;r=DVRP_BpController{}.solve(s,o);check(r.status==BpStatus::NodeLimit&&r.nodesSplit==1&&r.remainingNodes==2,"node limit after split");
-        check(r.lowerBound&&*r.lowerBound<=30&&!r.incumbent,"node cutoff invalid bound");
+        check(r.lowerBound&&*r.lowerBound<=30&&r.incumbent&&r.upperBound&&*r.upperBound>=40&&*r.upperBound<=60,"node cutoff lost intermediate witness or invalid bound");
+        const auto universe=enumerateStage(s);std::map<int,int> coverage;double actual=0;
+        for(const auto& route:r.incumbent->routes) {
+            auto it=std::find_if(universe.routes().begin(),universe.routes().end(),[&](const auto& x){return x.route.startKey==route.startKey&&x.route.customerSequence==route.customerSequence;});
+            check(it!=universe.routes().end(),"cutoff witness not in independent universe");actual+=it->cost;
+            for(int id:route.customerSequence)++coverage[id];
+        }
+        for(const auto& c:s.customers)check(coverage[c.id]==1,"cutoff witness coverage");close(actual,*r.upperBound,"cutoff cost");
         o.maxNodes=100;o.nodeCg.maxIterations=1;r=DVRP_BpController{}.solve(s,o);check(r.status==BpStatus::IterationLimit,"iteration limit");
         o.nodeCg.maxIterations=100;o.nodeCg.pricing.maxLabels=0;r=DVRP_BpController{}.solve(s,o);check(r.status==BpStatus::ResourceLimit,"labels limit");
         o.nodeCg.pricing.maxLabels=200000;o.nodeCg.pricing.timeLimitSeconds=0;r=DVRP_BpController{}.solve(s,o);check(r.status==BpStatus::TimeLimit,"component timeout");

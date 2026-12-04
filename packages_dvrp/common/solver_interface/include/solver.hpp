@@ -27,7 +27,9 @@
 
 namespace RouteOpt {
     // DVRP additions: keep LP/MIP termination distinct from API error codes.
-    enum class SolverTermination { Optimal, Feasible, Infeasible, TimeLimit, Error };
+    enum class SolverTermination { Optimal, Feasible, Infeasible, TimeLimit, ResourceLimit, Error };
+    // Backend-neutral basis values. These are not the native Gurobi encodings.
+    enum SolverBasisStatus { SolverAtLower = 0, SolverBasic = 1, SolverAtUpper = 2, SolverFree = 3 };
     struct SolverStatusInfo {
         SolverTermination termination{SolverTermination::Error};
         bool hasPrimal{};
@@ -42,6 +44,15 @@ namespace RouteOpt {
     class Solver {
     public:
         static SolverStatusInfo classifyStatus(int rawStatus, bool mip);
+        static const char* backendName() noexcept;
+        // MIP limit statuses do not encode incumbent availability on every backend.
+        int getStatusInfo(bool mip, SolverStatusInfo* value) const;
+        int getBasis(int* columns, int* rows, bool* available) const;
+        int setBasis(const int* columns, const int* rows);
+        int getIterationCount(double* value) const;
+        int isContinuousLp(bool* value) const;
+        int setWallClock();
+        int closeEnv();
         int getMipBestBound(double* value) const;
         int setEnvMIPAbsGap(double value);
         int getVTypeArray(int first, int len, char* values) const;

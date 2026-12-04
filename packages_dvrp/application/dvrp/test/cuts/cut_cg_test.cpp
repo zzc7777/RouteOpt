@@ -1,6 +1,7 @@
 #include "cut_test_support.hpp"
 #include "root_cg_controller.hpp"
 #include "bp_controller.hpp"
+#include "node_cg_internal.hpp"
 #include "solver.hpp"
 #include <iostream>
 using namespace CutTest;
@@ -417,6 +418,7 @@ void lmPartial() {
     check(after.snapshot->lp.stamp.modelGeneration!=snap.lp.stamp.modelGeneration,"Partial reused old closure proof");
     std::cout<<"snapshot_prefixes="<<complete.statistics.work<<" verified_partials="<<prefixes<<" commit_prefixes="<<commitWork<<'\n';
 }
+void lmSparseCommit();
 void lmReserve() {
     Cuts::SeparationWork empty;RmpLpResult blank;
     check(estimateLmCommitWork(blank,{},0,0,empty)==3 && empty.used==1,"empty commit estimate");
@@ -440,6 +442,60 @@ void lmReserve() {
         try{commitWithCheckedAllowance(session,corrupt,lp,columns);}catch(const std::exception&){refused=true;}check(refused,"reserve bypasses independent validation");
     }
     std::cout<<"reserve_pool_cases="<<cases<<'\n';
+    lmSparseCommit();
+}
+void lmSparseCommit() {
+    auto s=fractional();s.customers.push_back({44,{0,0},0,0,100,0});
+    s.externalStarts.push_back({3,StartKind::External,99,{0,0},12,0});
+    StageSolveSession session(s);NodeState node;
+    RootCgOptions o(PricingBackend::PlainLabeling);
+    auto root=DVRP_NodeSolver{}.solve(session,node,o);check(root.status==RootCgStatus::LpConverged,root.message);
+    auto lp=root.snapshot->lp;auto columns=root.snapshot->columns;
+    auto batch=separateLmSrcCuts(session.data(),lp,columns);check(!batch.candidates.empty(),"sparse fixture has no cut");
+    CutState view;view.data=session.data();const auto candidate=batch.candidates.front();
+    auto sample=std::find_if(columns.begin(),columns.end(),[&](const auto& c){return oracleCut(c.route,view,candidate.definition)>0;});
+    check(sample!=columns.end(),"no contributing route");const auto copy=*sample;
+    for(int j=0;j<2000;++j){auto c=copy;c.id=columns.size();c.lpColumn+=10000+j;columns.push_back(c);lp.lambda.push_back(0);}
+    batch=separateLmSrcCuts(session.data(),lp,columns);check(!batch.candidates.empty(),"zero padding lost candidate");
+    std::size_t used=0;auto committed=session.withSeparatedLmSrcCuts(batch,lp,columns,{},&used);
+    check(committed && !lp.cuts,"sparse commit failed or mutated parent");
+    std::size_t visits=0,nonzeroVisits=0;for(std::size_t j=0;j<columns.size();++j){visits+=columns[j].route.customerSequence.size();if(lp.lambda[j]!=0)nonzeroVisits+=columns[j].route.customerSequence.size();}
+    Cuts::SeparationWork planning;std::size_t preparation=0;
+    const auto reserve=estimateLmCommitWork(lp,columns,8,4,planning,&preparation);
+    const auto legacy=3+2*columns.size()+visits+8*(6+visits+4);
+    check(reserve<legacy && used<=reserve,"zero-weight visits still repeated per candidate");
+    check(preparation==3+4*columns.size()+2*visits,"discovery preparation estimate changed");
+    // A forged zero column must still fail full input validation, even with matching provenance.
+    auto reject=[&](auto b,auto values,auto cols){bool failed=false;try{session.withSeparatedLmSrcCuts(b,values,cols);}catch(const std::exception&){failed=true;}check(failed,"invalid sparse batch accepted");};
+    auto badColumns=columns;badColumns.back().cost+=1;auto bad=batch;bad.sourceColumns=badColumns;reject(bad,lp,badColumns);
+    badColumns=columns;badColumns.back().route.customerSequence[0]=99999;bad=batch;bad.sourceColumns=badColumns;reject(bad,lp,badColumns);
+    auto shortLp=lp;shortLp.lambda.pop_back();bad=batch;bad.sourceLp=shortLp;reject(bad,shortLp,columns);
+    // Put the threshold between the exact signed violation and the value obtained
+    // by discarding the tiny weight. Both signs must affect acceptance.
+    for(double tiny:{-1e-10,1e-10}) {
+        auto signedLp=lp;signedLp.lambda.back()=tiny;
+        auto signedBatch=separateLmSrcCuts(session.data(),signedLp,columns);
+        check(Cuts::usableLmBatch(signedBatch.status),signedBatch.message);
+        signedBatch.candidates={candidate};long double exact=0,zero=0;
+        for(std::size_t j=0;j<columns.size();++j){const int coefficient=oracleCut(columns[j].route,view,candidate.definition);exact+=static_cast<long double>(signedLp.lambda[j])*coefficient;zero+=static_cast<long double>(lp.lambda[j])*coefficient;}
+        signedBatch.options.violationTolerance=double((exact+zero)/2-candidate.definition.rhs);
+        if(tiny<0)reject(signedBatch,signedLp,columns);
+        else check(bool(session.withSeparatedLmSrcCuts(signedBatch,signedLp,columns)),"tiny positive weight was discarded");
+    }
+    // Three rounds must share SEARCH work, not divide away fixed input/commit costs.
+    CutOptions options;options.mode=CutMode::LmSrc;options.maxRounds=3;
+    options.maxWorkPerNode=2*reserve+4*columns.size()+2*visits+1000;
+    RootCgResult result;auto next=NodeCgDetail::nextCuts(session,lp,columns,options,std::chrono::steady_clock::now()+std::chrono::seconds(30),result);
+    check(next && result.cutStatistics.newLm>0,"round slicing starved sparse large-pool separation");
+    check(result.cutStatistics.work<=options.maxWorkPerNode,"sparse scheduling exceeded total budget");
+    for(const auto& record:result.cutRounds){check(record.work==record.planningWork+record.discoveryWork+record.commitWork,"sparse work ledger mismatch");check(record.commitWork<=record.commitReserve,"sparse commit exceeded reserve");}
+    close(*full(s,{},nullptr,{},false,next.get()),40);
+    // Exact boundary, cancellation then retry preserve atomic publication.
+    Cuts::SeparationBudget limit;limit.maxWork=used-1;bool stopped=false;
+    try{session.withSeparatedLmSrcCuts(batch,lp,columns,limit);}catch(const Cuts::SeparationStop&){stopped=true;}
+    check(stopped && !lp.cuts,"sparse cancelled commit published state");limit.maxWork=used;
+    check(bool(session.withSeparatedLmSrcCuts(batch,lp,columns,limit)),"sparse exact work boundary/retry failed");
+    std::cout<<"sparse_columns="<<columns.size()<<" visits="<<visits<<" nonzero_visits="<<nonzeroVisits<<" old_reserve="<<legacy<<" new_reserve="<<reserve<<" actual_commit="<<used<<'\n';
 }
 void lmRandom() {
     std::mt19937 rng(20261120);std::size_t separated=0;

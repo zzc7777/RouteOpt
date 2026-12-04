@@ -1,0 +1,210 @@
+// Independent original-ID segmented-floor oracle. No production cut transition,
+// backward transform or join is used to compute the expected route coefficients.
+#include "cut_test_support.hpp"
+#include "bidirectional_internal.hpp"
+#include <iostream>
+#include <numeric>
+#include <tuple>
+using namespace CutTest;
+namespace {
+namespace Cuts=RouteOpt::Cuts;
+using namespace PricingDetail;
+std::size_t calls{},witnesses{},transforms{},joins{},dominanceChecks{},removed{},fallbacks{},certificates{};
+struct Expected {
+    std::map<int,double> minima;
+    std::map<std::pair<int,std::vector<int>>,std::pair<double,double>> routes;
+    Expected(const StageProblem& s,const std::vector<EnumeratedRoute>& all,const RmpDuals& d) {
+        minima[s.originStart.startKey]=INF;for(const auto& k:s.externalStarts)minima[k.startKey]=INF;
+        for(const auto& r:all){const auto rc=mixedRc(r,d);minima.at(r.route.startKey)=std::min(minima.at(r.route.startKey),rc);
+            routes.emplace(std::make_pair(r.route.startKey,r.route.customerSequence),std::make_pair(r.cost,rc));}
+    }
+};
+void verify(const PricingResult& r,const Expected& e) {
+    ++calls;check(r.status==PricingStatus::Complete,r.message);check(r.starts.size()==e.minima.size(),"missing arc-memory start");
+    auto witness=[&](const PricedRoute& p){auto it=e.routes.find({p.route.startKey,p.route.customerSequence});
+        check(it!=e.routes.end(),"arc-memory witness outside independent universe");close(p.cost,it->second.first);close(p.reducedCost,it->second.second);++witnesses;};
+    for(const auto& k:r.starts){const double best=e.minima.at(k.startKey);check(k.hasFeasibleRoute==std::isfinite(best),"arc-memory route existence");
+        if(std::isfinite(best)){check(k.minimumReducedCost && k.bestRoute,"missing arc-memory minimum");close(*k.minimumReducedCost,best);witness(*k.bestRoute);}
+        else check(!k.minimumReducedCost && !k.bestRoute,"infeasible arc-memory start has evidence");}
+    for(const auto& p:r.candidates){check(p.reducedCost<-1e-5,"nonnegative arc-memory candidate");witness(p);}
+    removed+=r.statistics.safeArcsRemoved;fallbacks+=r.statistics.safeArcFallbacks;certificates+=r.statistics.safeArcCertificates;
+}
+StageProblem five() {
+    auto s=sample();while(s.customers.size()<5){const int i=int(s.customers.size());s.customers.push_back({101+13*i,{double(i),double(i%2)},1,0,80,0});}
+    return s;
+}
+std::shared_ptr<const CutState> memoryCuts(const std::shared_ptr<const StageData>& data,int variant,bool rcc=true,bool mixed=true) {
+    Cuts::CutId id=1;auto node=rcc?appendRccCuts(data,{},allSets(data->stage),id):nullptr;
+    node=appendLmSrcCuts(data,node,rank1Specs(data->stage,variant),id);
+    auto next=std::make_shared<CutState>(*node);next->revision+=1+variant;
+    for(auto& c:next->definitions)if(c.family==Cuts::CutFamily::LmSrc && (!mixed || c.id%3)) {
+        c.memoryMode=Cuts::LmMemoryMode::Arc;c.memory.clear();
+        for(int i=1;i<=data->n();++i)for(int j=i;j<=data->n();++j)
+            if(variant%5==1 || (variant%5!=0 && (i*17+j*7+variant+int(c.id))%4))c.arcMemory.emplace_back(i,j);
+    }
+    validateCutState(*next,*data);return next;
+}
+RmpDuals duals(const StageProblem& s,const BranchContext& context,const std::shared_ptr<const NgState>& ng,
+              const std::shared_ptr<const CutState>& cuts,int variant,RmpPhase phase=RmpPhase::Cost) {
+    RmpDuals d;d.stageId=s.stageId;d.context=context;d.phase=phase;d.ng=ng;d.cuts=cuts;
+    d.stamp={31,ng?ng->revision:0,cuts?cuts->revision:0};
+    for(const auto& c:s.customers)d.customers[c.id]=double((c.id*7+variant)%31)-8;
+    for(const auto& k:s.externalStarts)d.externalStarts[k.startKey]=double((k.startKey+variant)%13)-4;
+    if(ng)for(const auto& a:ngBranchRows(context))d.branches[a]=double(variant%7)-3.25;
+    if(cuts)for(const auto& c:cuts->definitions)d.cutDuals[c.id]=variant%4?-double(1+c.id%5):-1e-10;
+    return d;
+}
+void exercise(const StageProblem& s,int variant,bool thorough) {
+    const auto data=std::make_shared<const StageData>(s);const auto cuts=memoryCuts(data,variant);
+    const auto elementary=enumerateStage(s);
+    for(auto strategy:strategies) {
+        BranchContext context{19,strategy,{}};const auto arcs=candidates(elementary,strategy);
+        if(variant%3 && !arcs.empty()){auto a=arcs[variant%arcs.size()];a.use=variant%2;context.decisions.push_back(a);}
+        context=normalizeBranches(s,context);
+        for(bool relaxed:{false,true}) {
+            const auto ng=relaxed?makeNgState(data,1+variant%2):nullptr;
+            const auto all=universe(s,context,ng);DVRP_PricingController engine(data,context);engine.bindNg(ng);engine.bindCuts(cuts);
+            for(auto phase:{RmpPhase::Feasibility,RmpPhase::Cost}) {
+                const auto d=duals(s,context,ng,cuts,variant,phase);const Expected expected(s,all,d);
+                for(auto backend:backends) {
+                    PricingOptions o;o.backend=backend;o.bucketCount=1+variant%7;o.maxNegativeRoutesPerStart=16;o.balanceBidirectional=false;
+                    verify(engine.price(d,o),expected);o.direction=PricingDirection::Bidirectional;
+                    const auto splits=thorough?std::vector<double>{0.,.3,.5,1.}:std::vector<double>{double(variant%5)/4};
+                    for(double split:splits)for(bool share:{false,true}){o.meetingFraction=split;o.shareBackwardLabels=share;verify(engine.price(d,o),expected);}
+                }
+            }
+        }
+    }
+}
+void fixtures() {
+    auto s=five();exercise(s,0,true);exercise(s,1,true);exercise(s,2,true);
+    // Equal numeric keys do not give a customer the identity of a source.
+    s.customers.front().id=s.externalStarts.front().startKey;exercise(s,3,true);
+    for(auto& c:s.customers){c.location={0,0};c.demand=0;c.serviceTime=0;}
+    for(auto& k:s.externalStarts){k.location={0,0};k.remainingCapacity=0;k.startTime=80;}
+    exercise(s,4,true);
+    // Hand-check the decisive C->C boundary, using an empty Arc memory.
+    auto data=std::make_shared<const StageData>(s);const auto cuts=memoryCuts(data,0,false,false);
+    const auto& c=*std::find_if(cuts->definitions.begin(),cuts->definitions.end(),[](const auto& cut){return cut.customers.size()==3;});
+    StageRoute route{s.originStart.startKey,{s.customers[c.customers[0]-1].id,s.customers[c.customers[1]-1].id}};
+    check(oracleCut(route,*cuts,c)==0,"missing C-to-C arc memory should split the two weights");
+}
+void random() {
+    std::mt19937 rng(20261202);
+    for(int trial=0;trial<16;++trial){auto s=randomStage(rng,trial);
+        while(s.customers.size()<5){const int i=int(s.customers.size());s.customers.push_back({301+i*13,{double(rng()%11),double(rng()%7)},1,0,90,0});}
+        try{exercise(s,trial,false);}catch(const std::exception& e){save(s,trial,e.what(),20261202);throw;}}
+}
+std::vector<int> original(const StageProblem& s,const std::vector<int>& local) {
+    std::vector<int> result;for(int j:local)result.push_back(s.customers.at(j-1).id);return result;
+}
+// Independent first/last segment residues, formed from sets of ORIGINAL IDs.
+int segmentResidue(const StageRoute& r,const CutState& state,const Cuts::CutDefinition& c,bool first) {
+    std::map<int,int> weights;std::set<int> nodes;std::set<std::pair<int,int>> edges;
+    for(std::size_t j=0;j<c.customers.size();++j)weights[state.data->stage.customers.at(c.customers[j]-1).id]=c.multipliers.empty()?1:c.multipliers[j];
+    for(int j:c.memory)nodes.insert(state.data->stage.customers.at(j-1).id);
+    for(auto [a,b]:c.arcMemory){a=state.data->stage.customers.at(a-1).id;b=state.data->stage.customers.at(b-1).id;if(a>b)std::swap(a,b);edges.emplace(a,b);}
+    int sum=0,previous=0;bool havePrevious=false;
+    for(int j:r.customerSequence) {
+        bool split=c.memoryMode==Cuts::LmMemoryMode::Node?!nodes.contains(j):false;
+        if(c.memoryMode==Cuts::LmMemoryMode::Arc && havePrevious){auto edge=std::minmax(previous,j);split=!edges.contains({edge.first,edge.second});}
+        if(split){if(first)return sum%c.denominator;sum=0;}
+        if(c.memoryMode==Cuts::LmMemoryMode::Arc || nodes.contains(j))sum+=weights[j];
+        previous=j;havePrevious=true;
+    }
+    return sum%c.denominator;
+}
+void transformAudit(bool relaxed) {
+    auto s=five();for(auto& c:s.customers){c.location={0,0};c.demand=0;c.serviceTime=0;c.readyTime=0;c.dueDate=90;}
+    s.originStart.location={0,0};s.originStart.remainingCapacity=3;s.externalStarts.clear();
+    auto data=std::make_shared<const StageData>(s);const auto cuts=memoryCuts(data,3,false,true);
+    PreparedStage prepared(data,{});prepared.cuts=cuts;prepared.ng=relaxed?makeNgState(data,1):nullptr;
+    auto d=duals(s,{},prepared.ng,cuts,3);for(auto& [id,value]:d.customers)value=0;
+    PricingOptions o;Budget budget{Clock::now(),o};PricingStatistics stats;
+    Work w(prepared,s.originStart,d,budget,stats);
+    for(std::size_t p=0;p<w.labels.size();++p)for(int j=1;j<=data->n();++j)if(auto next=w.extend(p,j))w.retain(*next);
+    SearchWorkspace storage;BackwardSearch b(w,storage,0,0);
+    for(std::size_t p=0;p<b.labels.size();++p)for(int j=1;j<=data->n();++j)if(auto next=b.extend(p,j))b.retain(*next);
+    std::vector<std::vector<int>> front(w.labels.size()),back(b.labels.size());
+    std::map<std::vector<int>,std::size_t> fi{{{},0}},bi{{{},0}};
+    for(std::size_t p=1;p<w.labels.size();++p){front[p]=front[w.labels[p].predecessor];front[p].push_back(w.labels[p].vertex);fi.emplace(front[p],p);}
+    for(std::size_t p=1;p<b.labels.size();++p){back[p]={b.labels[p].vertex};const auto& tail=back[b.labels[p].predecessor];back[p].insert(back[p].end(),tail.begin(),tail.end());bi.emplace(back[p],p);}
+    auto audit=[&](const auto& sequences,const auto& labels,bool reverse) {
+        for(std::size_t p=0;p<labels.size();++p){const StageRoute route{s.originStart.startKey,original(s,sequences[p])};double rc=0;
+            for(std::size_t c=0;c<cuts->definitions.size();++c){const auto& cut=cuts->definitions[c];rc-=d.cutDuals.at(cut.id)*oracleCut(route,*cuts,cut);
+                const int expected=segmentResidue(route,*cuts,cut,reverse);
+                check(expected==int(reverse?b.residue(labels[p],c):w.residue(labels[p],c)),"arc/node segment transform differs");++transforms;}
+            close(labels[p].rc,rc,"directional label cut cost differs from independent floor");}
+    };audit(front,w.labels,false);audit(back,b.labels,true);
+    for(const auto& [sequence,p]:fi)for(std::size_t split=0;split<=sequence.size();++split) {
+        const std::vector<int> prefix(sequence.begin(),sequence.begin()+split),suffix(sequence.begin()+split,sequence.end());
+        const auto& f=w.labels[fi.at(prefix)];const auto& tail=b.labels[bi.at(suffix)];double rc=f.rc+tail.rc;
+        for(std::size_t c=0;c<cuts->definitions.size();++c){const auto& cut=cuts->definitions[c];bool keep=true;
+            if(cut.memoryMode==Cuts::LmMemoryMode::Arc){keep=false;if(!prefix.empty()&&!suffix.empty()){
+                // Literal linear edge equality; do not call lmArcRetains.
+                for(const auto& edge:cut.arcMemory)keep|=(edge.first==prefix.back()&&edge.second==suffix.front())||(edge.second==prefix.back()&&edge.first==suffix.front());}}
+            if(keep && int(w.residue(f,c))+int(b.residue(tail,c))>=cut.denominator)rc-=d.cutDuals.at(cut.id);
+        }
+        close(rc,w.labels[p].rc,"prefix/bridge/suffix transform differs");++joins;
+    }
+    // The same one-carry compensation is required in both directions. Test all
+    // residue pairs for every active weighted template without other resource differences.
+    w.workspace.lmStates.assign(2*w.lmPenalties.size(),0);storage.lmStates.assign(2*w.lmPenalties.size(),0);
+    Label a,c;a.vertex=c.vertex=1;a.lmState=0;c.lmState=1;
+    for(std::size_t cut=0;cut<w.lmPenalties.size();++cut)for(int x=0;x<w.lmDenominators[cut];++x)for(int y=0;y<w.lmDenominators[cut];++y){
+        std::fill(w.workspace.lmStates.begin(),w.workspace.lmStates.end(),0);std::fill(storage.lmStates.begin(),storage.lmStates.end(),0);
+        w.workspace.lmStates[cut]=storage.lmStates[cut]=static_cast<unsigned char>(x);
+        w.workspace.lmStates[w.lmPenalties.size()+cut]=storage.lmStates[w.lmPenalties.size()+cut]=static_cast<unsigned char>(y);
+        a.rc=0;c.rc=x>y?w.lmPenalties[cut]:0;
+        check(w.dominates(a,c)&&b.dominates(a,c),"valid arc-memory compensated dominance rejected");++dominanceChecks;
+        if(x>y){c.rc-=.01;check(!w.dominates(a,c)&&!b.dominates(a,c),"arc-memory compensation omitted");++dominanceChecks;}
+    }
+}
+void transformsCase(){transformAudit(false);transformAudit(true);check(transforms>1000&&joins>1000&&dominanceChecks>100,"transform coverage did not execute");}
+void isolation() {
+    const auto s=five();auto data=std::make_shared<const StageData>(s);const auto first=memoryCuts(data,1),second=memoryCuts(data,0),third=memoryCuts(data,3);
+    DVRP_PricingController p(data);PricingOptions o;o.backend=PricingBackend::BucketGraph;o.direction=PricingDirection::Bidirectional;o.balanceBidirectional=false;
+    std::size_t hit=0;
+    for(const auto& cuts:{first,second,third,first})for(bool relaxed:{false,true}) {
+        auto ng=relaxed?makeNgState(data,1):nullptr;p.bindNg(ng);p.bindCuts(cuts);
+        BranchContext ctx{71,BranchStrategy::StartDirectedArc,{}};
+        if(relaxed)ctx.decisions.push_back(ArcDecision{{s.externalStarts.front().startKey,C(s.customers[0].id),C(s.customers[1].id)},false});
+        ctx=normalizeBranches(s,ctx);p.bindContext(ctx);
+        for(auto phase:{RmpPhase::Feasibility,RmpPhase::Cost})for(int prices:{0,1,2}) {
+            auto d=duals(s,ctx,ng,cuts,prices,phase);if(prices==1)for(auto& [id,v]:d.cutDuals)v=0;
+            o.cacheBucketGraph=prices!=2;o.bucketCount=prices==2?3:7;
+            const auto r=p.price(d,o);verify(r,Expected(s,universe(s,ctx,ng),d));hit+=r.statistics.graphCacheHits;
+            auto stale=d;stale.cuts=cuts==first?second:first;stale.stamp.cutRevision=stale.cuts->revision;
+            const auto rejected=p.price(stale,o);check(rejected.status==PricingStatus::Error&&rejected.starts.empty()&&rejected.candidates.empty(),"stale arc memory accepted");
+        }
+    }
+    check(hit>0,"arc memory revisions did not reuse physical topology");
+    p.bindCuts(first);p.bindNg({});p.bindContext({});auto d=duals(s,{},nullptr,first,3);o.cacheBucketGraph=true;o.bucketCount=7;
+    auto good=p.price(d,o);verify(good,Expected(s,universe(s,{},nullptr),d));
+    o.maxGraphNodes=0;auto stop=p.price(d,o);check(stop.status==PricingStatus::ResourceLimit&&stop.starts.empty()&&stop.candidates.empty(),"arc graph budget proof leak");
+    o.maxGraphNodes=100000;o.maxLabels=0;stop=p.price(d,o);check(stop.status==PricingStatus::ResourceLimit&&stop.starts.empty()&&stop.candidates.empty(),"arc label budget proof leak");
+    o.maxLabels=200000;o.timeLimitSeconds=0;stop=p.price(d,o);check(stop.status==PricingStatus::TimeLimit&&stop.starts.empty()&&stop.candidates.empty(),"arc time proof leak");
+    o.timeLimitSeconds=60;verify(p.price(d,o),Expected(s,universe(s,{},nullptr),d));
+    p.bindCuts({});d=duals(s,{},nullptr,nullptr,3);verify(p.price(d,o),Expected(s,universe(s,{},nullptr),d));
+}
+void safeArcs() {
+    auto s=sample();s.externalStarts.clear();s.originStart.location={0,0};s.originStart.remainingCapacity=3;
+    s.returnDepot.location={0,0};s.returnDepot.deadline=100;
+    s.customers={{3,{10,0},1,0,90,0},{5,{-10,0},1,0,90,0},{8,{10,0},1,0,10,20}};
+    auto data=std::make_shared<const StageData>(s);const auto cuts=memoryCuts(data,2,false,false);
+    auto d=duals(s,{},nullptr,cuts,3);for(auto& [id,value]:d.customers)value=id==8?20.:0.;
+    const Expected expected(s,universe(s,{},nullptr),d);DVRP_PricingController p(data);p.bindCuts(cuts);
+    for(auto direction:{PricingDirection::Forward,PricingDirection::Bidirectional})for(bool enabled:{false,true})for(bool jump:{false,true}) {
+        PricingOptions o;o.backend=PricingBackend::BucketGraph;o.bucketCount=10;o.direction=direction;o.balanceBidirectional=false;
+        o.safeArcs.enabled=enabled;o.safeArcs.jumpArcs=jump;o.incumbentRouteCost=40;
+        verify(p.price(d,o),expected);
+    }
+    check(removed>0&&certificates+fallbacks>0,"A06/Arc compatibility did not use a reduced graph");
+}
+}
+int main(int argc,char** argv){try{check(argc==2,"arc memory pricing case required");const std::string mode=argv[1];
+    if(mode=="fixtures")fixtures();else if(mode=="random")random();else if(mode=="transforms")transformsCase();
+    else if(mode=="isolation")isolation();else if(mode=="safe_arcs")safeArcs();else throw std::runtime_error("unknown arc memory pricing case");
+    std::cout<<"PASS arc-memory pricing "<<mode<<" calls="<<calls<<" witnesses="<<witnesses<<" transforms="<<transforms<<" joins="<<joins
+        <<" dominance="<<dominanceChecks<<" removed="<<removed<<" certificates="<<certificates<<" fallbacks="<<fallbacks<<'\n';return 0;
+}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

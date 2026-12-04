@@ -1,6 +1,7 @@
 /* DVRP adaptation of RouteOpt. Copyright (c) 2025 Zhengzhong (Ricky) You.
  * License: GPL-3.0. Reuses DynamicController and the shared BP service. */
 #include "simulation_controller.hpp"
+#include "solver_profile.hpp"
 #include "route_opt_macro.hpp"
 #include <algorithm>
 #include <chrono>
@@ -47,26 +48,9 @@ void emit(std::ostream* log, const std::ostringstream& out) {
     *log << out.str(); log->flush();
     require(bool(*log), "simulation log write failed");
 }
-const char* strategyName(BranchStrategy s) {
-    return branchStrategyName(s);
-}
-const char* backendName(PricingBackend b) {
-    return b == PricingBackend::PlainLabeling ? "plain" : b == PricingBackend::BucketGraph ? "bucket" : "invalid";
-}
 void runLog(std::ostream* log, const BpOptions& o) {
-    const auto& p = o.nodeCg.pricing; auto out = textStream();
-    out << "RUN branching=" << strategyName(o.strategy) << " pricing=" << backendName(p.backend)
-        << " stage_seconds=" << o.timeLimitSeconds << " max_nodes=" << o.maxNodes
-        << " node_seconds=" << o.nodeCg.timeLimitSeconds << " lp_seconds=" << o.nodeCg.rmp.timeLimitSeconds
-        << " pricing_seconds=" << p.timeLimitSeconds << " max_iterations=" << o.nodeCg.maxIterations
-        << " max_labels_per_start=" << p.maxLabels << " bucket_count=" << p.bucketCount
-        << " max_graph_nodes=" << p.maxGraphNodes << " max_graph_arcs=" << p.maxGraphArcs
-        << " abs_gap_tolerance=" << o.nodeCg.absoluteGapTolerance << " rel_gap_tolerance=" << o.nodeCg.relativeGapTolerance
-        << " initial_routes=" << (o.nodeCg.addInitialRoutes ? "true" : "false")
-        << " heuristic_pricing=" << (o.nodeCg.useHeuristicPricing ? "true" : "false")
-        << " light_seconds=" << o.nodeCg.lightTimeLimitSeconds << " heavy_seconds=" << o.nodeCg.heavyTimeLimitSeconds
-        << " light_labels=" << o.nodeCg.lightMaxLabels << " heavy_labels=" << o.nodeCg.heavyMaxLabels
-        << " cut_mode=" << static_cast<int>(o.nodeCg.cuts.mode) << " cut_scope=" << static_cast<int>(o.nodeCg.cuts.scope) << "\n";
+    auto out=textStream();
+    writeSolverRunLog(out,o);
     emit(log,out);
 }
 void stageLog(std::ostream* log, const StageProblem& s, std::optional<double> next) {
@@ -109,8 +93,20 @@ void solveLog(std::ostream* log, const BpResult& b, bool accepted) {
         << " nodes_created=" << b.nodesCreated << " nodes_solved=" << b.nodesSolved << " nodes_split=" << b.nodesSplit
         << " nodes_pruned=" << b.nodesPruned << " nodes_infeasible=" << b.nodesInfeasible << " remaining_nodes=" << b.remainingNodes
         << " pricing_calls=" << b.pricingCalls << " labels=" << p.generatedLabels << " extended_labels=" << p.extendedLabels
+        << " safe_arc_builds=" << p.safeArcBuilds << " safe_arc_work=" << p.safeArcWork
+        << " safe_arcs_removed=" << p.safeArcsRemoved << " safe_arc_jumps=" << p.safeArcJumps
+        << " safe_arc_fallbacks=" << p.safeArcFallbacks << " safe_arc_certificates=" << p.safeArcCertificates
+        << " safe_arc_soft_stops=" << p.safeArcSoftStops << " safe_arc_seconds=" << p.safeArcSeconds
         << " light_calls=" << b.lightPricingCalls << " heavy_calls=" << b.heavyPricingCalls << " exact_calls=" << b.exactPricingCalls
         << " light_seconds=" << b.lightPricingSeconds << " heavy_seconds=" << b.heavyPricingSeconds << " exact_seconds=" << b.exactPricingSeconds
+        << " light_columns=" << b.lightColumns << " heavy_columns=" << b.heavyColumns
+        << " heuristic_batch_stops=" << p.heuristicBatchStops << " heuristic_escalations=" << b.heuristicEscalations
+        << " heuristic_soft_limit_calls=" << b.heuristicProductiveSoftLimitCalls
+        << " first_exact_seconds=" << number(b.firstExactSeconds)
+        << " stabilized_calls=" << b.stabilizedPricingCalls << " stabilized_columns=" << b.stabilizedColumns
+        << " stabilization_raw_retries=" << b.stabilizationRawRetries
+        << " stabilization_rejected=" << b.stabilizationRejectedCandidates
+        << " stabilization_seconds=" << b.stabilizationSeconds
         << " peak_labels=" << p.peakRetainedLabels << " dominance_checks=" << p.dominanceChecks
         << " bound_skips=" << p.boundSkips << " bucket_nodes=" << p.bucketNodes << " bucket_arcs=" << p.bucketArcs
         << " dependency_arcs=" << p.dependencyArcs << " scc_passes=" << p.sccPasses
@@ -120,17 +116,72 @@ void solveLog(std::ostream* log, const BpResult& b, bool accepted) {
         << " forward_labels=" << p.forwardLabels << " backward_labels=" << p.backwardLabels
         << " backward_groups=" << p.backwardGroups << " backward_reuse_starts=" << p.backwardReuseStarts
         << " join_checks=" << p.joinChecks << " feasible_joins=" << p.feasibleJoins
+        << " join_duplicate_candidates=" << p.joinDuplicateCandidates
+        << " heuristic_rc_duplicate_candidates=" << p.heuristicRcDuplicateCandidates
         << " forward_seconds=" << p.forwardSeconds << " backward_seconds=" << p.backwardSeconds << " join_seconds=" << p.joinSeconds
         << " graph_builds=" << p.graphBuilds << " cache_hits=" << p.graphCacheHits
         << " inherited_columns=" << b.inheritedColumns << " catalog_routes=" << b.catalogRoutes
         << " cg_iterations=" << b.cgIterations << " added_columns=" << b.addedColumns
         << " lp_seconds=" << b.lpSeconds << " preparation_seconds=" << b.preparationSeconds
+        << " first_incumbent_seconds=" << number(b.firstIncumbentSeconds)
+        << " cg_integer_improvements=" << b.cgIntegerImprovements << " integer_check_seconds=" << b.integerCheckSeconds
+        << " pool_calls=" << b.poolMipCalls << " pool_closure_calls=" << b.poolMipClosureCalls << " pool_witnesses=" << b.poolMipWitnesses
+        << " pool_improvements=" << b.poolMipImprovements << " pool_seconds=" << b.poolMipSeconds
+        << " pool_mip_seconds=" << b.poolMipMipSeconds << " first_pool_seconds=" << number(b.firstPoolMipSeconds)
+        << " branch_probe_rounds=" << b.branchProbes.size() << " branch_probe_seconds=" << b.branchTestingSeconds
+        << " lp_cold_builds=" << b.lpReuse.coldBuilds << " lp_clones=" << b.lpReuse.clonedModels
+        << " lp_clone_fallbacks=" << b.lpReuse.cloneFallbacks << " lp_basis_restored=" << b.lpReuse.basisRestored
+        << " lp_basis_rejected=" << b.lpReuse.basisRejected << " lp_columns_removed=" << b.lpReuse.removedColumns
+        << " lp_model_seconds=" << b.lpReuse.modelSeconds << " lp_basis_seconds=" << b.lpReuse.basisSeconds
+        << " lp_cleanup_seconds=" << b.lpReuse.cleanupSeconds << " lp_add_seconds=" << b.lpReuse.addColumnsSeconds
+        << " lp_simplex_iterations=" << b.simplexIterations
+        << " branch_history_hits=" << b.branchTesting.historyHits << " branch_history_samples=" << b.branchTesting.samples
+        << " bkf_calls=" << b.branchTesting.bkfCalls << " bkf_adaptations=" << b.branchTesting.bkfAdaptations
         << " cut_calls=" << b.cutStatistics.calls << " cut_rounds=" << b.cutStatistics.rounds
         << " cut_work=" << b.cutStatistics.work << " cut_seconds=" << b.cutStatistics.seconds
         << " cut_rcc=" << b.cutStatistics.newRcc << " cut_lm=" << b.cutStatistics.newLm
         << " cut_memory_updates=" << b.cutStatistics.memoryUpdates << " cut_active_peak=" << b.cutStatistics.active
         << " cut_memory_peak=" << b.cutStatistics.maxMemory << " cut_soft_stops=" << b.cutStatistics.softStops
+        << " cut_arc_memory_peak=" << b.cutStatistics.maxArcMemory
+        << " cut_memory_reduction_attempts=" << b.cutStatistics.memoryReductionAttempts
+        << " cut_memory_reductions=" << b.cutStatistics.memoryReductions
+        << " cut_memory_entries_removed=" << b.cutStatistics.memoryEntriesRemoved
+        << " cut_memory_reduction_work=" << b.cutStatistics.memoryReductionWork
+        << " cut_memory_reduction_seconds=" << b.cutStatistics.memoryReductionSeconds
+        << " cut_retirement_passes=" << b.cutStatistics.retirementPasses
+        << " cut_retired_rcc=" << b.cutStatistics.retiredRcc << " cut_retired_lm=" << b.cutStatistics.retiredLm
+        << " cut_observations=" << b.cutStatistics.managementObservations
+        << " cut_management_work=" << b.cutStatistics.managementWork
+        << " cut_management_seconds=" << b.cutStatistics.managementSeconds
         << " seconds=" << b.seconds << " message=" << quoted(b.message) << '\n';
+    writeSolverMetrics(out,b);
+    for(std::size_t round=0;round<b.branchProbes.size();++round) {
+        const auto& probe=b.branchProbes[round];
+        out << "BRANCH_PROBE round=" << round << " seconds=" << probe.seconds
+            << " completed_sides=" << probe.completedSides << " incomplete_sides=" << probe.incompleteSides
+            << " lp_candidates=" << probe.choices[0].count << " heuristic_candidates=" << probe.choices[1].count
+            << " exact_candidates=" << probe.choices[2].count << " cg_iterations=" << probe.cgIterations
+            << " pricing_calls=" << probe.pricingCalls << " labels=" << probe.generatedLabels
+            << " message=" << quoted(probe.message) << '\n';
+    }
+    for(const auto& node:b.nodes) for(const auto& it:node.iterations) if(it.poolMip) {
+        const auto& m=*it.poolMip;
+        out << "POOL_MIP stage=" << b.stageId << " node=" << node.context.nodeId << " iteration=" << it.iteration
+            << " status=" << static_cast<int>(m.status) << " witness=" << it.poolMipWitnessFound
+            << " improved=" << it.poolMipImproved << " columns=" << m.inputColumns
+            << " eligible=" << m.eligibleColumns << " rejected=" << m.rejectedColumns
+            << " duplicates=" << m.duplicateColumns << " seconds=" << m.seconds
+            << " message=" << quoted(m.message) << '\n';
+    }
+    for(const auto& node:b.nodes) if(node.postCgPoolMip) {
+        const auto& m=*node.postCgPoolMip;
+        out << "POOL_MIP_CLOSURE stage=" << b.stageId << " node=" << node.context.nodeId
+            << " status=" << static_cast<int>(m.status) << " witness=" << node.postCgPoolMipWitnessFound
+            << " improved=" << node.postCgPoolMipImproved << " columns=" << m.inputColumns
+            << " eligible=" << m.eligibleColumns << " rejected=" << m.rejectedColumns
+            << " duplicates=" << m.duplicateColumns << " seconds=" << m.seconds
+            << " message=" << quoted(m.message) << '\n';
+    }
     if (b.incumbent) for (const auto& r : b.incumbent->routes) {
         out << "ROUTE stage=" << b.stageId << " start=" << r.startKey << " executed=" << (accepted ? "true" : "false")
             << " customers="; ids(out,r.customerSequence); out << '\n';
@@ -157,7 +208,7 @@ void validateConversion(const BpResult& b, const StageSolution& s) {
             require(s.status==(b.incumbent ? SolveStatus::TimeLimitWithSolution : SolveStatus::TimeLimitWithoutSolution),
                     "BP TimeLimit result failed conversion"); break;
         case BpStatus::NodeLimit: case BpStatus::ResourceLimit: case BpStatus::IterationLimit:
-        case BpStatus::NumericalUnresolved: case BpStatus::Error:
+        case BpStatus::NumericalUnresolved: case BpStatus::Error: case BpStatus::CutoffReached:
             require(s.status==SolveStatus::Error,"BP error result failed conversion"); break;
         default: throw std::runtime_error("unknown BP status");
     }

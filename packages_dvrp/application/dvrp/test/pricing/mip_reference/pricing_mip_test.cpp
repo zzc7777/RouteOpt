@@ -139,6 +139,48 @@ namespace {
         againstEnumeration(s,d); close(oracle(s,d,42).incumbent->reducedCost,-7,"external empty offset");
         s.externalStarts.clear(); againstEnumeration(s,duals(s,RmpPhase::Cost));
     }
+    void capacitySplit() {
+        auto s=base();s.originStart.remainingCapacity=10;
+        s.customers={{3,{1,0},6,0,90,0},{7,{2,0},4,0,90,0},{11,{0,0},0,0,90,0}};
+        s.externalStarts={{3,StartKind::External,99,{2,0},10,6},{42,StartKind::External,98,{4,0},80,4}};
+        std::vector<StageProblem> cases{s};auto single=s;single.customers.resize(1);cases.push_back(single);
+        for(auto& c:s.customers){c.demand=0;c.location={0,0};}
+        for(auto& k:s.externalStarts)k.remainingCapacity=0;cases.push_back(s);
+        s=cases.front();s.customers[0].dueDate=20;s.customers[1].readyTime=60;cases.push_back(s);
+        s=cases.front();
+        // More than the complete-stage enumerator's 5-customer limit: the
+        // independently formulated single-path MIP supplies the certificate.
+        s.customers.push_back({19,{3,1},1,0,70,1});s.customers.push_back({23,{4,1},1,20,90,1});
+        s.customers.push_back({29,{5,1},1,0,90,1});cases.push_back(s);
+        for(std::size_t i=0;i<cases.size();++i)for(auto phase:{RmpPhase::Feasibility,RmpPhase::Cost}) {
+            const auto& stage=cases[i];context="capacity split MIP case="+std::to_string(i)+" phase="+std::to_string(int(phase));
+            auto d=duals(stage,phase);std::vector<PricingMipResult> refs;
+            for(const auto& k:starts(stage))refs.push_back(oracle(stage,d,k.startKey));
+            DVRP_PricingController p(stage);
+            for(auto backend:{PricingBackend::PlainLabeling,PricingBackend::BucketGraph})for(bool shared:{false,true})
+            for(bool bounds:{false,true})for(double rho:{0.,.5,1.})for(auto split:{BidirectionalSplitResource::Time,BidirectionalSplitResource::Capacity}) {
+                PricingOptions o;o.backend=backend;o.direction=PricingDirection::Bidirectional;o.splitResource=split;
+                o.shareBackwardLabels=shared;o.bidirectionalBucketBounds=bounds;o.balanceBidirectional=false;o.meetingFraction=rho;
+                const auto result=p.price(d,o);++pricingCalls;check(result.status==PricingStatus::Complete,result.message);
+                check(result.starts.size()==refs.size(),"capacity split start count");
+                for(const auto& start:result.starts) {
+                    const auto it=std::find_if(refs.begin(),refs.end(),[&](const auto& r){return r.startKey==start.startKey;});
+                    check(it!=refs.end(),"unknown capacity split start");
+                    if(start.bestRoute) {
+                        const auto w=checkPricingRoute(stage,d,start.bestRoute->route);
+                        close(w.cost,start.bestRoute->cost,"capacity MIP witness cost");
+                        close(w.reducedCost,start.bestRoute->reducedCost,"capacity MIP witness reduced cost");
+                    }
+                    certificate(*it,start.minimumReducedCost);
+                }
+                for(const auto& candidate:result.candidates) {
+                    const auto w=checkPricingRoute(stage,d,candidate.route);
+                    close(w.cost,candidate.cost,"capacity candidate cost");
+                    close(w.reducedCost,candidate.reducedCost,"capacity candidate reduced cost");
+                }
+            }
+        }
+    }
     void randomOracle() {
         std::mt19937 gen(20261018);
         for(int t=0;t<60;++t) {
@@ -406,7 +448,7 @@ int main(int argc,char** argv) {
         } else {
             const std::map<std::string,std::function<void()>> tests={{"hand",hand},{"random",randomOracle},
                 {"numeric",numeric},{"certificate",certificateRules},{"multistart",multistart},
-                {"cg",cgTests},{"validation",validation},{"dominance",dominance}};
+                {"cg",cgTests},{"validation",validation},{"dominance",dominance},{"capacity_split",capacitySplit}};
             tests.at(context)();
         }
         std::cout<<"PASS mip_calls="<<mipCalls<<" bound_certificates="<<certificates<<" labeling_calls="<<pricingCalls<<'\n';

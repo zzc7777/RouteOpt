@@ -235,6 +235,7 @@ namespace {
     }
     void status() {
         using RouteOpt::Solver; using RouteOpt::SolverTermination;
+#if SOLVER_TYPE == 1
         check(Solver::classifyStatus(CPX_STAT_OPTIMAL,false).termination == SolverTermination::Optimal,"LP optimal");
         check(Solver::classifyStatus(CPXMIP_OPTIMAL,true).termination == SolverTermination::Optimal,"MIP optimal");
         check(Solver::classifyStatus(CPX_STAT_OPTIMAL,true).termination == SolverTermination::Error,"LP status not MIP optimal");
@@ -249,11 +250,20 @@ namespace {
             check(info.termination == SolverTermination::TimeLimit && !info.hasPrimal,"no incumbent is not infeasibility");
         }
         check(Solver::classifyStatus(CPX_STAT_INForUNBD,false).termination == SolverTermination::Error,"ambiguous status must not be infeasible");
+#else
+        check(Solver::classifyStatus(GRB_OPTIMAL,false).termination == SolverTermination::Optimal,"LP optimal");
+        check(Solver::classifyStatus(GRB_OPTIMAL,true).termination == SolverTermination::Optimal,"MIP optimal");
+        check(Solver::classifyStatus(GRB_INFEASIBLE,true).termination == SolverTermination::Infeasible,"proven infeasible");
+        const auto timeout=Solver::classifyStatus(GRB_TIME_LIMIT,true);
+        check(timeout.termination==SolverTermination::TimeLimit&&!timeout.hasPrimal,"timeout needs actual solution count");
+        check(Solver::classifyStatus(GRB_INF_OR_UNBD,false).termination == SolverTermination::Error,"ambiguous status must not be infeasible");
+#endif
         check(Solver::classifyStatus(-123,true).termination == SolverTermination::Error,"unknown status");
         const auto all = enumerateStage(sample());
         check(solveFullLp(all,{-1}).status == LpReferenceStatus::Error,"invalid LP option");
         const auto m = solveFullMip(all,{std::numeric_limits<double>::quiet_NaN()});
         check(m.solution.status == SolveStatus::Error && !m.routeCost && !m.rawStatus,"invalid MIP option");
+#if SOLVER_TYPE == 1
         // Finite input passes our guard but exceeds CPLEX's parameter range.
         // Exercise actual API-error reporting and owner cleanup, not just input validation.
         const auto apiLp = solveFullLp(all,{1e300}); const auto apiMip = solveFullMip(all,{1e300});
@@ -261,6 +271,7 @@ namespace {
               && apiLp.message.find("solver API code=") != std::string::npos,"LP API error handling");
         check(apiMip.solution.status == SolveStatus::Error && !apiMip.routeCost && !apiMip.rawStatus
               && apiMip.solution.message.find("solver API code=") != std::string::npos,"MIP API error handling");
+#endif
     }
     using Input = std::vector<std::vector<double>>;
     Input dynamicInput() {

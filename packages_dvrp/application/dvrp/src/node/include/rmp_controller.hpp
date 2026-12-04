@@ -13,6 +13,7 @@
 #include <utility>
 
 namespace RouteOpt::Application::DVRP {
+    class RmpBasisSnapshot; // Opaque, immutable solver start; never an LP certificate.
     struct SolverResourceStatistics {
         std::size_t environmentsCreated{}, environmentsDestroyed{}, modelsCreated{}, modelsDestroyed{};
     };
@@ -44,10 +45,20 @@ namespace RouteOpt::Application::DVRP {
         RmpLpResult solveLp(double timeLimitSeconds); // This call only; no model revision change.
         void enterCostPhase(); // Requires the controller's own current zero-artificial result.
         RmpModelSnapshot inspectModel() const; // Actual solver data, not cached coefficients.
-        const std::vector<RmpColumn>& columns() const; // Read-only; invalidated by addRoutes.
+        const std::vector<RmpColumn>& columns() const; // Invalidated by additions or cleanup.
+        bool belongsTo(const StageData* data, const RmpEnvironment* environment) const noexcept;
+
+        std::shared_ptr<const RmpBasisSnapshot> captureBasis() const;
+        bool restoreBasis(const RmpBasisSnapshot&); // Incompatible/missing basic columns: false, unchanged.
+        std::unique_ptr<DVRP_RmpController> cloneFor(const BranchContext&,RmpOptions,
+                                                   bool* basisRestored=nullptr,bool useBasis=true) const;
+        // Removes only current zero-valued, nonbasic-at-lower, positive-RC real columns.
+        // Real IDs/solver indices compact; stage RouteIds are owned elsewhere and do not change.
+        std::size_t cleanColumns(const RmpLpResult&,double minReducedCost,std::size_t maxRemove);
 
     private:
         struct Impl;
+        explicit DVRP_RmpController(std::unique_ptr<Impl>);
         std::unique_ptr<Impl> impl_;
     };
 }

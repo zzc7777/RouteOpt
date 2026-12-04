@@ -1,5 +1,6 @@
 // Independent small route universe. Never calls production feasibility/branch filters.
 #include "pricing_internal.hpp"
+#include "bidirectional_internal.hpp"
 #include <algorithm>
 #include <cmath>
 #include <iostream>
@@ -48,7 +49,289 @@ void audit(const PricingResult& p,const std::vector<OracleRoute>& all,const RmpD
         auto it=std::find_if(all.begin(),all.end(),[&](const auto& x){return x.route.startKey==r.route.startKey&&x.route.customerSequence==r.route.customerSequence;});
         check(it!=all.end(),"candidate absent from independent universe");check(std::abs(it->cost-r.cost)<1e-8&&std::abs(reduced(*it,d)-r.reducedCost)<1e-8&&r.reducedCost<-1e-5,"incorrect cost/rc");}
 }
+void earlyBatches(){
+    auto s=sample();s.originStart.remainingCapacity=6;s.externalStarts[0].remainingCapacity=5;
+    for(int id:{25,31,42})s.customers.push_back({id,{double(id%11+1),double(id%3)},1,0,50,0});
+    const auto all=universe(s,{});std::size_t batchStops=0,largeStops=0;
+    for(auto backend:{PricingBackend::PlainLabeling,PricingBackend::BucketGraph})
+    for(auto level:{PricingLevel::Light,PricingLevel::Heavy})for(std::size_t batch:{1,16}){
+        DVRP_PricingController controller(s);auto d=duals(s,{},RmpPhase::Cost);
+        for(auto& [id,value]:d.customers)value=100;
+        for(auto& [id,value]:d.externalStarts)value=100;
+        PricingOptions o;o.backend=backend;o.level=level;o.maxNegativeRoutesPerStart=batch;
+        o.heuristicTimeLimitSeconds=30;o.heuristicMaxLabels=200000;o.heuristicEarlySupply=true;
+        auto p=controller.price(d,o);audit(p,all,d);batchStops+=p.statistics.heuristicBatchStops;
+        if(batch==16)largeStops+=p.statistics.heuristicBatchStops;
+        std::map<int,std::size_t> counts;for(const auto& r:p.candidates)++counts[r.route.startKey];
+        check(counts.size()==3,"early supply skipped a later external start");
+        for(auto [id,count]:counts)check(count<=batch,"early supply exceeded per-start batch");
+        if(batch==1)check(p.statistics.heuristicBatchStops==3 && p.candidates.size()==3,"unit batch did not stop every start");
+        o.heuristicEarlySupply=false;auto legacy=controller.price(d,o);audit(legacy,all,d);
+        check(legacy.statistics.heuristicBatchStops==0,"disabled early supply stopped a batch");
+        // EXACT must ignore both early-supply and exhausted soft quotas. Compare
+        // every start against enumeration, not against another production result.
+        o.level=PricingLevel::Exact;o.heuristicTimeLimitSeconds=0;o.heuristicMaxLabels=0;
+        for(bool enabled:{true,false}){
+            o.heuristicEarlySupply=enabled;auto exact=controller.price(d,o);
+            check(exact.status==PricingStatus::Complete,"EXACT obeyed heuristic early stop/quota");
+            check(exact.statistics.heuristicBatchStops==0,"EXACT published heuristic batch stop");
+            for(const auto& k:exact.starts){double best=1e100;for(const auto& r:all)if(r.route.startKey==k.startKey)best=std::min(best,reduced(r,d));
+                check(k.minimumReducedCost && std::abs(*k.minimumReducedCost-best)<1e-8,"early flag changed exact minimum");}
+        }
+    }
+    check(batchStops>=12 && largeStops>0,"batch16 boundary never exercised");
+    std::cout<<"early batch stops="<<batchStops<<" batch16="<<largeStops<<'\n';
+}
+void earlyContexts(){
+    auto s=sample();std::size_t checked=0;
+    const std::vector<BranchContext> contexts{
+        {1,BranchStrategy::RyanFoster,{RfDecision{{RfElementKind::Customer,3},{RfElementKind::Customer,9},true}}},
+        {2,BranchStrategy::RyanFoster,{RfDecision{{RfElementKind::ExternalStart,3},{RfElementKind::Customer,17},false}}},
+        {3,BranchStrategy::StartDirectedArc,{ArcDecision{{0,{ArcEndpointKind::Customer,3},{ArcEndpointKind::Customer,9}},true}}},
+        {4,BranchStrategy::StartDirectedArc,{ArcDecision{{3,{ArcEndpointKind::Source,0},{ArcEndpointKind::Return,0}},false}}}};
+    for(auto context:contexts)for(auto backend:{PricingBackend::PlainLabeling,PricingBackend::BucketGraph}){
+        context=normalizeBranches(s,context);DVRP_PricingController controller(s,context);const auto all=universe(s,context);
+        for(auto phase:{RmpPhase::Feasibility,RmpPhase::Cost})for(auto level:{PricingLevel::Light,PricingLevel::Heavy}){
+            auto d=duals(s,context,phase);PricingOptions o;o.backend=backend;o.level=level;o.heuristicEarlySupply=true;
+            o.maxNegativeRoutesPerStart=1;o.heuristicTimeLimitSeconds=10;
+            auto p=controller.price(d,o);audit(p,all,d);checked+=p.candidates.size();
+            // A genuine soft stop may keep complete columns, but cannot leak
+            // exact evidence. Hard failure clears both, then workspace is reusable.
+            o.maxNegativeRoutesPerStart=16;o.heuristicMaxLabels=2;
+            p=controller.price(d,o);audit(p,all,d);check(p.status==PricingStatus::HeuristicLimit,"soft label limit was not reached");
+            o.timeLimitSeconds=0;p=controller.price(d,o);check(p.status==PricingStatus::TimeLimit && p.candidates.empty() && p.starts.empty(),"hard timeout leaked candidates");
+            o.timeLimitSeconds=60;o.maxLabels=1;p=controller.price(d,o);check(p.status==PricingStatus::ResourceLimit && p.candidates.empty() && p.starts.empty(),"hard label limit leaked candidates");
+            o.maxLabels=200000;o.heuristicMaxLabels=5000;p=controller.price(d,o);audit(p,all,d);
+        }
+    }
+    check(checked>0,"no branch-aware early candidates");
+    for(auto backend:{PricingBackend::PlainLabeling,PricingBackend::BucketGraph}){
+        // The first start hands over a checked negative column. At the next
+        // start, a strongly negative equality dual makes all routes nonnegative;
+        // search then exhausts the HARD retained-label allowance. Nothing from
+        // the completed first start may escape this failed whole pricing call.
+        DVRP_PricingController controller(s);auto d=duals(s,{},RmpPhase::Cost);
+        d.externalStarts[3]=-1000;
+        PricingOptions o;o.backend=backend;o.level=PricingLevel::Light;o.heuristicEarlySupply=true;
+        o.maxNegativeRoutesPerStart=1;o.maxLabels=4;o.heuristicTimeLimitSeconds=30;
+        auto failed=controller.price(d,o);
+        check(failed.statistics.heuristicBatchStops>=1,"hard-stop fixture never produced an earlier batch");
+        check(failed.status==PricingStatus::ResourceLimit && failed.candidates.empty() && failed.starts.empty(),"later-start hard failure leaked earlier candidates");
+        o.maxLabels=200000;auto recovered=controller.price(d,o);audit(recovered,universe(s,{}),d);
+        check(!recovered.candidates.empty(),"hard failure poisoned later independent pricing call");
+    }
+}
+void atomicHeuristicInsert(){
+    using namespace PricingDetail;
+    const auto s=sample();PreparedStage stage(s);auto d=duals(s,{},RmpPhase::Cost);
+    for(auto level:{PricingLevel::Light,PricingLevel::Heavy}) {
+        PricingOptions o;o.level=level;o.heuristicTimeLimitSeconds=30;o.heuristicMaxLabels=2;
+        Budget budget{Clock::now(),o};PricingStatistics stats;
+        Work front(stage,s.originStart,d,budget,stats);
+        std::vector<std::size_t> ids;auto old=front.extend(0,1);check(bool(old),"forward insertion fixture invalid");
+        auto first=front.insert(ids,*old);check(bool(first),"forward old label missing");
+        auto better=*old;better.rc-=1; // Synthetic cost only tests insertion atomicity, not a route certificate.
+        bool stopped=false;try{front.insert(ids,better);}catch(const HeuristicQuotaReached&){stopped=true;}
+        check(stopped&&front.labels.size()==2&&front.labels[*first].active&&ids==std::vector<std::size_t>{*first},
+              "forward soft limit invalidated old label before replacement was retained");
+        o.heuristicMaxLabels=3;auto replacement=front.insert(ids,better);
+        check(replacement&&!front.labels[*first].active&&ids==std::vector<std::size_t>{*replacement},"forward insertion retry failed");
+
+        o.heuristicMaxLabels=2;Work rules(stage,s.originStart,d,budget,stats,nullptr,nullptr,false);
+        SearchWorkspace storage;BackwardSearch back(rules,storage,s.originStart.remainingCapacity,0);
+        ids.clear();old=back.extend(0,1);check(bool(old),"backward insertion fixture invalid");
+        first=back.insert(ids,*old);check(bool(first),"backward old label missing");
+        better=*old;better.rc-=1;stopped=false;
+        try{back.insert(ids,better);}catch(const HeuristicQuotaReached&){stopped=true;}
+        check(stopped&&back.labels.size()==2&&back.labels[*first].active&&ids==std::vector<std::size_t>{*first},
+              "backward soft limit invalidated old suffix before replacement was retained");
+        o.heuristicMaxLabels=3;replacement=back.insert(ids,better);
+        check(replacement&&!back.labels[*first].active&&ids==std::vector<std::size_t>{*replacement},"backward insertion retry failed");
+    }
+}
+void bidirectionalPartial(){
+    atomicHeuristicInsert();
+    auto s=sample();s.originStart.remainingCapacity=5;
+    s.externalStarts[0].remainingCapacity=1;s.externalStarts[0].startTime=38;
+    s.customers.push_back({25,{6,0},1,0,45,1});
+    s.customers.push_back({31,{7,1},1,0,45,1});
+    const auto all=universe(s,{});auto d=duals(s,{},RmpPhase::Cost);
+    for(auto& [id,value]:d.customers)value=100;
+    for(auto& [id,value]:d.externalStarts)value=100;
+    auto auditExact=[&](const PricingResult& result){
+        check(result.status==PricingStatus::Complete,"EXACT did not finish after a heuristic call");
+        for(const auto& start:result.starts){double expected=1e100;
+            for(const auto& route:all)if(route.route.startKey==start.startKey)expected=std::min(expected,reduced(route,d));
+            check(start.hasFeasibleRoute==(expected<1e99),"EXACT route existence changed");
+            if(start.hasFeasibleRoute)check(start.minimumReducedCost&&std::abs(*start.minimumReducedCost-expected)<1e-8,"EXACT minimum differs from independent ordered-subset oracle");
+        }
+    };
+    std::size_t partialGroups=0,joined=0,forwardStops=0;
+    for(auto backend:{PricingBackend::PlainLabeling,PricingBackend::BucketGraph})
+    for(auto level:{PricingLevel::Light,PricingLevel::Heavy}){
+        DVRP_PricingController warm(s),control(s);
+        PricingOptions exact;exact.backend=backend;exact.direction=PricingDirection::Bidirectional;
+        exact.bidirectionalBucketBounds=true;exact.maxNegativeRoutesPerStart=16;
+        const auto before=warm.price(d,exact),controlBefore=control.price(d,exact);
+        auditExact(before);auditExact(controlBefore);
+        check(before.statistics.meetingPoint==controlBefore.statistics.meetingPoint,"initial adaptive split differs");
+        auto o=exact;o.level=level;o.bidirectionalHeuristics=true;
+        o.meetingFraction=.2;o.heuristicTimeLimitSeconds=30;o.heuristicMaxLabels=12;
+        // Five backward source extensions cannot all fit in four retained
+        // records (including sink). This forces a partial backward index by
+        // count, not by wall-clock timing or a probabilistic search pattern.
+        const auto p=warm.price(d,o);audit(p,all,d);
+        check(p.direction==PricingDirection::Bidirectional,"enabled heuristic remained forward-only");
+        check(p.status==PricingStatus::HeuristicLimit,"small shared soft-label budget did not interrupt heuristic search");
+        check(p.statistics.heuristicBackwardSoftStops>0&&p.statistics.heuristicPartialBackwardGroups>0,
+              "partial backward-label fixture did not exercise local soft-stop recovery");
+        check(p.statistics.heuristicJoinedNegativeCandidates>0&&!p.candidates.empty(),
+              "partial backward labels never supplied a real joined negative route");
+        check(p.statistics.backwardIndexReuses==0&&p.statistics.joinBucketBoundChecks==0,
+              "heuristic used completed-bucket evidence for a partial backward search");
+        check(std::any_of(p.candidates.begin(),p.candidates.end(),[](const auto& route){return route.route.startKey==8&&route.route.customerSequence.empty();}),
+              "later zero-capacity external start lost its feasible direct return");
+        partialGroups+=p.statistics.heuristicPartialBackwardGroups;
+        joined+=p.statistics.heuristicJoinedNegativeCandidates;
+        forwardStops+=p.statistics.heuristicForwardSoftStops;
+        const auto after=warm.price(d,exact),controlAfter=control.price(d,exact);
+        auditExact(after);auditExact(controlAfter);
+        check(after.statistics.meetingPoint==controlAfter.statistics.meetingPoint,
+              "heuristic read or mutated EXACT adaptive meeting state");
+        o.bidirectionalHeuristics=false;const auto legacy=warm.price(d,o);audit(legacy,all,d);
+        check(legacy.direction==PricingDirection::Forward&&legacy.statistics.backwardLabels==0,
+              "disabled option changed existing forward heuristic behavior");
+        o.bidirectionalHeuristics=true;auto phaseOne=d;phaseOne.phase=RmpPhase::Feasibility;
+        const auto feasibility=warm.price(phaseOne,o);audit(feasibility,all,phaseOne);
+        check(feasibility.direction==PricingDirection::Forward&&feasibility.statistics.backwardLabels==0,
+              "Cost-only bidirectional option changed Phase-I search");
+        o.timeLimitSeconds=0;auto stop=warm.price(d,o);
+        check(stop.status==PricingStatus::TimeLimit&&stop.candidates.empty()&&stop.starts.empty(),"bidirectional hard time stop leaked candidates/proof");
+        o.timeLimitSeconds=60;o.maxLabels=1;stop=warm.price(d,o);
+        check(stop.status==PricingStatus::ResourceLimit&&stop.candidates.empty()&&stop.starts.empty(),"bidirectional hard label stop leaked candidates/proof");
+        o.maxLabels=200000;o.heuristicTimeLimitSeconds=0;stop=warm.price(d,o);
+        check(stop.status==PricingStatus::HeuristicLimit&&stop.candidates.empty()&&stop.starts.empty(),"zero soft time created evidence");
+        auditExact(warm.price(d,exact));
+    }
+    check(partialGroups>=4&&joined>=4,"partial bidirectional test coverage missing");
+    std::cout<<"partial backward groups="<<partialGroups<<" joined negative candidates="<<joined
+             <<" forward soft stops="<<forwardStops<<"; independent routes and EXACT state checked\n";
+}
+void bidirectionalUniqueBatch(){
+    // Both ordered two-customer routes have rc=-18 (or -20 for the external
+    // start). They can be recovered as a forward completion, a full backward
+    // suffix, or a one-customer prefix/suffix join. Those representations must
+    // not occupy three batch slots for only two different ordered routes.
+    StageProblem s;s.stageId=71;
+    s.originStart={0,StartKind::Origin,0,{0,0},0,2};
+    s.returnDepot={{0,0},100};
+    s.customers={{3,{1,0},1,0,90,0},{9,{1,0},1,0,90,0}};
+    // Same geometry, distinct ownership and departure time; startKey collides
+    // with a customer ID deliberately. Route identities stay source-specific.
+    s.externalStarts={{3,StartKind::External,17,{0,0},5,2}};
+    const auto all=universe(s,{});check(all.size()==9,"unique batch fixture universe changed");
+    auto d=duals(s,{},RmpPhase::Cost);d.externalStarts[3]=2;
+    std::size_t duplicates=0,heuristicRcDuplicates=0;
+    for(auto backend:{PricingBackend::PlainLabeling,PricingBackend::BucketGraph})
+    for(bool bounds:{false,true}){
+        DVRP_PricingController controller(s);
+        PricingOptions o;o.backend=backend;o.direction=PricingDirection::Bidirectional;
+        o.bidirectionalBucketBounds=bounds;o.balanceBidirectional=false;
+        o.meetingFraction=.5;o.timeLimitSeconds=30;
+        for(std::size_t cap:{1,3,64}){
+            o.maxNegativeRoutesPerStart=cap;const auto p=controller.price(d,o);
+            check(p.status==PricingStatus::Complete,"unique joined batch did not complete EXACT pricing");
+            check(p.starts.size()==2,"join dedup lost a pricing start");
+            duplicates+=p.statistics.joinDuplicateCandidates;
+            std::map<int,std::set<std::vector<int>>> seen;
+            for(const auto& route:p.candidates){
+                check(seen[route.route.startKey].insert(route.route.customerSequence).second,"duplicate sequence escaped joined batch");
+                const auto found=std::find_if(all.begin(),all.end(),[&](const auto& r){
+                    return r.route.startKey==route.route.startKey&&r.route.customerSequence==route.route.customerSequence;});
+                check(found!=all.end(),"joined unique candidate absent from independent ordered universe");
+                check(std::abs(found->cost-route.cost)<1e-8&&std::abs(reduced(*found,d)-route.reducedCost)<1e-8,
+                      "joined unique candidate cost or rc changed");
+            }
+            for(const auto& start:p.starts){
+                double expected=1e100;std::size_t count=0;
+                for(const auto& route:all)if(route.route.startKey==start.startKey){expected=std::min(expected,reduced(route,d));++count;}
+                check(start.hasFeasibleRoute&&start.minimumReducedCost&&std::abs(*start.minimumReducedCost-expected)<1e-8,
+                      "join batch dedup changed the exact minimum certificate");
+                check(seen[start.startKey].size()==std::min(cap,count),
+                      "multiple cuts of one joined route consumed unique batch capacity");
+                if(cap>=3){
+                    check(seen[start.startKey].contains({3,9})&&seen[start.startKey].contains({9,3}),
+                          "equal reduced costs incorrectly merged different ordered routes");
+                    check(seen[start.startKey].contains({3})||seen[start.startKey].contains({9}),
+                          "duplicate best-route cuts displaced the third distinct negative route");
+                }
+                if(cap==64)for(const auto& route:all)if(route.route.startKey==start.startKey)
+                    check(seen[start.startKey].contains(route.route.customerSequence),"large unique batch omitted an independently enumerated negative route");
+            }
+            if(cap==3)check(p.statistics.joinDuplicateCandidates>0,"multiple-split fixture did not exercise sequence dedup");
+        }
+        // RouteOpt-like rc diversity is a SUPPLY heuristic, not route identity
+        // or a pricing certificate. It must not leak into the EXACT rounds
+        // above/below, which retain distinct equal-rc ordered routes.
+        for(auto level:{PricingLevel::Light,PricingLevel::Heavy})for(bool early:{false,true}){
+            auto h=o;h.level=level;h.bidirectionalHeuristics=true;
+            h.heuristicEarlySupply=early;h.maxNegativeRoutesPerStart=3;
+            h.heuristicTimeLimitSeconds=30;h.heuristicMaxLabels=10000;
+            const auto priced=controller.price(d,h);audit(priced,all,d);
+            check(priced.direction==PricingDirection::Bidirectional&&!priced.candidates.empty(),
+                  "heuristic rc-diversity fixture did not produce bidirectional columns");
+            check(priced.statistics.heuristicRcDuplicateCandidates>0,
+                  "equal-rc fixture did not exercise heuristic rc diversity");
+            heuristicRcDuplicates+=priced.statistics.heuristicRcDuplicateCandidates;
+            std::map<int,std::vector<double>> costs;
+            for(const auto& candidate:priced.candidates){
+                auto& perStart=costs[candidate.route.startKey];
+                for(double previous:perStart)check(std::abs(candidate.reducedCost-previous)>=RouteOpt::TOLERANCE,
+                    "heuristic supplied two near-equal-rc columns from the same start");
+                perStart.push_back(candidate.reducedCost);
+                check(perStart.size()<=h.maxNegativeRoutesPerStart,"heuristic rc diversity exceeded per-start batch cap");
+            }
+            // Same controller/workspace, original duals and EXACT options:
+            // recompute against the independent ordered-route universe.
+            const auto exact=controller.price(d,o);
+            check(exact.status==PricingStatus::Complete&&exact.starts.size()==2,
+                  "EXACT failed after heuristic rc-diverse supply");
+            check(exact.statistics.heuristicRcDuplicateCandidates==0,
+                  "heuristic rc filtering remained enabled in EXACT pricing");
+            for(const auto& start:exact.starts){double expected=1e100;
+                for(const auto& route:all)if(route.route.startKey==start.startKey)expected=std::min(expected,reduced(route,d));
+                check(start.hasFeasibleRoute&&start.minimumReducedCost&&std::abs(*start.minimumReducedCost-expected)<1e-8,
+                      "heuristic rc-diversity changed subsequent exact minimum");
+                std::set<std::vector<int>> orders;
+                for(const auto& candidate:exact.candidates)if(candidate.route.startKey==start.startKey)
+                    orders.insert(candidate.route.customerSequence);
+                check(orders.contains({3,9})&&orders.contains({9,3}),
+                      "heuristic rc diversity suppressed equal-rc distinct EXACT routes");
+            }
+        }
+        // Candidate-free minima remain certificates: no negative route is not
+        // the same as no feasible route. Reuse the workspace after every cap.
+        auto nonnegative=d;for(auto& [id,value]:nonnegative.customers)value=0;
+        nonnegative.externalStarts[3]=-2;
+        const auto positive=controller.price(nonnegative,o);
+        check(positive.status==PricingStatus::Complete&&positive.candidates.empty(),"positive-minimum round emitted negative evidence");
+        for(const auto& start:positive.starts){double expected=1e100;
+            for(const auto& route:all)if(route.route.startKey==start.startKey)expected=std::min(expected,reduced(route,nonnegative));
+            check(start.minimumReducedCost&&std::abs(*start.minimumReducedCost-expected)<1e-8,
+                  "unique negative batch contaminated nonnegative exact minimum");
+        }
+    }
+    check(duplicates>0,"joined duplicate regression never exercised");
+    check(heuristicRcDuplicates>0,"heuristic rc-diversity regression never exercised");
+    std::cout<<"joined duplicate representations removed="<<duplicates
+             <<" heuristic rc duplicates removed="<<heuristicRcDuplicates
+             <<"; unique per-start batches, level-specific rc diversity, and independent EXACT minima checked\n";
+}
 void run(const std::string& name){
+    if(name=="bidirectional_unique_batch"){bidirectionalUniqueBatch();return;}
+    if(name=="bidirectional_partial"){bidirectionalPartial();return;}
+    if(name=="early_batches"){earlyBatches();return;}
+    if(name=="early_contexts"){earlyContexts();return;}
     auto s=sample();
     if(name=="random"){
         std::mt19937 rng(20261111);std::size_t candidates=0;

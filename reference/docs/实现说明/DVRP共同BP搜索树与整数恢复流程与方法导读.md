@@ -2,9 +2,11 @@
 
 > 状态：已完成（单阶段BP方法导读）
 >
-> 最后更新：2026-11-10
+> 最后更新：2026-12-01
 >
 > 能力范围、命令和验证证据集中在[模块说明](DVRP共同BP搜索树与整数恢复模块.md)。这里按一次真实调用解释代码，不要求逐行阅读C++。
+
+2026-11-29增量：节点CG返回后，BP先复核并保存其中途整数见证，再处理节点停止状态；原有最终整数恢复仍保留。本增量已实现并通过本轮回归，方法、资源边界及验证范围见[A01导读](DVRP列生成中途整数见证.md)。
 
 ## 1. 先分清三个对象
 
@@ -18,7 +20,7 @@
 
 ## 2. 进入solve：创建本阶段自己的树
 
-调用 `solve(stage, options)`，显式选择RF或专属有向弧，以及普通标签或桶图。`BpDetail::validateStage`检查有限数值、客户/起点身份、容量和时间资源；非法输入返回Error。
+调用 `solve(stage, options)`，显式选择RF或四种弧策略之一，以及普通标签或桶图。`BpDetail::validateStage`检查有限数值、客户/起点身份、容量和时间资源；非法输入返回Error。
 
 随后 `addRoot` 创建节点0，限制为空。初始路线成本下界为0，因为本模型行驶成本非负；此时没有整数见证，所以没有有限上界。
 
@@ -37,6 +39,8 @@
 实际调用是 `DVRP_NodeSolver{}.solve(session, node.payload, options)`。payload为NodeState，包含完整累计BranchContext及父路线ID。子节点独立建RMP，过滤父列后重新做两阶段CG；pricing由阶段会话复用，切换限制并清空搜索逻辑状态。详见[基础架构导读](DVRP基础架构流程与方法导读.md)。
 
 内部仍然是：人工变量Phase-I找可行LP → 固定人工量为零 → Phase-II最小化路线成本 → LP/dual/pricing/加列循环。细节见[节点CG导读](DVRP根节点列生成流程与方法导读.md)。
+
+A05开启时，Cost LP之后可预算受控地调用[列池整数启发式](DVRP限时列池整数上界启发式.md)。它独立建MIP，只从已有合法路线找整数组合；结果并入CG保存的整数见证，BP仍在处理停止前复核接收。局部池无解或软超时不关闭节点，阶段硬超时仍停止；这不是完整枚举MIP收尾。
 
 BP读取三类结果：
 
@@ -84,7 +88,7 @@ BP读取三类结果：
 
 ## 7. 决定关节点还是分支
 
-如果当前节点有效下界已不可能改善全局整数上界，`closeActive(false)`关闭并保留终结界。如果还有分数候选且界未闭合，就调用 `makeChildren`，把新决定分别加入左右孩子。
+如果当前节点有效下界已不可能改善全局整数上界，`closeActive(false)`关闭并保留终结界。如果还有分数候选且界未闭合，默认按原排序调用 `makeChildren`。可选A09开启时，先由 `testBranchCandidates` 在私有会话中试探、按历史和双侧得分重新选择，再调用同一个 `makeChildren`，把新决定分别加入左右孩子。试探目标不是正式子节点下界；方法与预算见[A09导读](DVRP强分支历史评分与BKF模块与方法导读.md)。
 
 `nextChildIds`分配不同ID；`replaceActive`在两个孩子全部放入队列后才清除父节点。如果第二个孩子建立时分配内存失败，撤销第一个孩子，父节点仍保留。孩子继承父下界，不继承父的“LP已收敛”状态。
 
@@ -116,4 +120,4 @@ BP读取三类结果：
 
 `toStageSolution(result)`只是值转换：Optimal必须有见证和闭合的界；超时区分有解/无解；其余预算或数值失败映射为动态层已有的Error，并保留详细BP状态在原结果中。
 
-当前测试调用到这里结束。下一模块才负责 `buildStageProblem → BP.solve → acceptSolution → advanceTo/finish` 的自动事件循环与CLI。不能把本文件的阶段算法完成解读为已经运行了完整动态仿真。
+当前已由独立的 `DVRP_SimulationController` 接通 `buildStageProblem → BP.solve → acceptSolution → advanceTo/finish` 自动事件循环及CLI，见[动态闭环说明](DVRP动态BP闭环与命令行模块.md)。本模块仍只负责单阶段求解；动态层仅接受已证明最优的阶段方案，超时即使有A05见证也不继续派车。

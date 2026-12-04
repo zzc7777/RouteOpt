@@ -4,26 +4,54 @@
 #include "rmp_controller.hpp"
 #include "pricing_controller.hpp"
 #include "cut_controller.hpp"
+#include "pool_mip.hpp"
 #include <stdexcept>
 #include <span>
 namespace RouteOpt::Application::DVRP {
 using RouteId=std::size_t; // Stage catalog identity, NOT RmpColumn.id or LP column.
+struct LpReuseOptions {
+    bool enabled{false};
+    bool cloneParentModel{true}, inheritBasis{true}, cleanColumns{true}, dualSimplex{true};
+    std::size_t cleanupMinColumns{1000}, cleanupEvery{50}, maxCleanupPasses{1};
+    std::size_t maxColumnsRemoved{1000}, maxCachedColumns{10000};
+    double minReducedCost{1e-7};
+};
+struct LpReuseStatistics {
+    std::size_t coldBuilds{},cloneAttempts{},clonedModels{},cloneFallbacks{};
+    std::size_t basisAttempts{},basisRestored{},basisRejected{},cleanupCalls{},removedColumns{},modelsCached{};
+    double modelSeconds{},basisSeconds{},cleanupSeconds{},addColumnsSeconds{};
+    LpReuseStatistics& operator+=(const LpReuseStatistics& b) {
+        coldBuilds+=b.coldBuilds;cloneAttempts+=b.cloneAttempts;clonedModels+=b.clonedModels;cloneFallbacks+=b.cloneFallbacks;
+        basisAttempts+=b.basisAttempts;basisRestored+=b.basisRestored;basisRejected+=b.basisRejected;
+        cleanupCalls+=b.cleanupCalls;removedColumns+=b.removedColumns;modelsCached+=b.modelsCached;
+        modelSeconds+=b.modelSeconds;basisSeconds+=b.basisSeconds;cleanupSeconds+=b.cleanupSeconds;addColumnsSeconds+=b.addColumnsSeconds;
+        return *this;
+    }
+};
 struct NodeState {
     BranchContext context;
     std::vector<RouteId> seedRoutes;
     std::shared_ptr<const NgState> ng;
     std::shared_ptr<const CutState> cuts;
     std::size_t depth{}; // Tree depth, not node ID; RootOnly still enforces inherited cuts.
+    CutActivityState cutActivity;
+    std::shared_ptr<const RmpBasisSnapshot> basis; // Starting information only, never LP evidence.
+    std::optional<std::size_t> modelToken; // Stage-session-private, bounded one-slot cache.
 };
 struct RouteCatalogLimit : std::runtime_error { RouteCatalogLimit():std::runtime_error("stage route catalog limit"){} };
 class StageSolveSession {
 public:
     explicit StageSolveSession(const StageProblem&,std::size_t maxRoutes=100000);
+    // A09: share ONLY immutable stage data; environment/catalog/pricing remain private.
+    explicit StageSolveSession(std::shared_ptr<const StageData>,std::size_t maxRoutes=100000);
     StageSolveSession(const StageSolveSession&)=delete;
     StageSolveSession& operator=(const StageSolveSession&)=delete;
     const std::shared_ptr<const StageData>& data() const {return data_;}
     DVRP_PricingController& pricing() {return pricing_;}
     std::unique_ptr<DVRP_RmpController> makeRmp(const BranchContext&,RmpOptions);
+    std::unique_ptr<DVRP_RmpController> cloneCached(std::size_t,const BranchContext&,RmpOptions,bool*,bool useBasis);
+    std::optional<std::size_t> cacheModel(std::unique_ptr<DVRP_RmpController>,std::size_t maxColumns);
+    void limitCachedModel(std::size_t maxColumns);
     std::vector<RouteId> remember(const std::vector<RmpColumn>&);
     std::vector<RouteId> remember(std::span<const RmpColumn>); // Borrowed for this call only.
     std::vector<StageRoute> seeds(const NodeState&) const;
@@ -38,6 +66,7 @@ public:
     std::size_t routeCount() const {return routes_.size();}
     double preparationSeconds() const {return preparationSeconds_;}
     std::shared_ptr<const SolverResourceStatistics> resources() const {return environment_->statistics();}
+    PoolMipUsage& poolMipUsage() {return poolMipUsage_;} // Stage-local soft effort, not inherited by nodes/stages.
 private:
     double preparationSeconds_{};
     std::shared_ptr<const StageData> data_;
@@ -47,6 +76,9 @@ private:
     std::vector<StageRoute> routes_;
     std::map<std::pair<int,std::vector<int>>,RouteId> ids_;
     Cuts::CutId nextCutId_{1};
+    PoolMipUsage poolMipUsage_;
+    std::unique_ptr<DVRP_RmpController> cachedModel_; // Destroyed before environment_; queued nodes own no model.
+    std::optional<std::size_t> cachedToken_;
 };
 }
 #endif

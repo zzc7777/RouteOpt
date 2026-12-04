@@ -3,15 +3,40 @@
 #include "cut_controller.hpp"
 #include <set>
 #include <chrono>
+#include <atomic>
 namespace RouteOpt::Application::DVRP {
+void StageSolveSession::limitCachedModel(std::size_t maxColumns) {
+    if(cachedModel_ && (!maxColumns || cachedModel_->columns().size()>maxColumns)) {
+        cachedModel_.reset();cachedToken_.reset();
+    }
+}
 StageSolveSession::StageSolveSession(const StageProblem& s,std::size_t limit)
     :data_([&]{const auto began=std::chrono::steady_clock::now();
         auto data=std::make_shared<const StageData>(s);
         preparationSeconds_=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();
         return data;}()),environment_(std::make_shared<RmpEnvironment>()),
      pricing_(data_),maxRoutes_(limit){}
+StageSolveSession::StageSolveSession(std::shared_ptr<const StageData> data,std::size_t limit)
+    :data_([&]{if(!data)throw std::invalid_argument("missing private session stage data");return std::move(data);}()),
+     environment_(std::make_shared<RmpEnvironment>()),pricing_(data_),maxRoutes_(limit){}
 std::unique_ptr<DVRP_RmpController> StageSolveSession::makeRmp(const BranchContext& c,RmpOptions o) {
     return std::make_unique<DVRP_RmpController>(data_,c,o,environment_);
+}
+std::unique_ptr<DVRP_RmpController> StageSolveSession::cloneCached(std::size_t token,const BranchContext& c,
+    RmpOptions o,bool* restored,bool useBasis) {
+    if(restored)*restored=false;
+    if(!cachedToken_ || token!=*cachedToken_ || !cachedModel_)return {};
+    return cachedModel_->cloneFor(c,std::move(o),restored,useBasis);
+}
+std::optional<std::size_t> StageSolveSession::cacheModel(std::unique_ptr<DVRP_RmpController> model,std::size_t limit) {
+    if(model && !model->belongsTo(data_.get(),environment_.get()))throw std::invalid_argument("foreign stage/session model cannot enter session cache");
+    cachedModel_.reset();cachedToken_.reset();
+    if(!model || !limit || model->columns().size()>limit)return {};
+    // Tokens are process-unique as well as stage-private: equal numeric stage/node IDs cannot hit another session.
+    static std::atomic_size_t next{0};
+    const auto token=++next;
+    if(!token)throw std::overflow_error("LP cache token exhausted");
+    cachedModel_=std::move(model);cachedToken_=token;return token;
 }
 std::shared_ptr<const CutState> StageSolveSession::withRccCuts(const std::vector<std::vector<int>>& sets,
     std::shared_ptr<const CutState> previous) {

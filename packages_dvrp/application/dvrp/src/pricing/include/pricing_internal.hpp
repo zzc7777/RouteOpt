@@ -13,15 +13,24 @@
 #include <stdexcept>
 
 namespace RouteOpt::Application::DVRP::PricingDetail {
+    struct StartArcFilter;
     using Clock = std::chrono::steady_clock;
     inline constexpr std::size_t NO_LABEL = std::numeric_limits<std::size_t>::max();
     inline constexpr double INF = std::numeric_limits<double>::infinity();
     struct Interrupted { PricingStatus status; const char* message; };
     struct HeuristicQuotaReached {};
+    struct HeuristicBatchReady {};
     struct Budget {
         Clock::time_point began;
         const PricingOptions& options;
         mutable unsigned comparisonsUntilCheck{};
+        // Absolute offsets from began. Direction scopes can reserve time without
+        // renewing either the invocation soft limit or its hard deadline.
+        double softDeadlineSeconds{INF};
+        std::size_t softLabelLimit{NO_LABEL};
+        std::size_t heuristicLabelLimit() const {
+            return softLabelLimit==NO_LABEL?options.heuristicMaxLabels:softLabelLimit;
+        }
         void check() const;
         void checkSearch() const;
         void checkDominance() const;
@@ -50,6 +59,10 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         }
         int n() const { return shared->n(); }
     };
+    // Round-local sufficient certificate for the existing ng length limit. For
+    // shared backward labels use the whole group's max capacity/min start time.
+    // Does not change the route domain or any extension/join/recovery guard.
+    bool resourceCertifiesVisitLimit(const PreparedStage&,double maxCapacity,double earliestStart,const Budget&);
     // Numeric contributions belong to ONE pricing invocation, never to the graph cache.
     struct RoundCosts {
         std::vector<double> customers, rcc;
@@ -98,12 +111,16 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         PricingStatistics& stats;
         double weight{};
         double forwardLimit{INF}; // Bidirectional frontier; source is always retained.
+        double capacityFrontier{INF}; // Keep one crossing label for return/join; do not extend it further.
+        const StartArcFilter* safeFilter{}; // Current call/start only; never stored in the shared topology.
+        const BucketGraph* filterGraph{};
         std::size_t otherRetainedLabels{}; // Backward records share this start's label quota.
         const std::vector<double>& sourceDistances;
         std::optional<RoundCosts> ownedCosts;
         const RoundCosts& costs;
         std::vector<double> branchContributions;
         bool hasRfMemory{};
+        bool visitLimitCertified{}; // This actual forward start only; never used as the backward-group certificate.
         SearchWorkspace ownedWorkspace;
         SearchWorkspace& workspace;
         std::vector<Label>& labels;
@@ -111,10 +128,14 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         double bestRc{INF}, bestCost{};
         struct FinishedLabel { std::size_t id; double cost, rc; };
         std::vector<FinishedLabel> negativeLabels;
+        std::size_t completedNegativeRoutes{}; // This start/call only; no exact-search stopping rule.
         std::vector<double> lmPenalties;
         std::vector<int> lmDenominators;
         struct LmVisit { std::size_t cut; int multiplier; };
-        std::vector<std::vector<LmVisit>> lmVisits;
+        std::vector<std::vector<LmVisit>> lmVisits; // Existing node-memory sparse fast path.
+        std::vector<std::vector<LmVisit>> lmArcVisits; // Arc cuts at C union memory-edge endpoints.
+        std::vector<const Cuts::CutDefinition*> lmArcDefinitions; // Active-cut slots; null means Node.
+        bool lmArcRetains(std::size_t cut,int from,int to) const;
         unsigned char residue(const Label& label,std::size_t cut) const;
         // Compiled per-start rules. RF external truth is constant (-1=true,-2=false).
         struct RfRule { int first, second; bool together; };
@@ -131,6 +152,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         double arc(int from, int to) const;
         double branchDual(int from,int to) const;
         double cutDual(int from,int to) const;
+        std::optional<double> filteredDeparture(int from,int to,double time);
         std::optional<Label> extend(std::size_t parent, int customer);
         bool dominates(const Label& a, const Label& b);
         std::size_t retain(Label label);

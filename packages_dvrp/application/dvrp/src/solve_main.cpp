@@ -2,12 +2,11 @@
  * License: GPL-3.0. Independent solving CLI; the reader-only main is unchanged. */
 #include "simulation_controller.hpp"
 #include "read_data_controller.hpp"
-#include <charconv>
+#include "solver_profile.hpp"
 #include <chrono>
 #include <cmath>
 #include <iomanip>
 #include <iostream>
-#include <set>
 #include <stdexcept>
 #include <string_view>
 
@@ -18,68 +17,56 @@ void help() {
                  "       Additional branching: arc-undirected, arc-aggregate, arc-undirected-aggregate\n"
                  "                  [--stage-seconds N] [--max-nodes N]\n"
                  "                  [--pricing-direction forward|bidirectional] (default: forward; arc strategies only for bidirectional)\n"
+                 "       dvrp_solve <instance.txt> --profile baseline|aligned [overrides]\n"
+                 "Profiles: legacy preserves the old defaults; baseline is the static-gap configuration;\n"
+                 "          aligned is an explicitly labelled tuning candidate, not a speed guarantee.\n"
+                 "Overrides: --ng on|off --ng-size N --cuts off|rcc|lm|both --cut-scope root|tree\n"
+                 "           --ng-adaptive on|off (support reduction, bound recovery and timed rollback)\n"
+                 "           --bidirectional-heuristics on|off (Cost LIGHT/HEAVY, time split)\n"
+                 "           --max-labels N --batch-size N --bucket-count N --lm-quota N\n"
+                 "           --exact-batch-size N (EXACT per-start supply cap; default inherits --batch-size)\n"
+                 "           --cut-rounds N --cut-work N --cut-updates N --cut-management on|off\n"
+                 "           --root-cuts on|off (candidate root strengthening schedule)\n"
+                 "           --root-cut-rounds N --root-cut-updates N --root-cut-work N\n"
+                 "           --root-lm-quota N --root-lm-states N --root-repricing-seconds N\n"
+                 "           --stabilization on|off --pool-mip on|off --safe-arcs on|off\n"
+                 "           --enumeration on|off (complete improving-route enumeration and final MIP)\n"
+                 "           --branch-testing off|history|fixed|bkf --lp-reuse off|basis|full\n"
+                 "           --lm-memory node|arc --shrink-memory on|off --heuristic-pricing on|off\n"
+                 "           --early-supply on|off --early-batch on|off --inherit-routes on|off\n"
+                 "           --heuristic-restart on|off (resume quota-deferred supply after productive EXACT)\n"
+                 "           --cache-buckets on|off --share-backward on|off\n"
+                 "           --join-bounds on|off --split-resource time|capacity (bidirectional EXACT only)\n"
+                 "           --visit-dominance on|off (EXACT ng, only with a resource length certificate)\n"
+                 "           --node-seconds N --lp-seconds N --pricing-seconds N\n"
+                 "           --search-cutoff N (strict route-cost improvement threshold, NOT an incumbent)\n"
                  "       dvrp_solve --help\n"
-                 "Defaults: 60 seconds and 10000 node CG calls PER STAGE; component budgets also apply.\n"
-                 "Timeout stops even with an incumbent. No customer truncation or known upper bound.\n"
+                 "Legacy defaults: 60 seconds and 10000 node CG calls PER STAGE; component budgets also apply.\n"
+                 "Named profiles default to 300 seconds; --stage-seconds also aligns their nested time limits.\n"
+                 "Timeout stops even with an incumbent. No customer truncation or implicit known upper bound.\n"
+                 "CutoffReached without a verified optimum stops the dynamic simulation; it does not dispatch vehicles.\n"
                  "Exit: 0 completed/help, 1 input/runtime/error, 2 arguments, 3 stage infeasible,\n"
                  "      4 time limit, 5 node/resource/iteration limit.\n";
 }
-struct Arguments {
-    std::string file;
-    BpOptions options{BranchStrategy::None,PricingBackend::PlainLabeling};
-};
-Arguments parse(int argc, char** argv) {
-    Arguments out; std::set<std::string> seen;
-    for (int i=1;i<argc;++i) {
-        std::string key=argv[i];
-        if (!key.empty() && key[0]!='-') {
-            if (!out.file.empty()) throw std::invalid_argument("exactly one input file is required");
-            out.file=key; continue;
-        }
-        if (key!="--branching" && key!="--pricing" && key!="--stage-seconds" && key!="--max-nodes" && key!="--pricing-direction")
-            throw std::invalid_argument("unknown option: "+key);
-        if (!seen.insert(key).second) throw std::invalid_argument("duplicate option: "+key);
-        if (++i==argc) throw std::invalid_argument("missing value for "+key);
-        const std::string_view value=argv[i];
-        if (key=="--branching") {
-            if(value=="rf")out.options.strategy=BranchStrategy::RyanFoster;
-            else if(value=="arc")out.options.strategy=BranchStrategy::StartDirectedArc;
-            else if(value=="arc-undirected")out.options.strategy=BranchStrategy::StartUndirectedEdge;
-            else if(value=="arc-aggregate")out.options.strategy=BranchStrategy::AggregatedDirectedArc;
-            else if(value=="arc-undirected-aggregate")out.options.strategy=BranchStrategy::AggregatedUndirectedEdge;
-            else throw std::invalid_argument("--branching must be rf or arc, arc-undirected, arc-aggregate, arc-undirected-aggregate");
-        } else if (key=="--pricing") {
-            if(value=="plain")out.options.nodeCg.pricing.backend=PricingBackend::PlainLabeling;
-            else if(value=="bucket")out.options.nodeCg.pricing.backend=PricingBackend::BucketGraph;
-            else throw std::invalid_argument("--pricing must be plain or bucket");
-        } else if (key=="--pricing-direction") {
-            if(value=="forward")out.options.nodeCg.pricing.direction=PricingDirection::Forward;
-            else if(value=="bidirectional")out.options.nodeCg.pricing.direction=PricingDirection::Bidirectional;
-            else throw std::invalid_argument("--pricing-direction must be forward or bidirectional");
-        } else if (key=="--stage-seconds") {
-            double seconds{}; const auto p=std::from_chars(value.data(),value.data()+value.size(),seconds);
-            if(p.ec!=std::errc{} || p.ptr!=value.data()+value.size() || !std::isfinite(seconds) || seconds<0)
-                throw std::invalid_argument("--stage-seconds must be a finite nonnegative number");
-            out.options.timeLimitSeconds=seconds;
-        } else {
-            std::size_t nodes{}; const auto p=std::from_chars(value.data(),value.data()+value.size(),nodes);
-            if(p.ec!=std::errc{} || p.ptr!=value.data()+value.size())
-                throw std::invalid_argument("--max-nodes must be a nonnegative integer in size_t range");
-            out.options.maxNodes=nodes;
-        }
-    }
-    if(out.file.empty() || !seen.count("--branching") || !seen.count("--pricing"))
-        throw std::invalid_argument("file, --branching and --pricing are required");
-    if(out.options.strategy==BranchStrategy::RyanFoster && out.options.nodeCg.pricing.direction==PricingDirection::Bidirectional)
-        throw std::invalid_argument("RF + bidirectional pricing is not supported");
-    return out;
+const char* solverBackend() {
+#if defined(SOLVER_TYPE) && SOLVER_TYPE == 1
+    return "CPLEX";
+#elif defined(SOLVER_TYPE) && SOLVER_TYPE == 0
+    return "GUROBI";
+#else
+    return "UNCONFIGURED";
+#endif
 }
 }
 int main(int argc, char** argv) {
     const auto began=std::chrono::steady_clock::now();
     if(argc==2 && std::string_view(argv[1])=="--help") { help(); std::cout.flush(); return std::cout ? 0 : 1; }
-    Arguments args;
-    try { args=parse(argc,argv); }
+    SolverArguments args;
+    try {
+        std::vector<std::string_view> arguments;
+        for(int i=1;i<argc;++i)arguments.emplace_back(argv[i]);
+        args=parseSolverArguments(arguments);
+    }
     catch(const std::invalid_argument& e) { std::cerr << e.what() << '\n'; help(); return 2; }
     try {
         std::string path,name; int vehicles=0,dim=0; double capacity=0;
@@ -88,9 +75,10 @@ int main(int argc, char** argv) {
         DVRP_ReadDataController reader(2,readerArgs,path,name,vehicles,capacity,dim,vertices);
         std::cout << std::setprecision(17) << "INPUT path=" << std::quoted(path) << " vehicles_metadata=" << vehicles
                   << " capacity=" << capacity << " customers=" << dim-1 << '\n';
+        writeEffectiveSolverProfile(std::cout,args.profile,solverBackend());
         std::cout.flush(); if(!std::cout)throw std::runtime_error("input summary output failed");
         DynamicController dynamic(vertices,capacity,name);
-        auto result=DVRP_SimulationController{}.run(std::move(dynamic),args.options,&std::cout);
+        auto result=DVRP_SimulationController{}.run(std::move(dynamic),args.profile.options,&std::cout);
         if(result.status!=SimulationStatus::Completed)std::cerr << result.message << '\n';
         std::cout << "WALL seconds=" << std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count() << '\n';
         std::cout.flush(); if(!std::cout)throw std::runtime_error("final output failed");

@@ -13,8 +13,8 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             return x;
         }
     }
-    BackwardSearch::BackwardSearch(const Work& rules,SearchWorkspace& storage,double cap,double split)
-        :w(rules),memory(storage),labels(storage.labels),capacity(cap),meeting(split) {
+    BackwardSearch::BackwardSearch(const Work& rules,SearchWorkspace& storage,double cap,double split,bool certifiedVisits)
+        :w(rules),memory(storage),labels(storage.labels),capacity(cap),meeting(split),visitLimitCertified(certifiedVisits) {
         labels.clear();memory.lmStates.clear();memory.pending.clear();
         memory.vertexLabels.resize(w.data.n()+2);
         for(auto& ids:memory.vertexLabels)ids.clear();
@@ -62,19 +62,36 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                 first[visit.cut]=static_cast<unsigned char>(sum%denominator);
                 next.rc=finite(next.rc+w.lmPenalties[visit.cut]*(sum/denominator));
             }
+            if(!w.lmArcVisits.empty())for(const auto& visit:w.lmArcVisits[j]) {
+                // Backward residue describes the first connected memory segment
+                // of the suffix. Breaking j->next starts a new head at u_j;
+                // the already charged suffix carries must NOT be erased.
+                const int tail=w.lmArcRetains(visit.cut,j,previous.vertex)?int(residue(previous,visit.cut)):0;
+                const int sum=visit.multiplier+tail,denominator=w.lmDenominators[visit.cut];
+                first[visit.cut]=static_cast<unsigned char>(sum%denominator);
+                next.rc=finite(next.rc+w.lmPenalties[visit.cut]*(sum/denominator));
+            }
             next.lmState=row;
         }
         return next;
     }
     bool BackwardSearch::dominates(const Label& a,const Label& b) {
         w.budget.checkDominance();++w.stats.dominanceChecks;
-        if(a.vertex!=b.vertex || a.pendingNext!=b.pendingNext || a.time<b.time || a.load>b.load || a.rc>b.rc
-            || (w.data.ng && a.visits>b.visits) || (a.visited & ~b.visited).any())return false;
+        if(a.vertex!=b.vertex || a.pendingNext!=b.pendingNext || a.rc>b.rc)return false;
+        if(w.budget.options.level==PricingLevel::Light)return true;
+        if(a.time<b.time || a.load>b.load)return false;
+        if(w.budget.options.level==PricingLevel::Heavy)return true;
+        if(w.data.ng) {
+            if(visitLimitCertified)++w.stats.visitComparisonsSkipped;
+            else if(a.visits>b.visits)return false;
+        }
+        if((a.visited & ~b.visited).any())return false;
         double value=a.rc;
         for(std::size_t c=0;c<w.lmPenalties.size();++c) {
             if(residue(a,c)>residue(b,c))value=finite(value+w.lmPenalties[c]);
             if(value>b.rc)return false;
         }
+        if(visitLimitCertified && a.visits>b.visits)++w.stats.backwardReverseVisitDominations;
         return true;
     }
     std::size_t BackwardSearch::retain(Label l) {
@@ -82,6 +99,8 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         // Reserve the forward source record too; two directions share one quota.
         if(w.budget.options.maxLabels<=labels.size()+1)
             throw Interrupted{PricingStatus::ResourceLimit,"bidirectional retained label budget exceeded"};
+        if(w.budget.options.level!=PricingLevel::Exact && labels.size()>=w.budget.heuristicLabelLimit())
+            throw HeuristicQuotaReached{};
         const auto id=labels.size(),width=w.lmPenalties.size();
         if(width && l.lmState==NO_LABEL) {
             if(id>=memory.lmStates.max_size()/width)
@@ -94,6 +113,16 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
     }
     std::optional<std::size_t> BackwardSearch::insert(std::vector<std::size_t>& list,Label next) {
         for(auto id:list)if(labels[id].active && dominates(labels[id],next))return {};
+        if(w.budget.options.level!=PricingLevel::Exact) {
+            // Keep the previous valid suffix if comparison/retention hits a
+            // soft quota. Partial joins must not lose both old and new labels.
+            std::vector<std::size_t> replaced;
+            for(auto id:list)if(labels[id].active && dominates(next,labels[id]))replaced.push_back(id);
+            const auto id=retain(std::move(next));
+            for(auto old:replaced)labels[old].active=false;
+            list.erase(std::remove_if(list.begin(),list.end(),[&](auto old){return !labels[old].active;}),list.end());
+            list.push_back(id);return id;
+        }
         for(auto id:list)if(labels[id].active && dominates(next,labels[id]))labels[id].active=false;
         list.erase(std::remove_if(list.begin(),list.end(),[&](auto id){return !labels[id].active;}),list.end());
         const auto id=retain(std::move(next));list.push_back(id);return id;

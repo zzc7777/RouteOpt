@@ -1,6 +1,6 @@
 # 参考材料与项目文档
 
-> 状态：已确认；最后更新：2026-11-27。
+> 状态：已确认；最后更新：2026-11-29。
 
 这里存放研究材料、Java参考实现、参考实例和项目文档；DVRP生产源码位于 `packages_dvrp/`，不在本目录开发。
 
@@ -8,7 +8,7 @@
 
 | 目录 | 内容与用途 |
 | --- | --- |
-| [docs/](docs/README.md) | 模型、架构理解、需求、设计、实现说明及当前里程碑；恢复项目上下文从这里进入 |
+| [docs/](docs/README.md) | 研究材料、计划、架构理解、需求、设计与实现说明；恢复项目上下文从这里进入 |
 | [paper/](paper/) | 论文原文与解析材料；包含Markdown、PDF、图片和来源/版面元数据 |
 | [dvrp/](dvrp/) | Java旧实现及其资源；只用于语义兼容处的参考和对照，不直接改写或作为C++生产代码 |
 | [instance/](instance/) | 原始参考实例；生产DVRP八列TXT在 `packages_dvrp/application/dvrp/instance/` |
@@ -27,12 +27,12 @@
 
 - [Jepsen等（2008）：Subset-Row Inequalities](<paper/Jepsen 等 - 2008 - Subset-Row Inequalities Applied to the Vehicle-Routing Problem with Time Windows.pdf/full.md>)：SRC原文解析；同目录保留原PDF、图片和解析元数据。
 - [Pecin等（2017）：Improved branch-cut-and-price](<paper/Pecin 等 - 2017 - Improved branch-cut-and-price for capacitated vehicle routing.pdf/full.md>)：有限记忆等技术的参考材料；同目录保留图片和解析元数据。
-- [DVRP与标准SRC的一致性证明](docs/模型和推导/DVRP与标准SRC的一致性证明.md)、[客户与外部车辆混合SRC有效性证明](docs/模型和推导/DVRP客户与外部车辆混合SRC有效性证明.md)：本项目推导。混合SRC尚未接入生产，不能把证明和隔离实验视为功能已实现。
+- [DVRP与标准SRC的一致性证明](docs/研究/割平面/DVRP与标准SRC的一致性证明.md)、[客户与外部车辆混合SRC有效性证明](docs/研究/割平面/DVRP客户与外部车辆混合SRC有效性证明.md)：本项目推导。混合SRC尚未接入生产，不能把证明和隔离实验视为功能已实现。
 
-上述两篇论文的130个材料文件已归档为 `35a49bd`；解析文本可能有OCR或公式识别误差，关键推导需与原文核对。模型冲突以[数学模型v4](<docs/模型和推导/DVRP 数学模型-v4.md>)为当前业务依据。
+上述两篇论文的130个材料文件已归档为 `35a49bd`；解析文本可能有OCR或公式识别误差，关键推导需与原文核对。模型冲突以[数学模型v4](<docs/研究/模型/DVRP 集合划分模型.md>)为当前业务依据。
 
 ## 保留边界
 
-- 不因整理项目移动或改写原始论文、Java、实例和数学稿。
-- 已完成功能进入 `docs/实现说明/`，历史实验按日期和配置区分，当前下一步以文档地图及里程碑为准。
+- 不因日常整理移动或改写原始论文、Java、实例及数学稿。本次用户明确授权研究目录分类迁移，仅更新路径/链接，不改公式或业务语义。
+- 已完成功能进入 `docs/实现说明/`，历史实验按日期和配置区分，当前下一步以[计划总入口](docs/计划/README.md)为准；理论和AI方法进入[研究目录](docs/研究/README.md)。
 - 实验原始日志和构建产物保留在被忽略的 `build/` 等目录，不混入源码提交，也不为整理而删除复现证据。

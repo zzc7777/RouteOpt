@@ -1,0 +1,426 @@
+"""Overnight static100 diagnostics: frozen current DVRP, no known UB, Windows.
+
+Default: 55 cases (except R208), plus two controls for six representatives.
+67 serial runs, 300 seconds each, at most 5h35 solving plus build/audit overhead.
+No arguments: unique timestamped output. Resume: --output <printed-dir> --resume.
+"""
+import argparse
+from collections import Counter
+import ctypes
+from datetime import datetime
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import re
+import shutil
+import sys
+import tempfile
+
+sys.dont_write_bytecode = True
+import alignment_harness as h
+import run_alignment as a
+import run_routeopt_baseline as b
+import run_static_gap as gap
+
+ROOT = h.ROOT
+REPRESENTATIVES = ('c101', 'c201', 'r101', 'r201', 'rc101', 'rc201')
+DEFAULT_CASES = [x for x in b.CASES if x != 'r208']
+RECENT = ['--exact-batch-size', '1000', '--bidirectional-heuristics', 'on',
+          '--ng-adaptive', 'on', '--enumeration', 'on', '--pool-mip', 'on']
+VARIANTS = {'current': RECENT, 'core': [], 'plain': [*RECENT, '--pricing', 'plain']}
+TOOLS = {str(p): b.digest(p) for p in set(a.AUDIT_TOOLS) | {Path(__file__).resolve(), Path(gap.__file__).resolve()}}
+
+
+def configuration(args, saved=None):
+    cfg = dict(cases=DEFAULT_CASES, seconds=300., memoryMiB=6144., cpuMask=1, controls=True)
+    if saved is not None:
+        cfg.update(saved)
+    for attr, key in [('cases', 'cases'), ('seconds', 'seconds'), ('memory_mib', 'memoryMiB'),
+                      ('cpu_affinity_mask', 'cpuMask'), ('no_controls', 'controls')]:
+        value = getattr(args, attr, None)
+        if value is None:
+            continue
+        if key == 'cases':
+            value = DEFAULT_CASES if value == 'all' else [x.strip().lower() for x in value.split(',')]
+        if key == 'controls':
+            value = not value
+        if saved is not None and saved[key] != value:
+            raise ValueError('Resume configuration differs: ' + key)
+        cfg[key] = value
+    if not cfg['cases'] or len(set(cfg['cases'])) != len(cfg['cases']) or not set(cfg['cases']) <= set(b.CASES):
+        raise ValueError('Cases must be distinct Solomon names; all means the default 55 excluding R208')
+    for key, lo, hi in [('seconds', 3, 300), ('memoryMiB', 128, 6144)]:
+        if not math.isfinite(cfg[key]) or not lo <= cfg[key] <= hi:
+            raise ValueError(f'{key} must be finite in [{lo}, {hi}]')
+    mask = cfg['cpuMask']
+    if mask <= 0 or mask & (mask - 1):
+        raise ValueError('CPU affinity mask must be one positive bit')
+    return cfg
+
+
+def tasks(cfg):
+    # Representative controls are adjacent and early, even if the night ends early.
+    ordered = [x for x in REPRESENTATIVES if x in cfg['cases']]
+    ordered += [x for x in cfg['cases'] if x not in ordered]
+    return [dict(case=case, variant=variant) for case in ordered
+            for variant in (('core', 'current', 'plain') if cfg['controls'] and case in REPRESENTATIVES
+                            else ('current',))]
+
+
+def key(task):
+    return task['case'] + '-' + task['variant']
+
+
+def command_for(exe, fixture, task, cfg):
+    return [str(exe), str(fixture), '--profile', 'aligned', '--stage-seconds', str(internal_seconds(cfg)),
+            *VARIANTS[task['variant']]]
+
+
+def internal_seconds(cfg):
+    # Reserve output/audit-friendly shutdown time without extending the external limit.
+    return cfg['seconds'] - min(5., cfg['seconds'] / 3.)
+
+
+def expected_echo(variant):
+    enhanced = variant != 'core'
+    return dict(solver='"CPLEX"', branching='arc', pricing='plain' if variant == 'plain' else 'bucket',
+                pricing_direction='bidirectional', ng='true', ng_initial_size='8',
+                max_labels_per_start='4000000', cut_mode='3', root_cuts='true', search_cutoff='NA',
+                effective_exact_batch='1000' if enhanced else '16',
+                bidirectional_heuristics=str(enhanced).lower(), ng_adaptive=str(enhanced).lower(),
+                enumeration=str(enhanced).lower(), pool_mip=str(enhanced).lower())
+
+
+def check_echo(row, variant, cfg):
+    expected = expected_echo(variant)
+    expected['stage_seconds'] = str(internal_seconds(cfg))
+    profile = row.get('profile') or {}
+    for k, value in expected.items():
+        actual = profile.get(k)
+        equal = (a.numeric(actual) == float(value)) if k == 'stage_seconds' else actual == value
+        if not equal:
+            row['errors'].append(f'Configuration echo differs: {k}: {actual!r} != {value!r}')
+
+
+def candidate_directory(attempt):
+    # MSBuild FileTracker still has short-path limits in CMake's TryCompile.
+    # Keep artifacts under workspace build/, but NOT below the long batch name.
+    folder = Path(tempfile.mkdtemp(prefix='nb-', dir=ROOT/'build'))
+    b.dump(attempt/'build-location.json', dict(buildRoot=str(folder)))
+    return folder
+
+
+def prepare(out, cfg, args):
+    attempt = gap.next_attempt(out, 'prepare')
+    print('Preparing frozen program and inputs: ' + str(attempt), flush=True)
+    if args.exe:
+        exe = Path(args.exe).resolve()
+        provenance = h.verify_candidate(exe)
+        if provenance['solver'] != 'CPLEX':
+            raise ValueError('This no-u experiment uses CPLEX')
+        # Test-only script edits do not change a BUILD_TESTING=OFF executable.
+        production = {p: sha for p, sha in provenance['sourceHashes'].items()
+                      if '/test/' not in p and '/tools/' not in p and '/instance/' not in p}
+        current = {p for p in h.inventory('packages_dvrp')
+                   if '/test/' not in p and '/tools/' not in p and '/instance/' not in p}
+        if current != set(production) or b.changed(ROOT, production):
+            raise ValueError('Provided executable does not match current production source')
+    else:
+        build = candidate_directory(attempt)
+        h.build_candidate(build, 'CPLEX', gap.cplex_root(args.cplex_root))
+        exe = build / 'runtime/dvrp_solve.exe'
+        provenance = h.verify_candidate(exe)
+    runtime = attempt / 'runtime'
+    runtime.mkdir()
+    for src in [exe, *exe.parent.glob('*.dll')]:
+        shutil.copy2(src, runtime / src.name)
+    tools = a.freeze_audit_tools(attempt, TOOLS)
+    inputs, _ = a.freeze_inputs(attempt, cfg['cases'])
+    shutil.copy2(ROOT/'reference/benchmark-reference/benchmark-reference.csv', attempt/'reference.csv')
+    print('Recording original/input hashes (no original solver will run)...', flush=True)
+    protected = {p: b.digest(ROOT/p) for p in h.inventory(*b.PROTECTED)}
+    frozen = {}
+    for folder in (runtime, attempt/'audit-tools', attempt/'original-inputs'):
+        frozen.update({p.relative_to(out).as_posix(): b.digest(p) for p in folder.rglob('*') if p.is_file()})
+    for name in [*(r['dvrp'] for r in inputs.values()), 'reference.csv']:
+        p = attempt / name
+        frozen[p.relative_to(out).as_posix()] = b.digest(p)
+    manifest = dict(schema=1, created=h.now(), head=b.git('rev-parse', 'HEAD').strip(),
+                    config=cfg, tasks=tasks(cfg), variants=VARIANTS, provenance=provenance,
+                    preparation=attempt.relative_to(out).as_posix(), tools=tools, inputs=inputs,
+                    executable=(runtime/exe.name).relative_to(out).as_posix(), frozen=frozen,
+                    protected=protected, host=b.host_info(),
+                    note='Current dirty source frozen; no known UB; controls are same-code configurations, not historical binaries.')
+    b.dump(out/'manifest.json', manifest)
+    b.dump(out/'ready.json', dict(manifestHash=b.digest(out/'manifest.json')))
+    return manifest
+
+
+def verify(out, manifest, full=False):
+    if b.read_json(out/'ready.json')['manifestHash'] != b.digest(out/'manifest.json'):
+        raise ValueError('Manifest changed; cannot mix batches')
+    if b.changed(out, manifest['frozen']):
+        raise ValueError('Frozen runtime/input/evidence changed')
+    a.verify_audit_tools(out/manifest['preparation'], manifest['tools'])
+    host = b.host_info()
+    if any(host[k] != manifest['host'][k] for k in ('platform', 'cpu', 'logicalCpus', 'powerPlan')):
+        raise ValueError('Machine or power plan changed; use a separate batch')
+    if full and any(not (ROOT/p).is_file() or b.digest(ROOT/p) != sha
+                    for p, sha in manifest['protected'].items()):
+        raise ValueError('Protected originals/reference/instances changed')
+
+
+def load_rows(out):
+    if not (out/'checkpoint.json').is_file():
+        return []
+    record = b.read_json(out/'checkpoint.json')
+    rows = record['rows']
+    payload = json.dumps(rows, ensure_ascii=False, sort_keys=True, allow_nan=False)
+    if hashlib.sha256(payload.encode()).hexdigest() != record['sha256']:
+        raise ValueError('Checkpoint digest mismatch')
+    for row in rows:
+        if b.changed(out, row['evidence']):
+            raise ValueError('Past attempt evidence changed: ' + row['attempt'])
+    return rows
+
+
+def number(row, k):
+    return a.numeric((row.get('metrics') or {}).get(k))
+
+
+def diagnosis(row):
+    m = row.get('metrics') or {}
+    if not m:
+        return '缺少最终指标，需查stdout/stderr，不能判断算法瓶颈'
+    elapsed = number(row, 'elapsed_seconds') or row['execution']['wallSeconds']
+    root = '根未闭合；' if m.get('root_lp_closed') == 'false' else ''
+    values = {name: number(row, field) or 0 for name, field in
+              [('EXACT定价', 'exact_seconds'), ('LIGHT/HEAVY', 'light_seconds'), ('LP', 'lp_total_seconds'),
+               ('割分离', 'cut_seconds'), ('枚举', 'enumeration_seconds'), ('列池MIP', 'pool_seconds')]}
+    values['LIGHT/HEAVY'] += number(row, 'heavy_seconds') or 0
+    dominant = max(values, key=values.get)
+    hint = f'{dominant}计时较高' if values[dominant] >= .4 * elapsed else '耗时分散，需看分项'
+    if (number(row, 'join_seconds') or 0) >= .25 * elapsed:
+        hint += '；拼接开销突出'
+    if m.get('root_lp_closed') == 'true' and (number(row, 'nodes') or 0) > 100:
+        hint += '；搜索树较大'
+    if row.get('ub') is None:
+        hint += '；无整数见证'
+    return root + hint
+
+
+def compare(row, rows):
+    for old in rows:
+        if old['case'] != row['case']:
+            continue
+        for lower, upper in ((row, old), (old, row)):
+            if (lower.get('lb') is not None and upper.get('validated') and upper.get('ub') is not None
+                    and lower['lb'] > upper['ub'] + 1e-5):
+                row['errors'].append('Cross-configuration lower bound exceeds verified incumbent')
+        if row.get('optimal') and old.get('optimal') and abs(row['ub'] - old['ub']) > 1e-5:
+            row['errors'].append('Cross-configuration optimum mismatch')
+
+
+def evaluate(log, execution, stage, reference, task, cfg, rows):
+    row = a.assess(log, execution, stage, reference, 'aligned')
+    row.update(task, execution=execution, reference=reference)
+    # A crash without a SOLVE claim is an isolated process failure, not a wrong optimum.
+    crash = not execution['stopReason'] and execution['exit'] != 0 and not row.get('reportedStatus')
+    if crash:
+        row.update(status='ProcessError', optimal=False)
+    old_errors = len(row['errors'])
+    if row.get('reportedStatus') or row.get('profile'):
+        check_echo(row, task['variant'], cfg)
+        if row.get('reportedStatus') and not row.get('metrics'):
+            row['errors'].append('Missing final METRICS record')
+    compare(row, rows)
+    row['fatal'] = bool(row['errors']) and (not crash or len(row['errors']) > old_errors)
+    if execution['stopReason'] in ('MonitorError', 'CleanupError'):
+        row['fatal'] = True
+    if row['errors']:
+        row['optimal'] = False
+        if row['fatal'] and not execution['stopReason']:
+            row['status'] = 'AuditFailure'
+    row['rootCutStops'] = [a.solomon.fields(x) for x in re.findall(r'^ROOT_CUT_STOP (.*)$', log, re.M)]
+    row['diagnosis'] = diagnosis(row)
+    return row
+
+
+def done_keys(rows):
+    return {key(r) for r in rows if r['execution']['stopReason'] != 'Interrupted'}
+
+
+def validate_queue(rows, queue):
+    allowed, completed = {key(t) for t in queue}, set()
+    for r in rows:
+        k = key(r)
+        if k not in allowed or k in completed:
+            raise ValueError('Checkpoint has unknown/duplicate completed task: ' + k)
+        if r['execution']['stopReason'] != 'Interrupted':
+            completed.add(k)
+
+
+def report(out, manifest, rows):
+    latest = {key(r): r for r in rows if r['execution']['stopReason'] != 'Interrupted'}
+    ordered = [latest[key(t)] for t in manifest['tasks'] if key(t) in latest]
+    counts = dict(Counter(r['status'] for r in ordered))
+    complete = len(ordered) == len(manifest['tasks'])
+    summary = dict(complete=complete, needsReview=any(r['errors'] for r in rows),
+                   completed=len(ordered), planned=len(manifest['tasks']), statuses=counts,
+                   config=manifest['config'], results=ordered, attempts=len(rows))
+    b.dump(out/'summary.json', summary)
+    lines = ['# 当前DVRP夜间静态瓶颈测试', '',
+             f"完成 {len(ordered)}/{len(manifest['tasks'])}；状态：{counts}。原始尝试共{len(rows)}次。", '',
+             '完整100客户、时间0公开、无外部起点、CPLEX/单线程/no-u。每项单次筛查，不是稳定中位数。',
+             'current=aligned+EXACT1000+双向启发式+ng自适应+枚举+池MIP；core=同源码aligned原配置；plain=current的普通标签。',
+             'current/core改变多个组件，只判断组合效果；plain还会改变供列顺序，不能直接当作固定dual内核消融。',
+             '不重跑RouteOpt；论文口径Gurobi/带上界时间不能与本批直接计算算法倍率。', '',
+             '| 实例 | 配置 | 状态 | 秒 | UB | LB | 核查 | 初步瓶颈提示 |',
+             '| --- | --- | --- | ---: | ---: | ---: | --- | --- |']
+    for r in ordered:
+        lines.append(f"| {r['case']} | {r['variant']} | {r['status']} | {r['execution']['wallSeconds']:.3f} | {r['ub']} | {r['lb']} | {r['validated']} | {r['diagnosis']} |")
+    lines += ['', '## 分项指标', '',
+              '下列计时有嵌套，不可直接相加或解释成独占比例；完整字段与配置保存在summary.json。外部强杀可能无最终指标，记NA而非0。', '',
+              '| 实例/配置 | 根闭合 | 节点 | CG轮 | LP秒 | LIGHT秒 | HEAVY秒 | EXACT秒 | 拼接秒 | 枚举秒 | 首个整数解秒 | 峰值MiB |',
+              '| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |']
+    for r in ordered:
+        m = r.get('metrics') or {}
+        fields = [m.get(k, 'NA') for k in ('root_lp_closed','nodes','cg_iterations','lp_total_seconds',
+                  'light_seconds','heavy_seconds','exact_seconds','join_seconds','enumeration_seconds','first_incumbent_seconds')]
+        lines.append('| ' + '/'.join((r['case'], r['variant'])) + ' | ' + ' | '.join(map(str, [*fields, r['execution'].get('peakMiB')])) + ' |')
+    lines += ['', '## 需检查的记录', '']
+    for r in rows:
+        if r['errors']:
+            lines.append(f"- {key(r)} ({r['attempt']}): " + '; '.join(r['errors']))
+    lines += ['', '原始命令/进程记录、stdout.log、stderr.log和execution.json见runs/；manifest.json固定版本、配置及哈希。',
+              '本表只能提示瓶颈；未证最优、无见证、资源限制与错误均保留，不只展示成功例。', '']
+    b.atomic_text(out/'summary.md', '\n'.join(lines))
+
+
+def execute(out, manifest, rows):
+    cfg = manifest['config']
+    preparation = out / manifest['preparation']
+    refs = b.references(preparation/'reference.csv')
+    pending = [t for t in manifest['tasks'] if key(t) not in done_keys(rows)]
+    print(f'Output: {out}\nPending: {len(pending)}; worst-case solving {len(pending)*cfg["seconds"]/3600:.2f} hours.', flush=True)
+    print('Keep AC power, current power plan, and avoid other compute. Ctrl+C is resumable.', flush=True)
+    for task in pending:
+        verify(out, manifest)
+        record = manifest['inputs'][task['case']]
+        a.verify_input(preparation, record)
+        stage = b.load_input(preparation/record['original'])
+        case_dir = out/'runs'/key(task)
+        case_dir.mkdir(parents=True, exist_ok=True)
+        work = gap.next_attempt(case_dir, 'attempt')
+        command = command_for(out/manifest['executable'], preparation/record['dvrp'], task, cfg)
+        print(f'[{len(done_keys(rows))+1}/{len(manifest["tasks"])}] {key(task)} ...', flush=True)
+        pinned = False
+        def monitor(process):
+            nonlocal pinned
+            if not pinned:
+                if not ctypes.windll.kernel32.SetProcessAffinityMask(ctypes.c_void_p(process._handle), ctypes.c_size_t(cfg['cpuMask'])):
+                    if process.poll() is not None:
+                        return None
+                    raise OSError('CPU affinity failed')
+                pinned = True
+            return b.peak_memory(process)
+        execution = b.run_process(command, work, cfg['seconds'], cfg['memoryMiB'], memory_reader=monitor)
+        execution.update(affinityApplied=pinned, cpuAffinityMask=cfg['cpuMask'])
+        b.dump(work/'execution.json', execution)
+        log = (work/'stdout.log').read_text(encoding='utf-8', errors='replace')
+        row = evaluate(log, execution, stage, refs[task['case']], task, cfg, rows)
+        if not pinned and execution['stopReason'] != 'Interrupted':
+            row['errors'].append('CPU affinity was not applied')
+            row['fatal'] = True
+        row['attempt'] = work.relative_to(out).as_posix()
+        row['evidence'] = {p.relative_to(out).as_posix(): b.digest(p) for p in work.iterdir() if p.is_file()}
+        rows.append(row)
+        b.save_records(out, rows)
+        report(out, manifest, rows)
+        print(f"  {row['status']} {execution['wallSeconds']:.2f}s UB={row['ub']} LB={row['lb']} audit={row['validated']} | {row['diagnosis']}", flush=True)
+        verify(out, manifest)
+        if row['fatal']:
+            raise ValueError('Correctness/infrastructure review required: ' + '; '.join(row['errors']))
+        if execution['stopReason'] == 'Interrupted':
+            return 130
+    return 0
+
+
+def main(argv=None):
+    if hasattr(sys.stdout, 'reconfigure'):
+        sys.stdout.reconfigure(encoding='utf-8', errors='replace')
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('--output', help='New build/ directory; default timestamped')
+    p.add_argument('--resume', action='store_true')
+    p.add_argument('--prepare-only', action='store_true', help='Freeze/build/check only; do not start solving')
+    p.add_argument('--cases', help='Default 55; explicit comma-separated subset, or all')
+    p.add_argument('--seconds', type=float)
+    p.add_argument('--memory-mib', type=float)
+    p.add_argument('--cpu-affinity-mask', type=int)
+    p.add_argument('--no-controls', action='store_true', default=None)
+    p.add_argument('--cplex-root')
+    p.add_argument('--exe', help='Optional already frozen, verified CURRENT production executable; normally build once')
+    args = p.parse_args(argv)
+    if sys.flags.optimize:
+        p.error('Do not use python -O: independent audits require assertions')
+    if os.name != 'nt':
+        p.error('Runtime/build requires Windows; unit tests are portable')
+    if args.resume and not args.output:
+        p.error('--resume requires the previously printed --output directory')
+    if b.git('branch', '--show-current').strip() != 'dvrp':
+        raise ValueError('Run on dvrp')
+    name = args.output or ('build/dvrp-overnight-' + datetime.now().strftime('%Y%m%d-%H%M%S-%f'))
+    out = b.child_path(ROOT/'build', Path(name).resolve())
+    if args.resume and not out.is_dir():
+        raise ValueError('Resume directory not found')
+    if not args.resume and out.exists():
+        raise ValueError('Use a NEW output directory, or --resume; omitting --output generates a unique directory')
+    out.mkdir(parents=True, exist_ok=True)
+    lock_root = ROOT/'build/alignment-performance-lock'
+    lock_root.mkdir(parents=True, exist_ok=True)
+    with b.run_lock(lock_root), b.run_lock(out):
+        # Prevent idle system sleep only during this process; never change the power plan.
+        awake = bool(ctypes.windll.kernel32.SetThreadExecutionState(0x80000001))
+        if not awake:
+            print('WARNING: Could not prevent idle sleep; check Windows sleep settings.', flush=True)
+        try:
+            saved = b.read_json(out/'request.json')['config'] if args.resume else None
+            cfg = configuration(args, saved)
+            if not args.resume:
+                b.dump(out/'request.json', dict(config=cfg, created=h.now()))
+            if (out/'ready.json').is_file():
+                manifest = b.read_json(out/'manifest.json')
+                if manifest['config'] != cfg:
+                    raise ValueError('Saved request/manifest configuration differs')
+                verify(out, manifest, full=True)
+            else:
+                manifest = prepare(out, cfg, args)
+                verify(out, manifest, full=True)
+            rows = load_rows(out)
+            validate_queue(rows, manifest['tasks'])
+            if any(r.get('fatal') for r in rows):
+                raise ValueError('Previous correctness/infrastructure failure needs review; not bypassed by resume')
+            report(out, manifest, rows)
+            if args.prepare_only:
+                print('Prepared; no solver cases started. Run again with --output ' + str(out) + ' --resume', flush=True)
+                return 0
+            try:
+                return execute(out, manifest, rows)
+            finally:
+                verify(out, manifest, full=True)
+                print('Send back: ' + str(out/'summary.md') + ' and ' + str(out/'summary.json'), flush=True)
+        finally:
+            if awake:
+                ctypes.windll.kernel32.SetThreadExecutionState(0x80000000)
+
+
+if __name__ == '__main__':
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print('Interrupted; evidence retained. Resume using the same output directory.', flush=True)
+        sys.exit(130)
+    except (OSError, ValueError, KeyError) as exc:
+        sys.exit('ERROR: ' + str(exc))

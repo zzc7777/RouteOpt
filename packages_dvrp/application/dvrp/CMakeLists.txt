@@ -12,26 +12,32 @@ endif ()
 
 include(CTest)
 include_directories("${CMAKE_CURRENT_SOURCE_DIR}/src/stage/include")
+include_directories("${CMAKE_CURRENT_SOURCE_DIR}/src/heuristics/include")
+include_directories("${CMAKE_CURRENT_SOURCE_DIR}/src/configuration/include")
+include_directories("${CMAKE_CURRENT_SOURCE_DIR}/src/enumeration/include")
 include_directories("${CMAKE_CURRENT_SOURCE_DIR}/../../common/cuts/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../rounded_cap_cuts/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../rank1_cuts/include"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/cuts/include")
 
-option(DVRP_BUILD_REFERENCE_SOLVER "Build the small complete-route CPLEX LP/MIP test tool" OFF)
-option(DVRP_BUILD_RMP_TESTS "Build the multi-start RMP tests (CPLEX)" OFF)
+option(DVRP_BUILD_REFERENCE_SOLVER "Build the small complete-route LP/MIP test tool (selected backend)" OFF)
+option(DVRP_BUILD_RMP_TESTS "Build the multi-start RMP tests (selected backend)" OFF)
 option(DVRP_BUILD_PRICING_TESTS "Build plain/bucket pricing tests (solver optional)" OFF)
-option(DVRP_BUILD_ROOT_CG_TESTS "Build production root column-generation tests (CPLEX)" OFF)
+option(DVRP_BUILD_ROOT_CG_TESTS "Build production root column-generation tests (selected backend)" OFF)
 option(DVRP_BUILD_BRANCHING_TESTS "Build branching/pricing semantic tests (no solver)" OFF)
-option(DVRP_BUILD_BRANCHING_CG_TESTS "Build constrained node CG tests (CPLEX)" OFF)
+option(DVRP_BUILD_BRANCHING_CG_TESTS "Build constrained node CG tests (selected backend)" OFF)
 option(DVRP_BUILD_BP_TESTS "Build BP tree and integer recovery tests (no solver)" OFF)
-option(DVRP_BUILD_BP_SOLVER_TESTS "Build complete stage BP tests (CPLEX)" OFF)
-option(DVRP_BUILD_SOLVER "Build the independent dynamic BP solving CLI (CPLEX)" OFF)
-option(DVRP_BUILD_SIMULATION_TESTS "Build dynamic BP integration and CLI tests (CPLEX)" OFF)
+option(DVRP_BUILD_BP_SOLVER_TESTS "Build complete stage BP tests (selected backend)" OFF)
+option(DVRP_BUILD_SOLVER "Build the independent dynamic BP solving CLI (selected backend)" OFF)
+option(DVRP_BUILD_SIMULATION_TESTS "Build dynamic BP integration and CLI tests (selected backend)" OFF)
 
 set(DVRP_BP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/branch_and_price")
+set(DVRP_POOL_MIP_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/heuristics/src/pool_mip.cpp")
 set(DVRP_BBT_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../branching/bbt/include")
 
 set(DVRP_BRANCHING_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/branching/src/branching.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/branching/src/branch_testing.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/src/stage/src/integer_witness.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ng/src/ng_route.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/cuts/src/cut_controller.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../rounded_cap_cuts/src/rcc_controller.cpp"
@@ -48,6 +54,7 @@ set(DVRP_PRICING_SOURCES
     ${DVRP_PRICING_DIR}/src/labeling_backward.cpp
     ${DVRP_PRICING_DIR}/src/labeling_bidirectional.cpp
     ${DVRP_PRICING_DIR}/src/bucket_graph.cpp
+    ${DVRP_PRICING_DIR}/src/safe_arc_filter.cpp
     ${DVRP_PRICING_DIR}/src/labeling_bucket.cpp)
 
 set(DVRP_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/read_data/include")
@@ -80,6 +87,16 @@ target_include_directories(dvrp_read_data_test PRIVATE
 )
 
 if (BUILD_TESTING)
+    add_executable(dvrp_solver_profile_test test/configuration/solver_profile_test.cpp src/configuration/src/solver_profile.cpp)
+    target_include_directories(dvrp_solver_profile_test PRIVATE
+        src/branch_and_price/include src/column_generation/include src/node/include
+        ${DVRP_PRICING_DIR}/include ${DVRP_DYNAMIC_INCLUDE_DIR} ${DVRP_BBT_INCLUDE_DIR} ${ROUTEOPT_CONFIG_INCLUDE_DIR})
+    if(MSVC)
+        target_compile_options(dvrp_solver_profile_test PRIVATE /utf-8)
+    endif()
+    foreach(case defaults baseline overrides rejections echo metrics)
+        add_test(NAME dvrp_solver_profile_${case} COMMAND dvrp_solver_profile_test ${case})
+    endforeach()
     add_executable(dvrp_stage_data_test test/stage/stage_data_test.cpp src/stage/src/stage_data.cpp)
     add_test(NAME dvrp_stage_data COMMAND dvrp_stage_data_test)
     add_executable(dvrp_dynamic_test test/dynamic_test.cpp ${DVRP_DYNAMIC_SOURCE} ${DVRP_READER_SOURCE})
@@ -137,7 +154,19 @@ if (DVRP_BUILD_PRICING_TESTS)
         "${CMAKE_CURRENT_SOURCE_DIR}/../../rank1_cuts/src/lm_src_controller.cpp")
     add_executable(dvrp_rank1_default_test test/cuts/rank1_default_test.cpp
         "${CMAKE_CURRENT_SOURCE_DIR}/../../rank1_cuts/src/lm_src_controller.cpp")
-    foreach(case plans values validity separation limits memory balance)
+    add_executable(dvrp_arc_memory_test test/cuts/arc_memory_test.cpp
+        "${CMAKE_CURRENT_SOURCE_DIR}/../../rank1_cuts/src/lm_src_controller.cpp")
+    foreach(case automaton construction shrink limits separation)
+        add_test(NAME dvrp_arc_memory_${case} COMMAND dvrp_arc_memory_test ${case})
+        set_tests_properties(dvrp_arc_memory_${case} PROPERTIES TIMEOUT 1200)
+    endforeach()
+    add_executable(dvrp_arc_memory_pricing_test test/cuts/arc_memory_pricing_test.cpp ${DVRP_PRICING_SOURCES}
+        ${DVRP_DYNAMIC_SOURCE} test/stage_reference/stage_route_enumerator.cpp)
+    foreach(case fixtures random transforms isolation safe_arcs)
+        add_test(NAME dvrp_arc_memory_pricing_${case} COMMAND dvrp_arc_memory_pricing_test ${case})
+        set_tests_properties(dvrp_arc_memory_pricing_${case} PROPERTIES TIMEOUT 1200)
+    endforeach()
+    foreach(case plans values validity separation limits memory balance state_quota)
         add_test(NAME dvrp_rank1_default_${case} COMMAND dvrp_rank1_default_test ${case})
     endforeach()
     foreach(case values memory dominance separation validity sparse partial)
@@ -147,7 +176,7 @@ if (DVRP_BUILD_PRICING_TESTS)
         ${DVRP_DYNAMIC_SOURCE} test/stage_reference/stage_route_enumerator.cpp)
     add_executable(dvrp_cut_separation_test test/cuts/cut_separation_test.cpp
         ${DVRP_BRANCHING_SOURCE} ${DVRP_DYNAMIC_SOURCE})
-    foreach(target dvrp_cut_coefficients_test dvrp_cut_pricing_test dvrp_cut_separation_test)
+    foreach(target dvrp_cut_coefficients_test dvrp_cut_pricing_test dvrp_cut_separation_test dvrp_arc_memory_pricing_test)
         target_include_directories(${target} PRIVATE ${DVRP_PRICING_DIR}/include src/node/include
             test/stage_reference ${DVRP_DYNAMIC_INCLUDE_DIR} ${ROUTEOPT_CONFIG_INCLUDE_DIR})
         if(MSVC)
@@ -181,6 +210,17 @@ if (DVRP_BUILD_PRICING_TESTS)
     endforeach()
     add_executable(dvrp_pricing_test test/pricing/pricing_test.cpp ${DVRP_PRICING_SOURCES}
         test/stage_reference/stage_route_enumerator.cpp ${DVRP_DYNAMIC_SOURCE})
+    add_executable(dvrp_safe_arc_filter_test test/pricing/safe_arc_filter_test.cpp ${DVRP_PRICING_SOURCES}
+        test/stage_reference/stage_route_enumerator.cpp ${DVRP_DYNAMIC_SOURCE})
+    target_include_directories(dvrp_safe_arc_filter_test PRIVATE ${DVRP_PRICING_DIR}/include src/node/include
+        test/stage_reference ${DVRP_DYNAMIC_INCLUDE_DIR} ${ROUTEOPT_CONFIG_INCLUDE_DIR})
+    if(MSVC)
+        target_compile_options(dvrp_safe_arc_filter_test PRIVATE /utf-8)
+    endif()
+    foreach(case direct safety exact boundaries limits)
+        add_test(NAME dvrp_safe_arc_filter_${case} COMMAND dvrp_safe_arc_filter_test ${case})
+        set_tests_properties(dvrp_safe_arc_filter_${case} PROPERTIES TIMEOUT 600)
+    endforeach()
     add_executable(dvrp_bidirectional_test test/pricing/bidirectional_test.cpp ${DVRP_PRICING_SOURCES}
         test/stage_reference/stage_route_enumerator.cpp ${DVRP_DYNAMIC_SOURCE})
     target_include_directories(dvrp_bidirectional_test PRIVATE ${DVRP_PRICING_DIR}/include src/node/include
@@ -188,11 +228,25 @@ if (DVRP_BUILD_PRICING_TESTS)
     if(MSVC)
         target_compile_options(dvrp_bidirectional_test PRIVATE /utf-8)
     endif()
-    foreach(case fixtures random sharing limits boundaries)
+    foreach(case fixtures random sharing limits boundaries bucket_bounds capacity_split)
         add_test(NAME dvrp_bidirectional_${case} COMMAND dvrp_bidirectional_test ${case})
         set_tests_properties(dvrp_bidirectional_${case} PROPERTIES TIMEOUT 1200)
         if(CMAKE_CXX_FLAGS MATCHES "fsanitize=address")
             set_tests_properties(dvrp_bidirectional_${case} PROPERTIES TIMEOUT 3600)
+        endif()
+    endforeach()
+    add_executable(dvrp_visit_dominance_test test/pricing/visit_dominance_test.cpp ${DVRP_PRICING_SOURCES}
+        test/stage_reference/stage_route_enumerator.cpp ${DVRP_DYNAMIC_SOURCE})
+    target_include_directories(dvrp_visit_dominance_test PRIVATE ${DVRP_PRICING_DIR}/include src/node/include
+        test/stage_reference ${DVRP_DYNAMIC_INCLUDE_DIR} ${ROUTEOPT_CONFIG_INCLUDE_DIR})
+    if(MSVC)
+        target_compile_options(dvrp_visit_dominance_test PRIVATE /utf-8)
+    endif()
+    foreach(case activation numeric sharing contexts random limits)
+        add_test(NAME dvrp_visit_dominance_${case} COMMAND dvrp_visit_dominance_test ${case})
+        set_tests_properties(dvrp_visit_dominance_${case} PROPERTIES TIMEOUT 600)
+        if(CMAKE_CXX_FLAGS MATCHES "fsanitize=address")
+            set_tests_properties(dvrp_visit_dominance_${case} PROPERTIES TIMEOUT 1800)
         endif()
     endforeach()
     add_executable(dvrp_layered_pricing_test test/pricing/layered_pricing_test.cpp ${DVRP_PRICING_SOURCES} ${DVRP_DYNAMIC_SOURCE})
@@ -200,7 +254,7 @@ if (DVRP_BUILD_PRICING_TESTS)
     if(MSVC)
         target_compile_options(dvrp_layered_pricing_test PRIVATE /utf-8)
     endif()
-    foreach(case random quotas dominance isolation)
+    foreach(case random quotas dominance isolation early_batches early_contexts bidirectional_partial bidirectional_unique_batch)
         add_test(NAME dvrp_layered_pricing_${case} COMMAND dvrp_layered_pricing_test ${case})
         set_tests_properties(dvrp_layered_pricing_${case} PROPERTIES TIMEOUT 120)
     endforeach()
@@ -258,6 +312,20 @@ if (DVRP_BUILD_BRANCHING_TESTS)
     endforeach ()
 endif ()
 
+if (DVRP_BUILD_BRANCHING_TESTS OR DVRP_BUILD_BP_TESTS)
+    add_executable(dvrp_branch_testing_test test/branching/branch_testing_test.cpp
+        ${DVRP_BRANCHING_SOURCE} ${DVRP_DYNAMIC_SOURCE})
+    target_include_directories(dvrp_branch_testing_test PRIVATE src/node/include
+        ${DVRP_DYNAMIC_INCLUDE_DIR} ${ROUTEOPT_CONFIG_INCLUDE_DIR})
+    if(MSVC)
+        target_compile_options(dvrp_branch_testing_test PRIVATE /utf-8)
+    endif()
+    foreach(case options history rank bkf)
+        add_test(NAME dvrp_branch_testing_${case} COMMAND dvrp_branch_testing_test ${case})
+        set_tests_properties(dvrp_branch_testing_${case} PROPERTIES TIMEOUT 120)
+    endforeach()
+endif()
+
 if (DVRP_BUILD_BP_TESTS)
     if (NOT BUILD_TESTING)
         message(FATAL_ERROR "DVRP BP tests require BUILD_TESTING=ON")
@@ -281,20 +349,34 @@ if (DVRP_BUILD_REFERENCE_SOLVER OR DVRP_BUILD_RMP_TESTS OR DVRP_BUILD_ROOT_CG_TE
     endif ()
 endif ()
 if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOLVER OR DVRP_BUILD_RMP_TESTS OR DVRP_BUILD_ROOT_CG_TESTS OR DVRP_BUILD_BRANCHING_CG_TESTS OR DVRP_BUILD_BP_SOLVER_TESTS)
-    set(ROUTEOPT_SOLVER "CPLEX" CACHE STRING "DVRP solver backend (currently CPLEX only)")
+    set(ROUTEOPT_SOLVER "CPLEX" CACHE STRING "DVRP solver backend: CPLEX or GUROBI")
+    set_property(CACHE ROUTEOPT_SOLVER PROPERTY STRINGS CPLEX GUROBI)
     string(TOUPPER "${ROUTEOPT_SOLVER}" ROUTEOPT_SOLVER)
-    if (NOT ROUTEOPT_SOLVER STREQUAL "CPLEX")
-        message(FATAL_ERROR "DVRP solver targets currently support ROUTEOPT_SOLVER=CPLEX only")
+    if (NOT ROUTEOPT_SOLVER STREQUAL "CPLEX" AND NOT ROUTEOPT_SOLVER STREQUAL "GUROBI")
+        message(FATAL_ERROR "DVRP solver targets support ROUTEOPT_SOLVER=CPLEX or GUROBI")
     endif ()
     list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/../../external/cmake_modules")
-    find_package(CPLEX REQUIRED)
     set(DVRP_REFERENCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/test/stage_reference")
     set(DVRP_SOLVER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../common/solver_interface")
+    if(ROUTEOPT_SOLVER STREQUAL "CPLEX")
+        find_package(CPLEX REQUIRED)
+        set(DVRP_SOLVER_TYPE 1)
+        set(DVRP_SOLVER_SOURCE "${DVRP_SOLVER_DIR}/src/solver_cplex.cpp")
+        set(DVRP_SOLVER_INCLUDES ${CPLEX_INCLUDE_DIRS})
+        set(DVRP_SOLVER_LIBRARIES ${CPLEX_LIBRARIES})
+    else()
+        find_package(GUROBI REQUIRED)
+        set(DVRP_SOLVER_TYPE 0)
+        set(DVRP_SOLVER_SOURCE "${DVRP_SOLVER_DIR}/src/solver_grb.cpp")
+        set(DVRP_SOLVER_INCLUDES ${GUROBI_INCLUDE_DIRS})
+        set(DVRP_SOLVER_LIBRARIES ${GUROBI_LIBRARIES})
+        message(STATUS "DVRP test oracles use GUROBI in this build; retain a separate CPLEX build for cross-backend comparison")
+    endif()
     if (UNIX)
         find_package(Threads REQUIRED)
     endif ()
     # The Windows import library needs its matching runtime DLL beside this test exe.
-    if (WIN32)
+    if (WIN32 AND ROUTEOPT_SOLVER STREQUAL "CPLEX")
         get_filename_component(_cplex_root "${CPLEX_INCLUDE_DIR}/.." ABSOLUTE)
         get_filename_component(_cplex_name "${CPLEX_LIBRARY}" NAME_WE)
         find_file(DVRP_CPLEX_RUNTIME NAMES "${_cplex_name}.dll"
@@ -303,13 +385,23 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
         if (NOT DVRP_CPLEX_RUNTIME)
             message(FATAL_ERROR "Matching CPLEX DLL not found; set DVRP_CPLEX_RUNTIME explicitly")
         endif ()
+        set(DVRP_SOLVER_RUNTIME "${DVRP_CPLEX_RUNTIME}")
+    elseif(WIN32)
+        get_filename_component(_gurobi_root "${GUROBI_INCLUDE_DIR}/.." ABSOLUTE)
+        get_filename_component(_gurobi_name "${GUROBI_LIBRARY}" NAME_WE)
+        find_file(DVRP_GUROBI_RUNTIME NAMES "${_gurobi_name}.dll"
+            PATHS "${_gurobi_root}/bin" NO_DEFAULT_PATH)
+        if(NOT DVRP_GUROBI_RUNTIME)
+            message(FATAL_ERROR "Matching Gurobi DLL not found; set DVRP_GUROBI_RUNTIME explicitly")
+        endif()
+        set(DVRP_SOLVER_RUNTIME "${DVRP_GUROBI_RUNTIME}")
     endif ()
     function(configure_dvrp_solver_target target)
         target_include_directories(${target} PRIVATE
             ${DVRP_DYNAMIC_INCLUDE_DIR} ${ROUTEOPT_CONFIG_INCLUDE_DIR}
-            ${DVRP_SOLVER_DIR}/include ${CPLEX_INCLUDE_DIRS})
-        target_compile_definitions(${target} PRIVATE SOLVER_TYPE=1)
-        target_link_libraries(${target} PRIVATE ${CPLEX_LIBRARIES})
+            ${DVRP_SOLVER_DIR}/include ${DVRP_SOLVER_INCLUDES})
+        target_compile_definitions(${target} PRIVATE SOLVER_TYPE=${DVRP_SOLVER_TYPE})
+        target_link_libraries(${target} PRIVATE ${DVRP_SOLVER_LIBRARIES})
         if (MSVC)
             target_compile_options(${target} PRIVATE /utf-8)
         endif ()
@@ -318,7 +410,7 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
         endif ()
         if (WIN32)
             add_custom_command(TARGET ${target} POST_BUILD
-                COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DVRP_CPLEX_RUNTIME}" "$<TARGET_FILE_DIR:${target}>"
+                COMMAND ${CMAKE_COMMAND} -E copy_if_different "${DVRP_SOLVER_RUNTIME}" "$<TARGET_FILE_DIR:${target}>"
                 VERBATIM)
         endif ()
     endfunction()
@@ -326,13 +418,21 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
         configure_dvrp_solver_target(${target})
         target_include_directories(${target} PRIVATE ${DVRP_REFERENCE_DIR})
     endfunction()
+    if(BUILD_TESTING)
+        add_executable(dvrp_solver_backend_test test/solver_backend/solver_backend_test.cpp ${DVRP_SOLVER_SOURCE})
+        configure_dvrp_solver_target(dvrp_solver_backend_test)
+        foreach(case lp_basis mip senses)
+            add_test(NAME dvrp_solver_backend_${case} COMMAND dvrp_solver_backend_test ${case})
+            set_tests_properties(dvrp_solver_backend_${case} PROPERTIES TIMEOUT 60)
+        endforeach()
+    endif()
     if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS)
         set(DVRP_SIMULATION_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/simulation")
         set(DVRP_SIMULATION_SOURCES
             ${DVRP_SIMULATION_DIR}/src/simulation_controller.cpp
             ${DVRP_BP_DIR}/src/bp_controller.cpp ${DVRP_BP_DIR}/src/integer_recovery.cpp
-            src/column_generation/src/root_cg_controller.cpp src/column_generation/src/node_refinement.cpp src/node/src/node_state.cpp src/node/src/rmp_controller.cpp
-            ${DVRP_PRICING_SOURCES} ${DVRP_DYNAMIC_SOURCE} ${DVRP_SOLVER_DIR}/src/solver_cplex.cpp)
+            src/column_generation/src/root_cg_controller.cpp src/column_generation/src/node_refinement.cpp src/node/src/node_state.cpp src/node/src/rmp_controller.cpp ${DVRP_POOL_MIP_SOURCE}
+            ${DVRP_PRICING_SOURCES} ${DVRP_DYNAMIC_SOURCE} ${DVRP_SOLVER_SOURCE})
         set(DVRP_SIMULATION_INCLUDES ${DVRP_SIMULATION_DIR}/include ${DVRP_BP_DIR}/include
             ${DVRP_BBT_INCLUDE_DIR} src/column_generation/include src/node/include ${DVRP_PRICING_DIR}/include)
         add_executable(dvrp_solve src/solve_main.cpp ${DVRP_READER_SOURCE} ${DVRP_SIMULATION_SOURCES})
@@ -347,7 +447,7 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
                 add_test(NAME dvrp_simulation_${case} COMMAND dvrp_simulation_test ${case})
                 set_tests_properties(dvrp_simulation_${case} PROPERTIES TIMEOUT 300)
             endforeach ()
-            foreach (case success help arguments input infeasible limits bidirectional)
+            foreach (case success help arguments input infeasible limits bidirectional profiles cutoff)
                 add_test(NAME dvrp_solve_cli_${case} COMMAND ${CMAKE_COMMAND}
                     "-DPROGRAM=$<TARGET_FILE:dvrp_solve>" "-DCASE=${case}"
                     "-DFIXTURES=${CMAKE_CURRENT_SOURCE_DIR}/test/simulation/fixtures"
@@ -361,20 +461,53 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
         add_executable(dvrp_bp_solver_test test/branch_and_price/bp_solver_test.cpp
             ${DVRP_READER_SOURCE}
             ${DVRP_BP_DIR}/src/bp_controller.cpp ${DVRP_BP_DIR}/src/integer_recovery.cpp
-            src/column_generation/src/root_cg_controller.cpp src/column_generation/src/node_refinement.cpp src/node/src/node_state.cpp src/node/src/rmp_controller.cpp
+            src/column_generation/src/root_cg_controller.cpp src/column_generation/src/node_refinement.cpp src/node/src/node_state.cpp src/node/src/rmp_controller.cpp ${DVRP_POOL_MIP_SOURCE}
             ${DVRP_PRICING_SOURCES} ${DVRP_DYNAMIC_SOURCE}
             ${DVRP_REFERENCE_DIR}/stage_route_enumerator.cpp ${DVRP_REFERENCE_DIR}/stage_reference_solver.cpp
-            ${DVRP_SOLVER_DIR}/src/solver_cplex.cpp)
+            ${DVRP_SOLVER_SOURCE})
         target_include_directories(dvrp_bp_solver_test PRIVATE ${DVRP_BP_DIR}/include ${DVRP_BBT_INCLUDE_DIR}
             src/column_generation/include src/node/include ${DVRP_PRICING_DIR}/include ${DVRP_INCLUDE_DIR})
         configure_dvrp_solver_test(dvrp_bp_solver_test)
         get_target_property(_bp_sources dvrp_bp_solver_test SOURCES)
         list(REMOVE_ITEM _bp_sources test/branch_and_price/bp_solver_test.cpp)
         get_target_property(_bp_includes dvrp_bp_solver_test INCLUDE_DIRECTORIES)
+        add_executable(dvrp_node_enumeration_test test/branch_and_price/node_enumeration_test.cpp ${_bp_sources})
+        target_include_directories(dvrp_node_enumeration_test PRIVATE ${_bp_includes})
+        configure_dvrp_solver_test(dvrp_node_enumeration_test)
+        foreach(case coverage resources restrictions interruption final_mip random)
+            add_test(NAME dvrp_node_enumeration_${case} COMMAND dvrp_node_enumeration_test ${case})
+            set_tests_properties(dvrp_node_enumeration_${case} PROPERTIES TIMEOUT 180)
+        endforeach()
+        add_executable(dvrp_bp_cutoff_test test/branch_and_price/bp_cutoff_test.cpp ${_bp_sources})
+        target_include_directories(dvrp_bp_cutoff_test PRIVATE ${_bp_includes})
+        configure_dvrp_solver_test(dvrp_bp_cutoff_test)
+        add_test(NAME dvrp_bp_cutoff COMMAND dvrp_bp_cutoff_test)
+        set_tests_properties(dvrp_bp_cutoff PROPERTIES TIMEOUT 300)
+        add_executable(dvrp_lp_reuse_test test/refactor/lp_reuse_test.cpp ${_bp_sources} src/simulation/src/simulation_controller.cpp)
+        target_include_directories(dvrp_lp_reuse_test PRIVATE ${_bp_includes} src/simulation/include)
+        configure_dvrp_solver_test(dvrp_lp_reuse_test)
+        foreach(case fixtures random clone_basis cleanup isolation limits dynamic)
+            add_test(NAME dvrp_lp_reuse_${case} COMMAND dvrp_lp_reuse_test ${case})
+            set_tests_properties(dvrp_lp_reuse_${case} PROPERTIES TIMEOUT 1200)
+        endforeach()
+        add_executable(dvrp_branch_probe_test test/branch_and_price/branch_probe_test.cpp ${_bp_sources} src/simulation/src/simulation_controller.cpp)
+        target_include_directories(dvrp_branch_probe_test PRIVATE ${_bp_includes} src/simulation/include)
+        configure_dvrp_solver_test(dvrp_branch_probe_test)
+        foreach(case fixtures random isolation phase_one limits bkf dynamic)
+            add_test(NAME dvrp_branch_probe_${case} COMMAND dvrp_branch_probe_test ${case})
+            set_tests_properties(dvrp_branch_probe_${case} PROPERTIES TIMEOUT 1200)
+        endforeach()
+        add_executable(dvrp_cg_incumbent_test test/branch_and_price/cg_incumbent_test.cpp ${_bp_sources} src/simulation/src/simulation_controller.cpp)
+        target_include_directories(dvrp_cg_incumbent_test PRIVATE ${_bp_includes} src/simulation/include)
+        configure_dvrp_solver_test(dvrp_cg_incumbent_test)
+        foreach(case screen limits fractional modes)
+            add_test(NAME dvrp_cg_incumbent_${case} COMMAND dvrp_cg_incumbent_test ${case})
+            set_tests_properties(dvrp_cg_incumbent_${case} PROPERTIES TIMEOUT 180)
+        endforeach()
         add_executable(dvrp_bidirectional_solver_test test/pricing/bidirectional_solver_test.cpp ${_bp_sources} src/simulation/src/simulation_controller.cpp)
         target_include_directories(dvrp_bidirectional_solver_test PRIVATE ${_bp_includes} src/simulation/include)
         configure_dvrp_solver_test(dvrp_bidirectional_solver_test)
-        foreach(case fixtures random dynamic limits restricted)
+        foreach(case fixtures random dynamic limits restricted capacity_axis capacity_dynamic restart_dynamic visit_dominance visit_dynamic exact_batch exact_batch_dynamic)
             add_test(NAME dvrp_bidirectional_solver_${case} COMMAND dvrp_bidirectional_solver_test ${case})
             set_tests_properties(dvrp_bidirectional_solver_${case} PROPERTIES TIMEOUT 1200)
             if(CMAKE_CXX_FLAGS MATCHES "fsanitize=address")
@@ -384,12 +517,26 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
         add_executable(dvrp_cut_bp_test test/cuts/cut_bp_test.cpp ${_bp_sources} src/simulation/src/simulation_controller.cpp)
         target_include_directories(dvrp_cut_bp_test PRIVATE ${_bp_includes} src/simulation/include)
         configure_dvrp_solver_test(dvrp_cut_bp_test)
+        add_executable(dvrp_cut_activity_test test/cuts/cut_activity_test.cpp ${_bp_sources} src/simulation/src/simulation_controller.cpp)
+        target_include_directories(dvrp_cut_activity_test PRIVATE ${_bp_includes} src/simulation/include)
+        configure_dvrp_solver_test(dvrp_cut_activity_test)
+        add_executable(dvrp_arc_memory_cg_test test/cuts/arc_memory_cg_test.cpp ${_bp_sources} src/simulation/src/simulation_controller.cpp)
+        target_include_directories(dvrp_arc_memory_cg_test PRIVATE ${_bp_includes} src/simulation/include)
+        configure_dvrp_solver_test(dvrp_arc_memory_cg_test)
+        foreach(case automatic random lifecycle limits dynamic)
+            add_test(NAME dvrp_arc_memory_cg_${case} COMMAND dvrp_arc_memory_cg_test ${case})
+            set_tests_properties(dvrp_arc_memory_cg_${case} PROPERTIES TIMEOUT 1200)
+        endforeach()
+        foreach(case removal observations isolation integration limits root_profile)
+            add_test(NAME dvrp_cut_activity_${case} COMMAND dvrp_cut_activity_test ${case})
+            set_tests_properties(dvrp_cut_activity_${case} PROPERTIES TIMEOUT 1200)
+        endforeach()
         add_executable(dvrp_cut_baseline_test test/cuts/cut_baseline_test.cpp ${_bp_sources})
         target_include_directories(dvrp_cut_baseline_test PRIVATE ${_bp_includes})
         configure_dvrp_solver_test(dvrp_cut_baseline_test)
         add_test(NAME dvrp_cut_baseline COMMAND dvrp_cut_baseline_test)
         set_tests_properties(dvrp_cut_baseline PROPERTIES TIMEOUT 1200)
-        foreach(case fixtures random boundaries limits dynamic inheritance stopped_dynamic budget)
+        foreach(case fixtures random boundaries limits dynamic inheritance stopped_dynamic budget root_schedule)
             add_test(NAME dvrp_cut_bp_${case} COMMAND dvrp_cut_bp_test ${case})
             set_tests_properties(dvrp_cut_bp_${case} PROPERTIES TIMEOUT 1200)
         endforeach()
@@ -403,6 +550,13 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
         add_executable(dvrp_ng_solver_test test/ng/ng_solver_test.cpp ${_bp_sources} src/simulation/src/simulation_controller.cpp)
         target_include_directories(dvrp_ng_solver_test PRIVATE ${_bp_includes} src/simulation/include)
         configure_dvrp_solver_test(dvrp_ng_solver_test)
+        add_executable(dvrp_ng_adaptive_test test/ng/ng_adaptive_test.cpp ${_bp_sources} src/simulation/src/simulation_controller.cpp)
+        target_include_directories(dvrp_ng_adaptive_test PRIVATE ${_bp_includes} src/simulation/include)
+        configure_dvrp_solver_test(dvrp_ng_adaptive_test)
+        foreach(case memory recovery rollback matrix dynamic)
+            add_test(NAME dvrp_ng_adaptive_${case} COMMAND dvrp_ng_adaptive_test ${case})
+            set_tests_properties(dvrp_ng_adaptive_${case} PROPERTIES TIMEOUT 180)
+        endforeach()
         foreach(case coefficients fixtures random restricted augmentation inheritance limits dynamic)
             add_test(NAME dvrp_ng_solver_${case} COMMAND dvrp_ng_solver_test ${case})
             set_tests_properties(dvrp_ng_solver_${case} PROPERTIES TIMEOUT 900)
@@ -424,9 +578,30 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
         add_executable(dvrp_layered_cg_test test/pricing/layered_cg_test.cpp ${_bp_sources} src/simulation/src/simulation_controller.cpp)
         target_include_directories(dvrp_layered_cg_test PRIVATE ${_bp_includes} src/simulation/include)
         configure_dvrp_solver_test(dvrp_layered_cg_test)
-        foreach(case proof fixtures random dynamic)
+        foreach(case proof fixtures random dynamic early_policy early_matrix early_random restart_policy restart_bp exact_batch bidirectional_domains bidirectional_flow)
             add_test(NAME dvrp_layered_cg_${case} COMMAND dvrp_layered_cg_test ${case})
             set_tests_properties(dvrp_layered_cg_${case} PROPERTIES TIMEOUT 300)
+        endforeach()
+        add_executable(dvrp_dual_stabilization_test test/pricing/dual_stabilization_test.cpp ${_bp_sources} src/simulation/src/simulation_controller.cpp)
+        target_include_directories(dvrp_dual_stabilization_test PRIVATE ${_bp_includes} src/simulation/include)
+        configure_dvrp_solver_test(dvrp_dual_stabilization_test)
+        foreach(case state rescoring matrix random isolation dynamic)
+            add_test(NAME dvrp_dual_stabilization_${case} COMMAND dvrp_dual_stabilization_test ${case})
+            set_tests_properties(dvrp_dual_stabilization_${case} PROPERTIES TIMEOUT 600)
+        endforeach()
+        add_executable(dvrp_pool_mip_test test/heuristics/pool_mip_test.cpp ${_bp_sources} src/simulation/src/simulation_controller.cpp)
+        add_executable(dvrp_safe_arc_cg_test test/pricing/safe_arc_cg_test.cpp ${_bp_sources} src/simulation/src/simulation_controller.cpp)
+        target_include_directories(dvrp_safe_arc_cg_test PRIVATE ${_bp_includes} src/simulation/include)
+        configure_dvrp_solver_test(dvrp_safe_arc_cg_test)
+        foreach(case matrix random incumbent dynamic limits)
+            add_test(NAME dvrp_safe_arc_cg_${case} COMMAND dvrp_safe_arc_cg_test ${case})
+            set_tests_properties(dvrp_safe_arc_cg_${case} PROPERTIES TIMEOUT 600)
+        endforeach()
+        target_include_directories(dvrp_pool_mip_test PRIVATE ${_bp_includes} src/simulation/include)
+        configure_dvrp_solver_test(dvrp_pool_mip_test)
+        foreach(case fractional external restrictions boundaries schedule random dynamic)
+            add_test(NAME dvrp_pool_mip_${case} COMMAND dvrp_pool_mip_test ${case})
+            set_tests_properties(dvrp_pool_mip_${case} PROPERTIES TIMEOUT 600)
         endforeach()
         foreach(case random fixtures)
             add_test(NAME dvrp_refactor_${case} COMMAND dvrp_refactor_test ${case})
@@ -442,10 +617,10 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
     endif ()
     if (DVRP_BUILD_BRANCHING_CG_TESTS)
         add_executable(dvrp_branching_cg_test test/branching/branching_cg_test.cpp
-            src/column_generation/src/root_cg_controller.cpp src/column_generation/src/node_refinement.cpp src/node/src/node_state.cpp src/node/src/rmp_controller.cpp
+            src/column_generation/src/root_cg_controller.cpp src/column_generation/src/node_refinement.cpp src/node/src/node_state.cpp src/node/src/rmp_controller.cpp ${DVRP_POOL_MIP_SOURCE}
             ${DVRP_PRICING_SOURCES} ${DVRP_DYNAMIC_SOURCE}
             ${DVRP_REFERENCE_DIR}/stage_route_enumerator.cpp
-            ${DVRP_SOLVER_DIR}/src/solver_cplex.cpp)
+            ${DVRP_SOLVER_SOURCE})
         target_include_directories(dvrp_branching_cg_test PRIVATE
             src/column_generation/include src/node/include ${DVRP_PRICING_DIR}/include)
         configure_dvrp_solver_test(dvrp_branching_cg_test)
@@ -459,7 +634,7 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
             ${DVRP_REFERENCE_DIR}/stage_reference_test.cpp
             ${DVRP_REFERENCE_DIR}/stage_route_enumerator.cpp
             ${DVRP_REFERENCE_DIR}/stage_reference_solver.cpp
-            ${DVRP_SOLVER_DIR}/src/solver_cplex.cpp ${DVRP_DYNAMIC_SOURCE})
+            ${DVRP_SOLVER_SOURCE} ${DVRP_DYNAMIC_SOURCE})
         configure_dvrp_solver_test(dvrp_stage_reference_test)
         foreach (case enumeration resources nonmetric validation limits duals lp mip fractional
                 empty infeasible status dynamic lifecycle time_limit)
@@ -469,11 +644,11 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
     endif ()
     if (DVRP_BUILD_ROOT_CG_TESTS)
         add_executable(dvrp_root_cg_test test/root_cg/root_cg_test.cpp
-            src/column_generation/src/root_cg_controller.cpp src/column_generation/src/node_refinement.cpp src/node/src/node_state.cpp src/node/src/rmp_controller.cpp
+            src/column_generation/src/root_cg_controller.cpp src/column_generation/src/node_refinement.cpp src/node/src/node_state.cpp src/node/src/rmp_controller.cpp ${DVRP_POOL_MIP_SOURCE}
             ${DVRP_PRICING_SOURCES} ${DVRP_DYNAMIC_SOURCE}
             ${DVRP_REFERENCE_DIR}/stage_route_enumerator.cpp
             ${DVRP_REFERENCE_DIR}/stage_reference_solver.cpp
-            ${DVRP_SOLVER_DIR}/src/solver_cplex.cpp)
+            ${DVRP_SOLVER_SOURCE})
         target_include_directories(dvrp_root_cg_test PRIVATE
             src/column_generation/include src/node/include ${DVRP_PRICING_DIR}/include)
         configure_dvrp_solver_test(dvrp_root_cg_test)
@@ -507,9 +682,17 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
         add_executable(dvrp_rmp_test test/rmp/rmp_test.cpp src/node/src/rmp_controller.cpp ${DVRP_BRANCHING_SOURCE}
             ${DVRP_REFERENCE_DIR}/stage_route_enumerator.cpp
             ${DVRP_REFERENCE_DIR}/stage_reference_solver.cpp
-            ${DVRP_SOLVER_DIR}/src/solver_cplex.cpp ${DVRP_DYNAMIC_SOURCE})
+            ${DVRP_SOLVER_SOURCE} ${DVRP_DYNAMIC_SOURCE})
         target_include_directories(dvrp_rmp_test PRIVATE src/node/include)
         configure_dvrp_solver_test(dvrp_rmp_test)
+        get_target_property(_rmp_reuse_sources dvrp_rmp_test SOURCES)
+        list(REMOVE_ITEM _rmp_reuse_sources test/rmp/rmp_test.cpp)
+        add_executable(dvrp_rmp_reuse_test test/rmp/rmp_reuse_test.cpp ${_rmp_reuse_sources})
+        target_include_directories(dvrp_rmp_reuse_test PRIVATE src/node/include)
+        configure_dvrp_solver_test(dvrp_rmp_reuse_test)
+        foreach(case basis clone cleanup invalidation isolation reopt)
+            add_test(NAME dvrp_rmp_reuse_${case} COMMAND dvrp_rmp_reuse_test ${case})
+        endforeach()
         foreach (case matrix phases initial resources validation identity duplicate empty infeasible
                 full_lp fractional pricing size lifecycle status time_limit per_call_limit)
             add_test(NAME dvrp_rmp_${case} COMMAND dvrp_rmp_test ${case})
@@ -520,7 +703,7 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
                 ${DVRP_PRICING_SOURCES} src/node/src/rmp_controller.cpp
                 ${DVRP_REFERENCE_DIR}/stage_route_enumerator.cpp
                 ${DVRP_REFERENCE_DIR}/stage_reference_solver.cpp
-                ${DVRP_SOLVER_DIR}/src/solver_cplex.cpp ${DVRP_DYNAMIC_SOURCE})
+                ${DVRP_SOLVER_SOURCE} ${DVRP_DYNAMIC_SOURCE})
             target_include_directories(dvrp_pricing_rmp_test PRIVATE ${DVRP_PRICING_DIR}/include src/node/include)
             configure_dvrp_solver_test(dvrp_pricing_rmp_test)
             foreach (case basic initial infeasible fractional random empty interrupted stress)
@@ -530,7 +713,7 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
             # Real-instance pricing probe: deliberately no route enumerator linked.
             add_executable(dvrp_pricing_instance_test test/pricing/pricing_instance_test.cpp
                 ${DVRP_PRICING_SOURCES} src/node/src/rmp_controller.cpp
-                ${DVRP_SOLVER_DIR}/src/solver_cplex.cpp ${DVRP_DYNAMIC_SOURCE} ${DVRP_READER_SOURCE})
+                ${DVRP_SOLVER_SOURCE} ${DVRP_DYNAMIC_SOURCE} ${DVRP_READER_SOURCE})
             target_include_directories(dvrp_pricing_instance_test PRIVATE
                 ${DVRP_PRICING_DIR}/include src/node/include ${DVRP_INCLUDE_DIR})
             configure_dvrp_solver_test(dvrp_pricing_instance_test)
@@ -546,11 +729,11 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
                 ${DVRP_PRICING_SOURCES} src/node/src/rmp_controller.cpp
                 ${DVRP_REFERENCE_DIR}/stage_route_enumerator.cpp
                 ${DVRP_REFERENCE_DIR}/stage_reference_solver.cpp
-                ${DVRP_SOLVER_DIR}/src/solver_cplex.cpp ${DVRP_DYNAMIC_SOURCE} ${DVRP_READER_SOURCE})
+                ${DVRP_SOLVER_SOURCE} ${DVRP_DYNAMIC_SOURCE} ${DVRP_READER_SOURCE})
             target_include_directories(dvrp_pricing_mip_test PRIVATE
                 ${DVRP_PRICING_DIR}/include src/node/include ${DVRP_INCLUDE_DIR})
             configure_dvrp_solver_test(dvrp_pricing_mip_test)
-            foreach (case hand random numeric certificate multistart cg dominance validation)
+            foreach (case hand random numeric certificate multistart cg dominance validation capacity_split)
                 add_test(NAME dvrp_pricing_mip_${case} COMMAND dvrp_pricing_mip_test ${case})
                 set_tests_properties(dvrp_pricing_mip_${case} PROPERTIES TIMEOUT 300)
             endforeach ()
@@ -626,17 +809,20 @@ if(TARGET dvrp_labeling)
 endif()
 if(DEFINED DVRP_SOLVER_DIR)
     dvrp_share_group(dvrp_lp src/node/src/rmp_controller.cpp
-        src/node/src/rmp_controller.cpp ${DVRP_SOLVER_DIR}/src/solver_cplex.cpp)
+        src/node/src/rmp_controller.cpp ${DVRP_SOLVER_SOURCE})
     if(TARGET dvrp_lp)
         configure_dvrp_solver_target(dvrp_lp)
     endif()
     dvrp_share_group(dvrp_node_cg src/column_generation/src/root_cg_controller.cpp
-        src/column_generation/src/root_cg_controller.cpp src/column_generation/src/node_refinement.cpp src/node/src/node_state.cpp)
+        src/column_generation/src/root_cg_controller.cpp src/column_generation/src/node_refinement.cpp src/node/src/node_state.cpp ${DVRP_POOL_MIP_SOURCE})
     if(TARGET dvrp_node_cg)
+        configure_dvrp_solver_target(dvrp_node_cg)
         target_link_libraries(dvrp_node_cg PRIVATE dvrp_lp dvrp_labeling)
     endif()
     dvrp_share_group(dvrp_bp src/branch_and_price/src/bp_controller.cpp
-        src/branch_and_price/src/bp_controller.cpp src/branch_and_price/src/integer_recovery.cpp)
+        src/branch_and_price/src/bp_controller.cpp src/branch_and_price/src/integer_recovery.cpp
+        src/enumeration/src/node_enumeration.cpp
+        src/branch_and_price/src/branch_probe.cpp src/configuration/src/solver_profile.cpp)
     if(TARGET dvrp_bp)
         target_link_libraries(dvrp_bp PRIVATE dvrp_node_cg)
     endif()

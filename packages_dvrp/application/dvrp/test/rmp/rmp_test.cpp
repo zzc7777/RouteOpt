@@ -351,6 +351,7 @@ namespace {
     }
     void status() {
         using RmpDetail::classifyLpStatus;
+#if SOLVER_TYPE == 1
         check(classifyLpStatus(CPX_STAT_OPTIMAL)==RmpLpStatus::OptimalRmp,"optimal mapping");
         check(classifyLpStatus(CPX_STAT_ABORT_TIME_LIM)==RmpLpStatus::TimeLimit,"time limit mapping");
         check(classifyLpStatus(CPX_STAT_ABORT_DETTIME_LIM)==RmpLpStatus::TimeLimit,"deterministic time limit mapping");
@@ -358,6 +359,14 @@ namespace {
             check(classifyLpStatus(raw)==RmpLpStatus::Error,"unexpected auxiliary status cannot prove stage infeasibility");
         // Real API error after opening an environment: verifies constructor cleanup.
         rejects([&]{DVRP_RmpController bad(sample(),{1e100});},"CPLEX parameter error expected");
+#else
+        check(classifyLpStatus(GRB_OPTIMAL)==RmpLpStatus::OptimalRmp,"optimal mapping");
+        check(classifyLpStatus(GRB_TIME_LIMIT)==RmpLpStatus::TimeLimit,"time limit mapping");
+        for(int raw:{GRB_INFEASIBLE,GRB_UNBOUNDED,GRB_INF_OR_UNBD,-123})
+            check(classifyLpStatus(raw)==RmpLpStatus::Error,"unexpected auxiliary status cannot prove stage infeasibility");
+        // Gurobi accepts/clamps huge time limits; native API failure/recovery is
+        // covered with an invalid Method value in solver_backend_test instead.
+#endif
         DVRP_RmpController good(sample()); close(*optimal(good).artificialSum,3,"new environment after failure");
     }
     void perCallLimit() {

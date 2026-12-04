@@ -35,7 +35,7 @@ namespace RouteOpt::Application::DVRP::Testing {
                 if (solver.env) solver.freeEnv();
             }
             void open(const ReferenceOptions& options) {
-                checked(solver.loadEnv(nullptr),"loadEnv (check CPLEX installation/license)");
+                checked(solver.loadEnv(nullptr),"loadEnv (check selected solver installation/license)");
                 checked(solver.setEnvOutputFlag(0,true),"output flag");
                 checked(solver.setEnvThreads(1,true),"threads");
                 checked(solver.setEnvFeasibilityTol(TOLERANCE,true),"feasibility tolerance");
@@ -128,7 +128,7 @@ namespace RouteOpt::Application::DVRP::Testing {
             require(std::isfinite(cost + all.problem().fixedCostAfterTau),"total planned cost overflow");
             return cost;
         }
-        std::string statusMessage(int raw) { return "CPLEX raw status=" + std::to_string(raw); }
+        std::string statusMessage(int raw) { return std::string(Solver::backendName()) + " raw status=" + std::to_string(raw); }
     }
 
     LpReferenceResult solveFullLp(const EnumeratedStage& all, const ReferenceOptions& options) {
@@ -208,7 +208,8 @@ namespace RouteOpt::Application::DVRP::Testing {
                 checked(solver.mipOptimize(),"MIP optimize");
                 int raw = 0; checked(solver.getStatus(&raw),"MIP status");
                 result.rawStatus = raw; result.solution.message = statusMessage(raw);
-                const auto status = Solver::classifyStatus(raw,true);
+                SolverStatusInfo status;
+                checked(solver.getStatusInfo(true,&status),"MIP status and solution availability");
                 switch (status.termination) {
                     case SolverTermination::Optimal: result.solution.status = SolveStatus::Optimal; break;
                     case SolverTermination::Feasible: result.solution.status = SolveStatus::Feasible; break;

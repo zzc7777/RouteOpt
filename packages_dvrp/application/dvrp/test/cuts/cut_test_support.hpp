@@ -45,6 +45,20 @@ inline int oracleCut(const StageRoute& r,const CutState& state,const RouteOpt::C
     for(std::size_t j=0;j<c.customers.size();++j)
         weights[state.data->stage.customers.at(c.customers[j]-1).id]=c.multipliers.empty()?1:c.multipliers.at(j);
     int segment=0,total=0;
+    if(c.memoryMode==RouteOpt::Cuts::LmMemoryMode::Arc) {
+        std::set<std::pair<int,int>> edges;
+        for(auto [a,b]:c.arcMemory){a=state.data->stage.customers.at(a-1).id;b=state.data->stage.customers.at(b-1).id;
+            edges.emplace(std::min(a,b),std::max(a,b));}
+        bool first=true;int previous=0;
+        for(int id:r.customerSequence) {
+            if(!first && !edges.contains({std::min(previous,id),std::max(previous,id)})) {
+                total+=segment/c.denominator;segment=0;
+            }
+            if(auto it=weights.find(id);it!=weights.end())segment+=it->second;
+            previous=id;first=false;
+        }
+        return total+segment/c.denominator;
+    }
     for(int id:r.customerSequence) {
         if(!memory.contains(id)){total+=segment/c.denominator;segment=0;}
         else if(auto it=weights.find(id);it!=weights.end())segment+=it->second;

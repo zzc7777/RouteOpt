@@ -166,7 +166,7 @@ int performance(int argc,char** argv){
     const bool ngProfile=argc>1&&std::string(argv[1])=="performance-ng";
     const bool layered=ngProfile||(argc>1&&std::string(argv[1])=="performance-layered");
     const bool scale=cutProfile||(argc>1&&(std::string(argv[1])=="performance-scale"||layered));
-    check((bidirectionalProfile&&argc==12)||(!bidirectionalProfile&&cutProfile&&(argc==8||argc==9||argc==11))||(!cutProfile&&((!layered&&(argc==6||(scale&&argc==7)))||(layered&&argc==7)||(ngProfile&&argc==11))),"performance-bidirectional file seconds strategy plain|bucket cuts scope max-labels forward|bidirectional sharing-on|off fraction; legacy performance modes unchanged");
+    check((bidirectionalProfile&&(argc==12||argc==14||argc==16||argc==17||argc==18||argc==19||argc==20||argc==22||argc==23||argc==24))||(!bidirectionalProfile&&cutProfile&&(argc==8||argc==9||argc==11))||(!cutProfile&&((!layered&&(argc==6||(scale&&argc==7)))||(layered&&argc==7)||(ngProfile&&argc==11))),"performance-bidirectional file seconds strategy plain|bucket cuts scope max-labels forward|bidirectional sharing-on|off fraction [management-on|off lm-quota-16|32 [early-on|off productive-soft-limit-rounds [batch-on|off [stabon|staboff [poolon|pooloff [safeon|safeoff [node|arc shrinkon|shrinkoff [branch-off|branch-history|branch-fixed|branch-bkf [lp-off|lp-basis|lp-full]]]]]]]]]; legacy performance modes unchanged");
     const auto s=performanceStage(argv[2]);
     auto strategy=BranchStrategy::None;const std::string mode=argv[4];
     if(mode=="rf")strategy=BranchStrategy::RyanFoster;else if(mode=="arc")strategy=BranchStrategy::StartDirectedArc;
@@ -184,6 +184,60 @@ int performance(int argc,char** argv){
         check(direction=="forward"||direction=="bidirectional","invalid pricing direction");check(share=="on"||share=="off","invalid sharing setting");
         options.nodeCg.pricing.direction=direction=="bidirectional"?PricingDirection::Bidirectional:PricingDirection::Forward;
         options.nodeCg.pricing.shareBackwardLabels=share=="on";options.nodeCg.pricing.meetingFraction=std::stod(argv[11]);
+        if(argc>=14) {
+            const std::string management=argv[12],quota=argv[13];
+            check(management=="on"||management=="off","management on/off required");
+            check(quota=="16"||quota=="32","test quota must be 16/32");
+            options.nodeCg.cuts.management.enabled=management=="on";
+            options.nodeCg.cuts.lm.maxActiveCuts=std::stoull(quota);
+        }
+        if(argc>=16) {
+            const std::string early=argv[14],rounds=argv[15];
+            check(early=="on"||early=="off","early supply on/off required");
+            check(!rounds.empty()&&rounds.find_first_not_of("0123456789")==std::string::npos,"invalid productive soft-limit round limit");
+            options.nodeCg.earlySupply.enabled=early=="on";
+            options.nodeCg.earlySupply.maxProductiveSoftLimitRoundsPerLevel=std::stoull(rounds);
+            if(argc>=17) {
+                const std::string batch=argv[16];check(batch=="on"||batch=="off","early batch on/off required");
+                options.nodeCg.earlySupply.stopAfterBatch=batch=="on";
+            }
+            if(argc>=18) {
+                const std::string stabilization=argv[17];
+                check(stabilization=="stabon"||stabilization=="staboff","stabon/staboff required");
+                options.nodeCg.stabilization.enabled=stabilization=="stabon";
+            }
+            if(argc>=19){const std::string pool=argv[18];check(pool=="poolon"||pool=="pooloff","poolon/pooloff required");options.nodeCg.poolMip.enabled=pool=="poolon";}
+            if(argc>=20){const std::string safe=argv[19];check(safe=="safeon"||safe=="safeoff","safeon/safeoff required");options.nodeCg.pricing.safeArcs.enabled=safe=="safeon";}
+            if(argc>=22) {
+                const std::string mode=argv[20],shrink=argv[21];
+                check(mode=="node"||mode=="arc","node/arc memory required");
+                check(shrink=="shrinkon"||shrink=="shrinkoff","shrinkon/shrinkoff required");
+                options.nodeCg.cuts.lm.memoryMode=mode=="arc"?RouteOpt::Cuts::LmMemoryMode::Arc:RouteOpt::Cuts::LmMemoryMode::Node;
+                options.nodeCg.cuts.lm.shrinkMemory=shrink=="shrinkon";
+            }
+            if(argc>=23) {
+                const std::string branch=argv[22];
+                check(branch=="branch-off"||branch=="branch-history"||branch=="branch-fixed"||branch=="branch-bkf","invalid branch-testing profile");
+                options.branchTesting.enabled=branch!="branch-off";
+                options.branchTesting.useHistory=true;
+                options.branchTesting.useBkf=branch=="branch-bkf";
+                if(branch=="branch-history") {
+                    options.branchTesting.nodeSeconds=0;
+                    options.branchTesting.stageSeconds=0;
+                }
+            }
+            if(argc==24) {
+                const std::string reuse=argv[23];
+                check(reuse=="lp-off"||reuse=="lp-basis"||reuse=="lp-full","invalid LP-reuse profile");
+                options.nodeCg.lpReuse.enabled=reuse!="lp-off";
+                if(reuse=="lp-basis") {
+                    options.nodeCg.lpReuse.cloneParentModel=false;
+                    options.nodeCg.lpReuse.cleanColumns=false;
+                    options.nodeCg.lpReuse.dualSimplex=true;
+                    options.nodeCg.lpReuse.inheritBasis=true;
+                }
+            }
+        }
     }
     if(cutProfile){const std::string cut=argv[6],scope=argv[7];
         check(cut=="off"||cut=="rcc"||cut=="lm"||cut=="both","unknown cut mode");check(scope=="root"||scope=="tree","unknown cut scope");
@@ -227,6 +281,29 @@ int performance(int argc,char** argv){
             options.nodeCg.pricing.maxLabels=static_cast<std::size_t>(limit);
         }
     }
+#ifndef DVRP_FROZEN_BASELINE
+    // Test-only observability, before the solver clock starts. If the external
+    // watchdog terminates the process, this profile is NOT a completed result.
+    std::cout<<std::setprecision(16)<<"PROFILE customers="<<s.customers.size()<<" external_starts="<<s.externalStarts.size()
+        <<" strategy="<<int(options.strategy)<<" backend="<<int(options.nodeCg.pricing.backend)
+        <<" pricing_direction="<<int(options.nodeCg.pricing.direction)<<" meeting_fraction="<<options.nodeCg.pricing.meetingFraction
+        <<" backward_sharing="<<options.nodeCg.pricing.shareBackwardLabels<<" bidirectional_balance="<<options.nodeCg.pricing.balanceBidirectional
+        <<" internal_seconds="<<options.timeLimitSeconds<<" ng="<<options.nodeCg.ng.enabled<<" ng_initial_size="<<options.nodeCg.ng.initialSize
+        <<" layered="<<options.nodeCg.useHeuristicPricing<<" batch_size="<<options.nodeCg.pricing.maxNegativeRoutesPerStart
+        <<" inherit_routes="<<options.inheritParentRoutes<<" bucket_cache="<<options.nodeCg.pricing.cacheBucketGraph
+        <<" bucket_count="<<options.nodeCg.pricing.bucketCount<<" max_labels="<<options.nodeCg.pricing.maxLabels
+        <<" max_catalog_routes="<<options.maxCatalogRoutes<<" max_nodes="<<options.maxNodes<<" max_cg_iterations="<<options.nodeCg.maxIterations
+        <<" cuts="<<int(options.nodeCg.cuts.mode)<<" cut_scope="<<int(options.nodeCg.cuts.scope)
+        <<" cut_management="<<options.nodeCg.cuts.management.enabled<<" cut_lm_quota="<<options.nodeCg.cuts.lm.maxActiveCuts
+        <<" rank1_max_base="<<options.nodeCg.cuts.lm.maxBaseSize<<" rank1_memory_selection="<<options.nodeCg.cuts.lm.optimizeMemory
+        <<" rank1_balanced_selection="<<options.nodeCg.cuts.lm.balancedSelection
+        <<" cut_arc_memory_mode="<<(options.nodeCg.cuts.lm.memoryMode==RouteOpt::Cuts::LmMemoryMode::Arc)
+        <<" cut_memory_shrink="<<options.nodeCg.cuts.lm.shrinkMemory
+        <<" early_supply="<<options.nodeCg.earlySupply.enabled<<" soft_retry_limit="<<options.nodeCg.earlySupply.maxProductiveSoftLimitRoundsPerLevel
+        <<" early_batch="<<options.nodeCg.earlySupply.stopAfterBatch<<" stabilization="<<options.nodeCg.stabilization.enabled
+        <<" pool_mip="<<options.nodeCg.poolMip.enabled<<" safe_arc_enabled="<<options.nodeCg.pricing.safeArcs.enabled
+        <<" branch_enabled="<<options.branchTesting.enabled<<" lp_reuse_enabled="<<options.nodeCg.lpReuse.enabled<<'\n'<<std::flush;
+#endif
     const auto r=DVRP_BpController{}.solve(s,options);const auto& p=r.pricingStatistics;
     std::size_t iterations=0,added=0,phaseOneIterations=0;double lpSeconds=0,phaseOneSeconds=0;
 #ifndef DVRP_FROZEN_BASELINE
@@ -245,10 +322,17 @@ int performance(int argc,char** argv){
         <<" lp_seconds="<<lpSeconds<<" cg_iterations="<<iterations<<" added_columns="<<added
         <<" phase1_iterations="<<phaseOneIterations<<" phase1_lp_pricing_seconds="<<phaseOneSeconds;
 #ifndef DVRP_FROZEN_BASELINE
+    std::cout<<" first_incumbent_seconds="<<number(r.firstIncumbentSeconds)
+             <<" cg_integer_improvements="<<r.cgIntegerImprovements<<" integer_check_seconds="<<r.integerCheckSeconds;
     std::cout<<" ng_max_memory="<<ngMemory<<" ng_positive_repeated_peak="<<ngRepeated<<" ng_branch_rows_peak="<<branchRows;
     std::cout<<" ng_augmentations="<<r.ngAugmentations<<" ng_mandatory="<<r.ngMandatoryAugmentations
              <<" ng_full_fallbacks="<<r.ngFullFallbacks<<" ng_filtered_columns="<<r.ngFilteredColumns;
     std::cout<<" graph_builds="<<p.graphBuilds<<" cache_hits="<<p.graphCacheHits<<" inherited_columns="<<r.inheritedColumns;
+    std::cout<<" safe_arc_enabled="<<options.nodeCg.pricing.safeArcs.enabled
+             <<" safe_arc_builds="<<p.safeArcBuilds<<" safe_arc_work="<<p.safeArcWork
+             <<" safe_arcs_removed="<<p.safeArcsRemoved<<" safe_arc_jumps="<<p.safeArcJumps
+             <<" safe_arc_fallbacks="<<p.safeArcFallbacks<<" safe_arc_certificates="<<p.safeArcCertificates
+             <<" safe_arc_soft_stops="<<p.safeArcSoftStops<<" safe_arc_seconds="<<p.safeArcSeconds;
     // Keep SOLVE fields numeric for the established Python benchmark parsers.
     std::cout<<" pricing_direction="<<int(r.direction==PricingDirection::Bidirectional)
         <<" forward_labels="<<p.forwardLabels<<" backward_labels="<<p.backwardLabels
@@ -257,6 +341,80 @@ int performance(int argc,char** argv){
         <<" forward_seconds="<<p.forwardSeconds<<" backward_seconds="<<p.backwardSeconds<<" join_seconds="<<p.joinSeconds;
     std::cout<<" light_calls="<<r.lightPricingCalls<<" heavy_calls="<<r.heavyPricingCalls<<" exact_calls="<<r.exactPricingCalls
              <<" light_seconds="<<r.lightPricingSeconds<<" heavy_seconds="<<r.heavyPricingSeconds<<" exact_seconds="<<r.exactPricingSeconds;
+    std::cout<<" early_supply="<<options.nodeCg.earlySupply.enabled
+             <<" soft_retry_limit="<<options.nodeCg.earlySupply.maxProductiveSoftLimitRoundsPerLevel
+             <<" early_batch="<<options.nodeCg.earlySupply.stopAfterBatch
+             <<" light_columns="<<r.lightColumns<<" heavy_columns="<<r.heavyColumns
+             <<" heuristic_batch_stops="<<p.heuristicBatchStops<<" heuristic_escalations="<<r.heuristicEscalations
+             <<" heuristic_soft_limit_calls="<<r.heuristicProductiveSoftLimitCalls
+             <<" first_exact_seconds="<<number(r.firstExactSeconds);
+    std::cout<<" stabilization="<<options.nodeCg.stabilization.enabled
+             <<" stabilization_weight="<<options.nodeCg.stabilization.centerWeight
+             <<" stabilization_max_rounds="<<options.nodeCg.stabilization.maxConsecutiveRounds
+             <<" stabilized_calls="<<r.stabilizedPricingCalls
+             <<" stabilized_columns="<<r.stabilizedColumns
+             <<" stabilization_raw_retries="<<r.stabilizationRawRetries
+             <<" stabilization_rejected="<<r.stabilizationRejectedCandidates
+             <<" stabilization_seconds="<<r.stabilizationSeconds;
+    std::cout<<" pool_mip="<<options.nodeCg.poolMip.enabled
+             <<" pool_mip_calls="<<r.poolMipCalls<<" pool_mip_witnesses="<<r.poolMipWitnesses
+             <<" pool_mip_improvements="<<r.poolMipImprovements<<" pool_mip_seconds="<<r.poolMipSeconds
+             <<" pool_mip_solver_seconds="<<r.poolMipMipSeconds<<" first_pool_mip_seconds="<<number(r.firstPoolMipSeconds)
+             <<" pool_mip_call_seconds="<<options.nodeCg.poolMip.timeLimitSeconds
+             <<" pool_mip_stage_seconds="<<options.nodeCg.poolMip.maxSecondsPerStage
+             <<" pool_mip_stage_calls="<<options.nodeCg.poolMip.maxCallsPerStage
+             <<" pool_mip_node_calls="<<options.nodeCg.poolMip.maxCallsPerNode;
+    std::array<std::size_t,3> probeSamples{},probeComplete{},probeKSum{},probeKAdapted{};
+    std::array<double,3> probeSeconds{};
+    std::size_t probeCg=0,probePricing=0,probeLabels=0;
+    SolverResourceStatistics probeResources;
+    for(const auto& report:r.branchProbes) {
+        probeCg+=report.cgIterations;probePricing+=report.pricingCalls;probeLabels+=report.generatedLabels;
+        probeResources.environmentsCreated+=report.resources.environmentsCreated;
+        probeResources.environmentsDestroyed+=report.resources.environmentsDestroyed;
+        probeResources.modelsCreated+=report.resources.modelsCreated;
+        probeResources.modelsDestroyed+=report.resources.modelsDestroyed;
+        for(std::size_t level=0;level<3;++level) {
+            probeKSum[level]+=report.choices[level].count;
+            probeKAdapted[level]+=report.choices[level].adapted;
+        }
+        for(const auto& sample:report.samples) {
+            const auto level=static_cast<std::size_t>(sample.level);
+            check(level<3,"invalid reported probe level");
+            ++probeSamples[level];probeComplete[level]+=sample.completed;probeSeconds[level]+=sample.seconds;
+        }
+    }
+    std::cout<<" branch_enabled="<<options.branchTesting.enabled<<" branch_history="<<options.branchTesting.useHistory
+        <<" branch_bkf="<<options.branchTesting.useBkf<<" branch_probes="<<r.branchProbes.size()
+        <<" branch_seconds="<<r.branchTestingSeconds<<" branch_node_budget="<<options.branchTesting.nodeSeconds
+        <<" branch_stage_budget="<<options.branchTesting.stageSeconds
+        <<" branch_history_hits="<<r.branchTesting.historyHits<<" branch_history_samples="<<r.branchTesting.samples
+        <<" branch_bkf_calls="<<r.branchTesting.bkfCalls<<" branch_bkf_adaptations="<<r.branchTesting.bkfAdaptations
+        <<" branch_node_observations="<<r.branchTesting.nodeObservations<<" branch_r_best="<<r.branchTesting.rBest<<" branch_f="<<r.branchTesting.f
+        <<" branch_trial_cg="<<probeCg<<" branch_trial_pricing="<<probePricing<<" branch_trial_labels="<<probeLabels
+        <<" branch_env_created="<<probeResources.environmentsCreated<<" branch_env_destroyed="<<probeResources.environmentsDestroyed
+        <<" branch_models_created="<<probeResources.modelsCreated<<" branch_models_destroyed="<<probeResources.modelsDestroyed;
+    const std::array<const char*,3> levelNames{"lp","heuristic","exact"};
+    for(std::size_t level=0;level<3;++level) {
+        const std::string prefix=std::string(" branch_")+levelNames[level];
+        std::cout<<prefix<<"_samples="<<probeSamples[level]<<prefix<<"_complete="<<probeComplete[level]
+            <<prefix<<"_seconds="<<probeSeconds[level]<<prefix<<"_k_sum="<<probeKSum[level]
+            <<prefix<<"_k_adapted="<<probeKAdapted[level]<<prefix<<"_last_k="<<r.branchTesting.lastK[level]
+            <<prefix<<"_pairs="<<r.branchTesting.testingPairs[level]<<prefix<<"_testing_seconds="<<r.branchTesting.testingSeconds[level];
+    }
+    std::cout<<" lp_reuse_enabled="<<options.nodeCg.lpReuse.enabled
+        <<" lp_reuse_clone="<<options.nodeCg.lpReuse.cloneParentModel
+        <<" lp_reuse_basis="<<options.nodeCg.lpReuse.inheritBasis
+        <<" lp_reuse_cleanup="<<options.nodeCg.lpReuse.cleanColumns
+        <<" lp_reuse_dual_simplex="<<options.nodeCg.lpReuse.dualSimplex
+        <<" lp_cold_builds="<<r.lpReuse.coldBuilds<<" lp_clone_attempts="<<r.lpReuse.cloneAttempts
+        <<" lp_cloned_models="<<r.lpReuse.clonedModels<<" lp_clone_fallbacks="<<r.lpReuse.cloneFallbacks
+        <<" lp_basis_attempts="<<r.lpReuse.basisAttempts<<" lp_basis_restored="<<r.lpReuse.basisRestored
+        <<" lp_basis_rejected="<<r.lpReuse.basisRejected<<" lp_cleanup_calls="<<r.lpReuse.cleanupCalls
+        <<" lp_removed_columns="<<r.lpReuse.removedColumns<<" lp_models_cached="<<r.lpReuse.modelsCached
+        <<" lp_model_seconds="<<r.lpReuse.modelSeconds<<" lp_basis_seconds="<<r.lpReuse.basisSeconds
+        <<" lp_cleanup_seconds="<<r.lpReuse.cleanupSeconds<<" lp_add_columns_seconds="<<r.lpReuse.addColumnsSeconds
+        <<" lp_simplex_iterations="<<r.simplexIterations;
     double optimizeSeconds=0,readSeconds=0,verifySeconds=0,registrationSeconds=0,snapshotSeconds=0;
     std::size_t registered=0,copied=0,verified=0,preparedPeak=0,rowEntryPeak=0;
     for(const auto& node:r.nodes)for(const auto& it:node.iterations) {
@@ -270,11 +428,36 @@ int performance(int argc,char** argv){
         <<" registered_columns="<<registered<<" snapshot_copied_columns="<<copied<<" verified_columns="<<verified
         <<" prepared_columns_peak="<<preparedPeak<<" prepared_row_entries_peak="<<rowEntryPeak;
     std::cout<<" cut_calls="<<r.cutStatistics.calls<<" cut_rounds="<<r.cutStatistics.rounds<<" cut_work="<<r.cutStatistics.work
+        <<" cut_arc_memory_mode="<<(options.nodeCg.cuts.lm.memoryMode==RouteOpt::Cuts::LmMemoryMode::Arc)
+        <<" cut_memory_shrink="<<options.nodeCg.cuts.lm.shrinkMemory
+        <<" cut_arc_memory_peak="<<r.cutStatistics.maxArcMemory
+        <<" cut_memory_reduction_attempts="<<r.cutStatistics.memoryReductionAttempts
+        <<" cut_memory_reductions="<<r.cutStatistics.memoryReductions
+        <<" cut_memory_entries_removed="<<r.cutStatistics.memoryEntriesRemoved
+        <<" cut_memory_reduction_work="<<r.cutStatistics.memoryReductionWork
+        <<" cut_memory_reduction_seconds="<<r.cutStatistics.memoryReductionSeconds
         <<" cut_rcc="<<r.cutStatistics.newRcc<<" cut_lm="<<r.cutStatistics.newLm<<" cut_updates="<<r.cutStatistics.memoryUpdates
         <<" cut_inherited="<<r.cutStatistics.inherited<<" cut_active_peak="<<r.cutStatistics.active<<" cut_memory_peak="<<r.cutStatistics.maxMemory
-        <<" cut_seconds="<<r.cutStatistics.seconds;
+        <<" cut_seconds="<<r.cutStatistics.seconds
+        <<" cut_management="<<options.nodeCg.cuts.management.enabled<<" cut_lm_quota="<<options.nodeCg.cuts.lm.maxActiveCuts
+        <<" cut_observations="<<r.cutStatistics.managementObservations<<" cut_management_work="<<r.cutStatistics.managementWork
+        <<" cut_quota_hits="<<r.cutStatistics.managementQuotaHits<<" cut_retirement_candidates="<<r.cutStatistics.managementCandidates
+        <<" cut_retirement_passes="<<r.cutStatistics.retirementPasses<<" cut_retired_rcc="<<r.cutStatistics.retiredRcc
+        <<" cut_retired_lm="<<r.cutStatistics.retiredLm<<" cut_management_seconds="<<r.cutStatistics.managementSeconds;
     std::optional<double> rootLp;if(!r.nodes.empty())rootLp=r.nodes.front().lpObjective;
-    std::cout<<" root_lp="<<number(rootLp);
+    std::optional<double> rootSeconds;
+    double rootLpPricingSeconds=0;
+    if(!r.nodes.empty()) {
+        // Recorded node wall time, including node handling, not pure CG time.
+        // The sum below is only measured LP + pricing calls and excludes overhead.
+        rootSeconds=r.nodes.front().seconds;
+        for(const auto& it:r.nodes.front().iterations)rootLpPricingSeconds+=it.lpSeconds+it.pricingSeconds;
+    }
+    std::cout<<" root_lp="<<number(rootLp)<<" root_seconds="<<number(rootSeconds)
+        <<" root_lp_pricing_seconds="<<rootLpPricingSeconds<<" catalog_routes="<<r.catalogRoutes
+        <<" preparation_seconds="<<r.preparationSeconds<<" peak_retained_labels="<<p.peakRetainedLabels
+        <<" bound_skips="<<p.boundSkips<<" extended_labels="<<p.extendedLabels
+        <<" cut_soft_stops="<<r.cutStatistics.softStops<<" cut_skipped="<<r.cutStatistics.skipped;
     std::size_t high=0,weighted=0,memoryNodes=0;
     if(!r.nodes.empty() && r.nodes.front().cuts)for(const auto& c:r.nodes.front().cuts->definitions)
         if(c.family==RouteOpt::Cuts::CutFamily::LmSrc){high+=c.customers.size()>3;
@@ -302,7 +485,77 @@ int performance(int argc,char** argv){
                  <<" to_kind="<<int(a.to.kind)<<" to="<<a.to.customerId<<" flow="<<node.candidate->flow<<'\n';}
     if(r.incumbent)for(const auto& route:r.incumbent->routes){std::cout<<"ROUTE start="<<route.startKey<<" customers=[";
         for(std::size_t i=0;i<route.customerSequence.size();++i)std::cout<<(i?",":"")<<route.customerSequence[i];std::cout<<"]\n";}
+#ifndef DVRP_FROZEN_BASELINE
+    // Retrospective traces are emitted AFTER solve(), never inside pricing/LP.
+    // Thus r.seconds excludes trace I/O. Flush the result/witness first; a hard
+    // external stop can leave an incomplete trace, which must not be fabricated.
+    std::cout<<std::flush;
+    constexpr std::size_t traceLimit=20000;
+    std::size_t traceIterations=0,availableIterations=0;
+    for(const auto& node:r.nodes) {
+        double nodeLpSeconds=0,nodePricingSeconds=0;
+        for(const auto& it:node.iterations){nodeLpSeconds+=it.lpSeconds;nodePricingSeconds+=it.pricingSeconds;}
+        availableIterations+=node.iterations.size();
+        std::cout<<"DIAG_NODE node="<<node.context.nodeId<<" parent=";
+        if(node.parentId)std::cout<<*node.parentId;else std::cout<<"null";
+        std::cout<<" depth="<<node.depth<<" seconds="<<node.seconds<<" cg_status=";
+        if(node.cgStatus)std::cout<<int(*node.cgStatus);else std::cout<<"null";
+        std::cout<<" inherited_lb="<<node.inheritedLowerBound<<" node_lb="<<number(node.nodeLowerBound)
+            <<" lp="<<number(node.lpObjective)<<" incumbent="<<number(node.incumbentCost)
+            <<" iterations="<<node.iterations.size()<<" lp_seconds="<<nodeLpSeconds<<" pricing_seconds="<<nodePricingSeconds
+            <<" cut_seconds="<<node.cutStatistics.seconds<<" new_rcc="<<node.cutStatistics.newRcc
+            <<" new_lm="<<node.cutStatistics.newLm<<" cut_soft_stops="<<node.cutStatistics.softStops
+            <<" cut_stop_reason="<<int(node.cutStatistics.stopReason)<<" root_cut_schedule="<<node.cutStatistics.rootScheduleUsed
+            <<" action="<<std::quoted(node.action)<<'\n';
+        for(std::size_t round=0;round<node.cutRounds.size();++round) {
+            const auto& cut=node.cutRounds[round];
+            std::cout<<"DIAG_CUT node="<<node.context.nodeId<<" attempt="<<round+1
+                <<" family="<<int(cut.family)<<" status="<<int(cut.status)
+                <<" old_revision="<<cut.oldRevision<<" new_revision="<<cut.newRevision
+                <<" bound_before="<<number(cut.boundBefore)<<" bound_after="<<number(cut.boundAfter)
+                <<" repricing_seconds="<<number(cut.repricingSeconds)<<" separation_seconds="<<cut.seconds
+                <<" active_rcc="<<cut.activeRccBefore<<" active_lm="<<cut.activeLmBefore
+                <<" candidates="<<cut.candidateCount<<" committed="<<cut.updates
+                <<" generated="<<cut.discovery.generated<<" full_violated="<<cut.discovery.fullViolated
+                <<" memory_rejected="<<cut.discovery.memoryRejected<<" memory_unchanged="<<cut.discovery.unchangedMemory
+                <<" active_quota_rejected="<<cut.discovery.activeQuotaRejected<<" state_quota_rejected="<<cut.discovery.stateQuotaRejected
+                <<" work="<<cut.work<<" planning_work="<<cut.planningWork<<" discovery_work="<<cut.discoveryWork
+                <<" discovery_limit="<<cut.discoveryLimit<<" commit_reserve="<<cut.commitReserve<<" commit_work="<<cut.commitWork
+                <<" max_rounds="<<cut.effectiveMaxRounds<<" max_work="<<cut.effectiveMaxWork<<" max_updates="<<cut.effectiveMaxUpdates
+                <<" max_active_rcc="<<cut.effectiveMaxActiveRcc<<" max_active_lm="<<cut.effectiveMaxActiveLm
+                <<" max_states_per_customer="<<cut.effectiveStatesPerCustomer<<" message="<<std::quoted(cut.message)<<'\n';
+        }
+        for(const auto& it:node.iterations) {
+            if(traceIterations==traceLimit)break;
+            ++traceIterations;
+            std::cout<<"DIAG_ITER node="<<node.context.nodeId<<" iteration="<<it.iteration
+                <<" phase="<<int(it.phase)<<" model_revision="<<it.modelRevision
+                <<" elapsed_seconds="<<it.elapsedSeconds<<" lp_seconds="<<it.lpSeconds<<" pricing_seconds="<<it.pricingSeconds
+                <<" lp_status="<<int(it.lpStatus)<<" pricing_status=";
+            if(it.pricingStatus)std::cout<<int(*it.pricingStatus);else std::cout<<"null";
+            std::cout<<" pricing_level="<<int(it.pricingLevel)<<" pricing_direction="<<int(it.pricingDirection)
+                <<" lp="<<number(it.objective)<<" artificial="<<number(it.artificialSum)<<" bound=";
+            if(it.bound)std::cout<<it.bound->lowerBound;else std::cout<<"null";
+            std::cout<<" columns_before="<<it.columnsBefore<<" columns_after="<<it.columnsAfter<<" added="<<it.addedColumns
+                <<" ng_max_memory="<<it.ngMaxNeighborhood<<" ng_repeated="<<it.ngPositiveRepeatedColumns
+                <<" integer_cost="<<number(it.integerRouteCost)<<" integer_improved="<<it.integerImproved;
+            if(it.pricingStatistics) {
+                const auto& stats=*it.pricingStatistics;
+                std::cout<<" labels="<<stats.generatedLabels<<" forward_labels="<<stats.forwardLabels
+                    <<" backward_labels="<<stats.backwardLabels<<" dominance_checks="<<stats.dominanceChecks
+                    <<" join_checks="<<stats.joinChecks<<" feasible_joins="<<stats.feasibleJoins
+                    <<" forward_seconds="<<stats.forwardSeconds<<" backward_seconds="<<stats.backwardSeconds
+                    <<" join_seconds="<<stats.joinSeconds<<" graph_seconds="<<stats.graphBuildSeconds
+                    <<" bound_skips="<<stats.boundSkips;
+            }
+            std::cout<<" action="<<std::quoted(it.action)<<'\n';
+        }
+    }
+    std::cout<<"DIAG_TRACE iterations_emitted="<<traceIterations<<" iterations_available="<<availableIterations
+        <<" truncated="<<(traceIterations<availableIterations)<<" limit="<<traceLimit<<'\n';
+#endif
     std::cout<<"SUMMARY solve_calls=1 complete="<<(r.status==BpStatus::Optimal?"true":"false")<<'\n';
+    std::cout<<std::flush;
     return r.status==BpStatus::Optimal?0:4;
 }
 }

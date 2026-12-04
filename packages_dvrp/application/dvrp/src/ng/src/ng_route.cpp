@@ -4,6 +4,9 @@
 #include <set>
 #include <stdexcept>
 #include <numeric>
+#include <cmath>
+#include <limits>
+#include <map>
 namespace RouteOpt::Application::DVRP {
 void validateNgState(const NgState& s,const StageData& data) {
     if(s.data.get()!=&data || !s.revision || s.neighborhoods.size()!=data.n()+1u)
@@ -81,5 +84,74 @@ std::shared_ptr<const NgState> fullNgState(const NgState& s) {
     auto out=std::make_shared<NgState>(s);++out->revision;
     for(int i=1;i<=s.data->n();++i)for(int j=1;j<=s.data->n();++j)out->neighborhoods[i].set(j);
     return out;
+}
+std::shared_ptr<const NgState> restoreNgState(const NgState& current,const NgState& saved) {
+    if(!current.data || current.data!=saved.data || current.revision==std::numeric_limits<std::size_t>::max())
+        throw std::invalid_argument("ng rollback identity/revision mismatch");
+    validateNgState(current,*current.data);validateNgState(saved,*current.data);
+    auto next=std::make_shared<NgState>(saved);next->revision=current.revision+1;return next;
+}
+std::shared_ptr<const NgState> reduceNgBySupport(const NgState& s,
+    const std::vector<StageRoute>& routes,const std::vector<double>& weights) {
+    if(!s.data)throw std::invalid_argument("ng support requires stage data");
+    validateNgState(s,*s.data);
+    if(routes.size()!=weights.size())throw std::invalid_argument("ng support shape mismatch");
+    std::vector<routeOptLong> support(s.neighborhoods.size());
+    for(std::size_t r=0;r<routes.size();++r) {
+        if(!std::isfinite(weights[r]) || weights[r]<-TOLERANCE)throw std::invalid_argument("ng support weight invalid");
+        if(weights[r]<=0)continue;
+        const auto& seq=routes[r].customerSequence;
+        for(std::size_t p=1;p<seq.size();++p) {
+            const auto a=s.data->index.at(seq[p-1]),b=s.data->index.at(seq[p]);
+            support[a].set(b);support[b].set(a);
+        }
+    }
+    auto next=std::make_shared<NgState>(s);bool changed=false;
+    for(int i=1;i<=s.data->n();++i) {
+        support[i].set(i);next->neighborhoods[i]&=support[i];
+        changed|=next->neighborhoods[i]!=s.neighborhoods[i];
+    }
+    if(!changed)return {};
+    if(s.revision==std::numeric_limits<std::size_t>::max())throw std::overflow_error("ng revision overflow");
+    ++next->revision;return next;
+}
+std::shared_ptr<const NgState> strengthenNgSupport(const NgState& s,
+    const std::vector<StageRoute>& routes,std::size_t cap,std::size_t maxLength) {
+    if(!s.data)throw std::invalid_argument("ng support requires stage data");
+    validateNgState(s,*s.data);
+    if(!cap)throw std::invalid_argument("ng support cap must be positive");
+    // RouteOpt scans high-weight support routes, sorts cycles by length, and
+    // always considers the shortest class even when it exceeds the soft length.
+    struct Cycle {int repeated;std::vector<int> middle;};
+    std::vector<Cycle> cycles;
+    for(const auto& r:routes) {
+        std::map<int,std::size_t> last;
+        for(std::size_t p=0;p<r.customerSequence.size();++p) {
+            const int j=s.data->index.at(r.customerSequence[p]);
+            if(auto old=last.find(j);old!=last.end()) {
+                Cycle cycle{j,{}};
+                for(auto q=old->second+1;q<p;++q)cycle.middle.push_back(s.data->index.at(r.customerSequence[q]));
+                if(!cycle.middle.empty())cycles.push_back(std::move(cycle));
+            }
+            last[j]=p;
+        }
+    }
+    if(cycles.empty())return {};
+    std::stable_sort(cycles.begin(),cycles.end(),[](const auto& a,const auto& b){return a.middle.size()<b.middle.size();});
+    auto next=std::make_shared<NgState>(s);bool changed=false;
+    const auto shortest=cycles.front().middle.size();
+    for(const auto& cycle:cycles) {
+        if(cycle.middle.size()>shortest && cycle.middle.size()>maxLength)break;
+        bool eligible=true,added=false;
+        for(int j:cycle.middle)if(!next->neighborhoods[j].test(cycle.repeated)) {
+            added=true;if(next->neighborhoods[j].count()>=cap)eligible=false;
+        }
+        if(!eligible || !added)continue;
+        for(int j:cycle.middle)next->neighborhoods[j].set(cycle.repeated);
+        changed=true;
+    }
+    if(!changed)return {};
+    if(s.revision==std::numeric_limits<std::size_t>::max())throw std::overflow_error("ng revision overflow");
+    ++next->revision;return next;
 }
 }

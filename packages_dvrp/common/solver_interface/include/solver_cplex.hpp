@@ -38,6 +38,7 @@ namespace RouteOpt {
     constexpr auto SOLVER_INF_OR_UNBD = CPX_STAT_UNBOUNDED;
     constexpr auto SOLVER_UNBOUNDED = CPX_STAT_UNBOUNDED;
     constexpr auto SOLVER_PRIMAL_SIMPLEX = CPX_ALG_PRIMAL;
+    constexpr auto SOLVER_AUTOMATIC = CPX_ALG_AUTOMATIC;
     constexpr auto SOLVER_DUAL_SIMPLEX = CPX_ALG_DUAL;
     constexpr auto SOLVER_BARRIER = CPX_ALG_BARRIER;
     constexpr auto SOLVER_CROSSOVER_DOWN = CPX_NONBASIC_SOLN;

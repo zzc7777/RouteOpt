@@ -2,7 +2,8 @@
  * Forward runLabeling / STILL_EXIST organization copied and adapted.
  * doDominance, checkIfDominated and sortLabelsInBinByRC organization retained.
  * DVRP: complete forward paths (no meet point), separate sink, elementary/ng
- * memory and optional cut residues; no jump arcs. Bounds use FINISHED EARLIER bins. */
+ * memory and optional cut residues. Optional A06 jumps preserve cross-bin extensions.
+ * Dominance bounds use FINISHED EARLIER bins. */
 #include "pricing_internal.hpp"
 #include <algorithm>
 #include <stdexcept>
@@ -10,6 +11,10 @@
 namespace RouteOpt::Application::DVRP::PricingDetail {
     namespace {
         bool checkIfDominated(Work& w,const BucketGraph& g,std::size_t id,int i,std::size_t b) {
+            // Without jumps an earlier bucket may lack an outgoing arc present in
+            // a later bucket. Work::dominates also guards different times WITHIN
+            // one bucket, since subsequent propagation can split their bins.
+            if(w.safeFilter && !w.budget.options.safeArcs.jumpArcs)return false;
             const auto& label=w.labels[id];
             for(std::size_t k=b;k>0;) {
                 --k;w.budget.checkSearch();const auto& earlier=w.bucket(i,k);

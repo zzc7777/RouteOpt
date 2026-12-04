@@ -226,7 +226,38 @@ void memory() {
     for(const auto& seq:deepSupport)check(oracle(chosen,seq)==1,"deep support greedy fallback invalid");
     std::cout<<"seed=20261126 weighted_memory_support_checks="<<verified<<'\n';
 }
+void stateQuota() {
+    const std::vector<std::vector<int>> routes{{1,2,3,4,5,1,2,3,4,5},{1,4,2,5,3}};
+    std::vector<Cuts::CutColumnView> views;for(const auto& route:routes)views.push_back({route,.5});
+    auto count=[](const std::vector<Cuts::CutDefinition>& cuts){std::vector<std::size_t> counts(6);
+        for(const auto& c:cuts){std::set<int> vertices(c.customers.begin(),c.customers.end());
+            vertices.insert(c.memory.begin(),c.memory.end());for(auto [i,j]:c.arcMemory){vertices.insert(i);vertices.insert(j);}
+            for(int j:vertices)++counts.at(j);}return counts;};
+    std::size_t rejected=0,verified=0;
+    for(auto mode:{Cuts::LmMemoryMode::Node,Cuts::LmMemoryMode::Arc})for(std::size_t quota:{1,2,4})for(bool inherited:{false,true}) {
+        Cuts::LmSrcSeparationOptions o;o.memoryMode=mode;o.maxUpdates=32;o.maxActiveCuts=64;
+        o.maxStatesPerCustomer=quota;o.optimizeMemory=false;
+        std::vector<Cuts::CutDefinition> prior;
+        if(inherited){auto a=make(catalogue[1]),b=make(catalogue[2]);a.id=7;b.id=9;
+            a.memoryMode=b.memoryMode=mode;
+            if(mode==Cuts::LmMemoryMode::Arc){a.memory.clear();b.memory.clear();}
+            prior={a,b};}
+        const auto before=count(prior);Cuts::SeparationWork work;work.budget.maxWork=100000000;
+        auto result=Rank1Cuts::separate(5,views,prior,o,work);
+        check(result.status==Cuts::SeparationStatus::Complete,"state quota discovery interrupted");
+        rejected+=result.statistics.stateQuotaRejected;
+        auto after=prior;
+        for(const auto& candidate:result.candidates){const auto& c=candidate.definition;
+            auto found=std::find_if(after.begin(),after.end(),[&](const auto& old){return c.id && c.id==old.id;});
+            if(found==after.end())after.push_back(c);else *found=c;++verified;}
+        const auto counts=count(after);
+        for(std::size_t j=1;j<counts.size();++j)check(counts[j]<=std::max(before[j],quota),"per-customer states exceed quota");
+        check(prior.size()==(inherited?2:0),"state selector mutates inherited cuts");
+    }
+    check(rejected>0 && verified>0,"state quota did not affect candidate selection");
+    std::cout<<"state_quota_cases=12 selection_rejections="<<rejected<<" verified_candidates="<<verified<<'\n';
+}
 int main(int argc,char** argv){try{const std::string mode=argc>1?argv[1]:"";
-    if(mode=="plans")plans();else if(mode=="values")values();else if(mode=="validity")validity();else if(mode=="separation")separation();else if(mode=="limits")limits();else if(mode=="memory")memory();else if(mode=="balance")balance();
+    if(mode=="plans")plans();else if(mode=="values")values();else if(mode=="validity")validity();else if(mode=="separation")separation();else if(mode=="limits")limits();else if(mode=="memory")memory();else if(mode=="balance")balance();else if(mode=="state_quota")stateQuota();
     else throw std::runtime_error("unknown case");std::cout<<"PASS "<<mode<<'\n';return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

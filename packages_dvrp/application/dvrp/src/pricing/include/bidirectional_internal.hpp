@@ -10,6 +10,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         std::optional<BucketGraph> graph;
         std::size_t bucketCount{};
         double balancedFraction{0.5}, configuredFraction{0.5};
+        BidirectionalSplitResource configuredSplitResource{BidirectionalSplitResource::Time};
         bool hasBalance{};
     };
     // Same compiled suffix rules/costs for all members of this search group.
@@ -19,7 +20,8 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         SearchWorkspace& memory;
         std::vector<Label>& labels;
         double capacity{}, meeting{};
-        BackwardSearch(const Work&,SearchWorkspace&,double capacity,double meeting);
+        bool visitLimitCertified{}; // Certified against all compatible starts, before any capacity-frontier split.
+        BackwardSearch(const Work&,SearchWorkspace&,double capacity,double meeting,bool visitLimitCertified=false);
         unsigned char residue(const Label&,std::size_t cut) const;
         std::optional<Label> extend(std::size_t child,int customer);
         bool dominates(const Label&,const Label&);
@@ -29,6 +31,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
     };
     void runBidirectional(const PreparedStage&,const RmpDuals&,const RoundCosts&,
         const Budget&,PricingResult&,SearchWorkspace&,BidirectionalWorkspace&,
-        const BucketGraph* forwardGraph,const BucketGraph* backwardGraph,double meeting);
+        const BucketGraph* forwardGraph,const BucketGraph* backwardGraph,double meeting,double fraction,
+        const struct SafeArcFilters* filters=nullptr);
 }
 #endif

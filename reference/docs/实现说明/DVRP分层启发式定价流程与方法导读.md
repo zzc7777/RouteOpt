@@ -1,95 +1,105 @@
 # DVRP 分层启发式定价流程与方法导读
 
-> 状态：已完成
+> 状态：已完成（A03修订版正确性及代表性能验证完成）
 >
-> 最后更新：2026-11-14
+> 最后更新：2026-11-30
 
-> 本文主要解释默认无ng模式。可选动态ng的计次列、显式1侧分支行、标签记忆和必要消环见[ng模块](DVRP动态ng-route模块.md)及[方法导读](DVRP动态ng-route流程与方法导读.md)；RF仍只用elementary，CLI默认未开启ng。
+按实际调用顺序解释，不要求先学C++。参数和验证见[模块说明](DVRP分层启发式定价模块.md)，稳定接口见[设计08](../设计/M1-标准BP-DVRP/08-分层启发式定价文件与接口.md)。
 
-本篇解释当前代码如何运行，不要求先学C++。参数及能力边界见[模块说明](DVRP分层启发式定价模块.md)。
-
-对应源码：[节点列生成](../../../packages_dvrp/application/dvrp/src/column_generation/src/root_cg_controller.cpp)、[定价内核](../../../packages_dvrp/application/dvrp/src/pricing/src/pricing_controller.cpp)、[普通调度](../../../packages_dvrp/application/dvrp/src/pricing/src/labeling_plain.cpp)、[桶图调度](../../../packages_dvrp/application/dvrp/src/pricing/src/labeling_bucket.cpp)。
-
-## 1. 总流程：在原精确循环前加两层快速搜索
+## 1. 总流程：先供列，再严格证明
 
 ```text
-BP取出节点 → NodeSolver建立本节点RMP
-  → 求LP，获得本轮dual
-  → LIGHT：便宜地找负列，有新列则加列、重求LP
-  → HEAVY：更谨慎地找负列，有新列则加列、重求LP
-  → EXACT：原精确定价，负列继续加，完整证明后才结束本节点
-  → 原整数复核／分支／剪枝 → StageSolution → 动态执行
+BP取节点 → NodeSolver建RMP → 求LP/当前dual
+  → LIGHT：搜索并交回合法负路线（首批早停默认关闭）
+  → 校验、加列、重求LP；还能供新列就继续LIGHT
+  → 无新列/累计有效软限调用达到上限 → HEAVY，同样处理
+  → EXACT：完整精确定价和数值证明
+  → 整数复核、分支/剪枝 → StageSolution → 动态执行
 ```
 
-启发式不生成整套车辆方案，只生成“一条条可加入主问题的路线”。BP整数解和动态执行仍由原模块负责。
+启发式产生“一条条可加入主问题的路线”，不是整套派车方案。ng开启时可包含当前松弛域允许的重复访问列，最终派车仍需独立elementary整数复核，不能直接执行候选。
 
-## 2. 谁决定当前用哪一层
+## 2. `solveNode`：谁选择当前层
 
-`DVRP_BpController::solve`把选项传给`DVRP_NodeSolver::solve`，后者委托`root_cg_controller.cpp`里的共用`solveNode`。
+[BP控制器](../../../packages_dvrp/application/dvrp/src/branch_and_price/src/bp_controller.cpp)将选项传给 `DVRP_NodeSolver::solve`，进入[root_cg_controller.cpp](../../../packages_dvrp/application/dvrp/src/column_generation/src/root_cg_controller.cpp)的共用 `solveNode`。当前层、全部有效供列数及其中的有效软限调用数属于这个节点调用，不是全局变量。
 
-`solveNode`拥有当前层级变量。开启分层时从LIGHT开始，每轮先执行`rmp.solveLp`，再用该LP的dual调用`pricing.price`。不是三种算法各自独立解完整问题，也不是三个线程并行。
+开启分层就从LIGHT开始，每轮先 `rmp.solveLp` 再用该LP的dual调用 `pricing.price`。不是三个完整求解器，也不是三个并行线程。每次加列后重求LP，不能一直用旧dual。
 
-例如LIGHT找到rc=-3的路线：先验证，再`rmp.addRoutes`，重新求LP得到新dual，然后继续LIGHT。找不到新列、只返回已有列，或本层软额度用完，就升级到HEAVY。HEAVY同样升级到EXACT。
+旧版HeuristicLimit也会保留合法候选并先加列，但随后无条件升层。A03改为：先看本次有没有真实新列，再决定是否值得继续同层。**不是修复丢列，而是调整调度。**
 
-当前实现为保持原迭代／日志结构，升层时可以再求一次未改变的RMP；这项开销计入LP耗时。只要加了列，就必须重新求LP，不能拿旧dual一直搜索。
+## 3. `price/Work`：各起点资源独立
 
-Phase-I人工量为零时，`enterCostPhase`恢复距离目标并从LIGHT重新开始；进入EXACT后直到该Phase结束都维持EXACT，不在每轮反复支付两层启发式开销。
+[`price`](../../../packages_dvrp/application/dvrp/src/pricing/src/pricing_controller.cpp)先核对阶段、版本、Phase、分支、ng/割快照与dual，再为原始起点和各外部起点依次建立Work。
 
-## 3. `price`：分起点搜索，不能混用车辆资源
+Work可理解为“这辆车本轮搜索的工作台”：自己的位置、出发时间、剩余容量和起点dual，以及本轮标签和计数。每次清空标签逻辑，不可变基础桶图可缓存。同坐标不同资源的车辆不能混用。
 
-`DVRP_PricingController::price`先检查阶段、节点、模型版本、Phase及dual键集合。它依次为原始起点和各外部起点建立`Work`。
+LIGHT/HEAVY始终前向调用 `runPlain/runBucket`；选择双向定价也只影响EXACT。RF仍只用elementary/前向；四弧策略沿用既有ng/cuts能力。
 
-每个`Work`使用自己的位置、出发时间、剩余容量和外部起点dual。普通标签调用`runPlain`；桶图调用`runBucket`。基础图可以缓存，标签、队列、游标、成本界和当前最优路线必须重新清空。
+## 4. `dominates`：只放宽筛选
 
-因此，同位置但时间或容量不同的外部车辆，不会互相支配标签；新dual也不会沿用旧搜索结论。
+标签是一条路线前缀，含终点、时间、装载、检验数、访问记忆、割余数及前驱。EXACT要求资源/记忆足以安全替代另一个标签，并处理割余数补偿。LIGHT省略资源优劣和完整记忆/割补偿检查；HEAVY保留资源优劣，仍省略后一部分。两层更易删前缀，也可能漏好路线。
 
-## 4. `dominates`：只放宽筛选，不放宽路线约束
+RF相关记忆、无向邻接义务等现有必要兼容状态仍保留。`Work::extend`继续检查资源和分支：elementary检查完整访问记忆；ng检查当前ng记忆及访问次数，1侧分支沿用主问题行和对偶。实际客户访问和割余数正常传播，输出要再复核。
 
-标签可理解为“一条尚未走完的路线”：当前客户、时间、累计装载、rc、访问集合、前驱索引。
+### 空候选为什么不能当证明
 
-原EXACT只有在A成本／时间／装载不劣，且访问集合等条件保证A能替代B时，才删B。LIGHT只保留成本及必要RF状态比较；HEAVY额外保留资源比较，但省略完整访问集合包含关系。因此前两层删除更激进，可能遗漏好路线。
+车场在0，A/B/C都在10，需求均为1、容量2；往返成本20，客户dual为5、12、13。
 
-默认无ng时，`Work::extend`仍检查完整visited、时间窗、容量及禁用／强制弧；ng模式改查ng记忆、访问次数和0侧禁连接，1侧通过RMP行及对偶落实。`rfAllowed(..., true)`在路线完成时检查“必须同路”的义务；支配还比较RF涉及客户的访问状态，不能把“已履行”和“尚未履行”的配对义务混在一起。
-
-### 一个实际测试反例
-
-车场在0，三个客户A/B/C都位于10，需求均为1，车辆容量2；忽略等待，往返成本均为20。本轮客户dual分别为5、12、13。
-
-| 路线 | rc |
+| 路线 | 检验数 |
 | --- | ---: |
 | A→B | 20−5−12=3 |
 | A→C | 20−5−13=2 |
 | B→C | 20−12−13=−5 |
 
-普通队列先扩展A。LIGHT认为“经A到B”的前缀成本更好，丢掉“直接到B”的前缀，但前者容量已满，无法再去C；C也遇到同样情况。于是LIGHT完整搜索结束，仍可能没有负列。
+LIGHT可能保留经A到B的便宜前缀，却删掉直接到B的前缀；前者容量已满，接不上C。因此可能漏掉B→C并返回空候选。已有测试要求随后EXACT仍找到−5，而不是误报无负列。
 
-这不是实例不可行，更不是列生成收敛。当前测试明确验证：LIGHT返回空候选、无证明；接着EXACT在同一控制器中得到最小rc=-5。它同时检查启发式删标签没有污染后续精确搜索。
+## 5. `complete/recover`：完整路线才计入一批
 
-## 5. `complete/recover`：完整路线才能进入主问题
+[`Work::complete`](../../../packages_dvrp/application/dvrp/src/pricing/src/labeling_common.cpp)先确认能合法返场、分支义务已完成，再记录整条路线成本及检验数。不是发现一个负成本标签就算可用路线。
 
-`complete`检查返场期限及最终分支义务，记录已完成的负路线。标签被淘汰时只改活动标记，不销毁前驱记录，后续回溯不会悬空。
+只有A03和独立 `stopAfterBatch` 同时开启，每起点完成负路线数达到 `maxNegativeRoutesPerStart` 才发内部 `HeuristicBatchReady` 信号，提前结束当前起点搜索。**该早停默认关闭**：搜索可继续到正常结束或既有软限，输出仍受原每起点批量限制。BP通常每起点16条，底层默认1；EXACT完全忽略这一提前停止。
 
-`recover`沿前驱索引恢复客户序列，再计算距离、装载、服务时间和rc，并检查分支。输出保留`startKey`；外部直接返场允许空序列，原始起点不允许空客户路线。
+控制器捕获信号，沿 `result/candidates/recover/validateSequence` 回溯客户顺序，重算距离、装载、时间、分支/ng与割检验数，去重后交回。前驱索引稳定；候选携带startKey。外部直接返场可空序列，原始起点不可空。
 
-启发式供列批次仍受`maxNegativeRoutesPerStart`限制，不承诺是全路线域的全局前K条。
+接着仍处理其它起点；不能第一辆车收够就跳过其它车。起点共用本次硬时限和软时间，切换不重新计时。
 
-## 6. 预算为什么分两种
+显式启用早停后，收足批次一般返回HeuristicFinished，**不表示完整路线域已搜完，不保证全局前K条或精确最小检验数**。精确证据容器starts始终为空。
 
-- **软额度**：只说明这一层不值得再花更多时间，返回`HeuristicLimit`，保留已经找到并通过复核的候选，随后升级。
-- **硬预算／错误**：表示此次求解必须停止。返回TimeLimit／ResourceLimit／Error，清空本次pricing候选及精确证据。
+## 6. `addRoutes` 与升级：具体例子
 
-软时间跨一轮全部起点累计，标签额度按每起点计。构图不会被启发式“找不到路线”解释为不可行；候选恢复仍受硬预算检查。
+当前是Cost Phase的LIGHT：
 
-## 7. 何时才有下界与停止结论
+1. price返回16条，`validateHeuristicResult`核对当前快照和合法负列。
+2. `rmp.addRoutes`去重后新增12条。`productiveRounds`只加1，计有效调用而非路线数。
+3. 若正常HeuristicFinished，就重求LP继续LIGHT；不增加也不清零 `productiveSoftLimitRounds`。因此正常有效供列可以超过32次，仍受总迭代/硬时限约束。
+4. 若本次HeuristicLimit，再给有效软限计数加1；累计第32次先加入新列再升级。此前即使穿插正常完成也不清零。任何一轮全为已有列则立即升HEAVY。
+5. HEAVY计数从0开始，再按同样规则进入EXACT。
 
-CG中的`validateHeuristicResult`只接受当前快照的合法负列，禁止其携带`starts`最小rc结果。候选重复会被检查；所有候选都是已有列时，升层，不当作收敛。
+原因记作 `no-new-columns` 或 `productive-soft-limit-round-limit`。关闭A03则恢复旧规则：软额度后升级，记为 `legacy-soft-limit`；正常结束且有新列仍继续本层，同时关闭首批早停。
 
-`validatePricingResult/computeBound`要求`status=Complete`且`level=Exact`。只有全部起点完成精确定价，才使用原数值下界逻辑决定Phase-I不可行或Phase-II闭合。单独把启发式状态改成Complete也会被测试拒绝。
+为什么不把所有有效调用都限制为32次？初版这样做时，C201原本可持续LIGHT供列，却被提前推入大量EXACT调用，实测退化。本版只限制“软限后仍继续”的累计次数，不阻断原本正常结束且有进展的调用；批次早停另设开关，避免把两个作用混为一个。
 
-BP仍独立复核整数路线；仿真仍只提交Optimal阶段，超时即使有可行整数解也停止。这些没有因启发式改变。
+## 7. 重置与停止边界
 
-## 8. 如何观察效果
+进入Cost Phase、ng加强或割增删导致模型重建，`resetLevel`重新从LIGHT开始并清零两个计数；升级也清零，新节点重新计数。**32是当前Phase/路线域内每层“有效软限调用”的上限，不是全部供列、整个节点或全树总配额。**
 
-BP和仿真日志增加`light_calls/heavy_calls/exact_calls`及对应耗时。比较应同时看总耗时、精确定价耗时、CG轮数、标签／支配次数和节点数，而不只看LIGHT本身多快。
+单纯加列、重求dual不重置计数。EXACT中普通加列不会降回LIGHT。继续、升层和重建都不延长节点/阶段硬预算。
 
-若早期供列有效，后续dual更合适，EXACT可能轻很多；若难点在最后一次精确证明，启发式可能帮助有限，甚至增加开销。本轮已测得加速和退化两类情况，见[验证与速度结果](DVRP分层启发式定价验证与速度结果.md)。
+- 软额度：LIGHT每调用0.25秒/每起点5000标签，HEAVY每调用1秒/每起点20000标签。返回HeuristicLimit，保留已复核完整候选，按真实新增和累计有效软限次数决定是否升级。
+- 硬预算/错误：返回TimeLimit/ResourceLimit/Error，清空本次候选和证明，不得解释成无负列。
+
+软时间从price进入累计，包含准备和构图。回溯仍检查硬预算。阶段超时即使已有合法整数见证也停止动态执行，不报告最优。
+
+## 8. 为什么不会错误剪枝
+
+`validateHeuristicResult`禁止携带starts精确最小值。`computeBound`仍要求 `Complete + Exact`，全部起点完整定价后才按数值规则判断Phase-I不可行或Cost LP闭合。
+
+A03不删除完整问题的可行路线，也不把启发式删掉的标签状态沿用到EXACT。ng消环、割有效性、最终整数及动态检查保持各自规则；调度变化不代替这些正确性保护。
+
+## 9. 怎么对照、读日志
+
+仅测默认A03升级策略：保持 `useHeuristicPricing=true`、`stopAfterBatch=false`，切换 `earlySupply.enabled`。再保持A03开启，单独切换 `stopAfterBatch`，才是首批早停对照。前者 `useHeuristicPricing=false` 会同时关闭LIGHT/HEAVY，那是整个分层策略对照，不是仅A03。
+
+同时看总时间、每层调用/耗时、`light_columns/heavy_columns`、`heuristic_batch_stops`、`heuristic_escalations`、`heuristic_soft_limit_calls`、`first_exact_seconds`。批次停止按起点搜索累计，升级按CG决策累计；有效软限调用总量包含触发升级的一次，不是实际重试次数。单轮日志分开记录全部有效调用和有效软限调用；首次EXACT时间是从阶段开始到首个调用开始，不是已经完成证明。
+
+早期供列可能改善后续dual，也可能增加LP轮次、改变割和分支路径而退化。RouteOpt持续同层供列是参考方向，但可选批次提前退出和32次有效软限政策不是原版完整复刻。修订版已独立重跑正确性回归，真实40轮正常供列、累计软限及正常/软限交替均通过；代表实验R201改善、RC201退化，独立批次早停也出现退化，所以不是越早交列越快。证据见[模块说明](DVRP分层启发式定价模块.md#6-验证与局限)，不沿用初版或历史成绩冒充修订版验证。

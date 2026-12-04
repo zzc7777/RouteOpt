@@ -41,6 +41,25 @@ namespace RouteOpt::Application::DVRP {
             input(size <= static_cast<std::size_t>(std::numeric_limits<int>::max()),"solver index capacity exceeded");
             return static_cast<int>(size);
         }
+        OptimizationStamp freshStamp(const RmpOptions& options) {
+            static std::atomic_size_t generations{0};
+            return {++generations,options.ng?options.ng->revision:0,options.cuts?options.cuts->revision:0};
+        }
+        bool extends(const BranchContext& child,const BranchContext& parent) {
+            if(child.strategy!=parent.strategy)return false;
+            for(const auto& d:parent.decisions)
+                if(std::find(child.decisions.begin(),child.decisions.end(),d)==child.decisions.end())return false;
+            return true;
+        }
+        bool sameRows(const std::vector<RmpRow>& a,const std::vector<RmpRow>& b) {
+            if(a.size()!=b.size())return false;
+            for(std::size_t i=0;i<a.size();++i) {
+                const auto& x=a[i];const auto& y=b[i];
+                if(x.kind!=y.kind || x.key!=y.key || x.lpRow!=y.lpRow || x.branch!=y.branch ||
+                    x.cutId!=y.cutId || x.rhs!=y.rhs || x.sense!=y.sense)return false;
+            }
+            return true;
+        }
         // Solver itself owns raw handles and is copyable; keep ownership here instead.
         struct ModelOwner {
             Solver solver{};
@@ -60,13 +79,25 @@ namespace RouteOpt::Application::DVRP {
         ModelOwner owner;
         Impl() {
             owner.statistics=std::make_shared<SolverResourceStatistics>();
-            checked(owner.solver.loadEnv(nullptr),"load CPLEX environment/license");
+            checked(owner.solver.loadEnv(nullptr),"load solver environment/license");
             ++owner.statistics->environmentsCreated;
         }
     };
     RmpEnvironment::RmpEnvironment():impl_(std::make_unique<Impl>()){}
     RmpEnvironment::~RmpEnvironment()=default;
     std::shared_ptr<const SolverResourceStatistics> RmpEnvironment::statistics() const {return impl_->owner.statistics;}
+
+    // Backend-neutral status arrays; stage identities remain local and are not serialized.
+    class RmpBasisSnapshot {
+    public:
+        std::shared_ptr<const StageData> data;
+        std::shared_ptr<const NgState> ng;
+        std::shared_ptr<const CutState> cuts;
+        BranchContext context;
+        std::vector<RmpRow> rows;
+        std::vector<int> artificialRows, columnStatus, rowStatus;
+        std::vector<std::pair<int,std::vector<int>>> routes;
+    };
 
     namespace RmpDetail {
         double feasibleCutDual(double raw) {
@@ -108,6 +139,7 @@ namespace RouteOpt::Application::DVRP {
         RmpPhase phase{RmpPhase::Feasibility};
         std::size_t revision{};
         bool usable{true};
+        bool recentOptimal{}; // Only the most recent successful solve may export a start.
         // Only a validated CURRENT Phase-I result authorizes the phase transition.
         // No LP vectors/duals are retained as an internal duplicate of the public result.
         struct FeasibilityReceipt { std::size_t revision; double artificialMass; };
@@ -124,10 +156,7 @@ namespace RouteOpt::Application::DVRP {
                 validateCutState(*options.cuts,*data);
                 input(context.strategy!=BranchStrategy::RyanFoster,"RF + cuts is not supported");
             }
-            if(options.ng || options.cuts) {
-                static std::atomic_size_t generations{0};
-                stamp={++generations,options.ng?options.ng->revision:0,options.cuts?options.cuts->revision:0};
-            }
+            stamp=freshStamp(options);
             validateStage();
             auto& solver = owner.solver;
             if(!environment)environment=std::make_shared<RmpEnvironment>();
@@ -156,6 +185,21 @@ namespace RouteOpt::Application::DVRP {
             }
             checked(solver.updateModel(),"update model");
         }
+        struct CloneTag {};
+        Impl(const Impl& source,BranchContext branches,RmpOptions opts,CloneTag)
+            :data(source.data),stage(data->stage),environment(source.environment),context(std::move(branches)),
+             options(std::move(opts)),rows(source.rows),customerRows(source.customerRows),externalRows(source.externalRows),
+             branchRows(source.branchRows),cutRows(source.cutRows),artificialRows(source.artificialRows),
+             stamp(freshStamp(options)),columns(source.columns),columnRows(source.columnRows),columnCuts(source.columnCuts),
+             columnIds(source.columnIds),phase(source.phase) {
+            input(source.revision<std::numeric_limits<std::size_t>::max(),"model revision exhausted");
+            revision=source.revision+1;
+            owner.ownsEnvironment=false;owner.statistics=environment->impl_->owner.statistics;
+            owner.solver.env=source.owner.solver.env;
+            // A matrix clone is not a validated LP solution/basis receipt.
+            owner.solver.model=source.owner.solver.copyModel();
+            ++owner.statistics->modelsCreated;
+        }
         void validateStage() {
             finite(options.timeLimitSeconds,"timeLimitSeconds");
             input(options.timeLimitSeconds >= 0,"timeLimitSeconds must be nonnegative");
@@ -182,7 +226,46 @@ namespace RouteOpt::Application::DVRP {
         void requireUsable() const {
             if (!usable) throw std::logic_error("DVRP RMP invalidated by solver/numerical failure; rebuild the model");
         }
-        void invalidateResult() { ++revision; feasibility.reset(); }
+        void invalidateResult() {
+            input(revision<std::numeric_limits<std::size_t>::max(),"model revision exhausted");
+            ++revision; feasibility.reset();recentOptimal=false;
+        }
+        void removeColumns(const std::vector<std::size_t>& deleted) {
+            if(deleted.empty())return;
+            input(std::is_sorted(deleted.begin(),deleted.end()) &&
+                std::adjacent_find(deleted.begin(),deleted.end())==deleted.end() && deleted.back()<columns.size(),
+                "invalid real column deletion set");
+            // Allocate/copy every sidecar BEFORE changing the solver. The final
+            // swap is nonthrowing; failures after solver mutation poison this RMP.
+            std::vector<RmpColumn> kept;kept.reserve(columns.size()-deleted.size());
+            std::vector<std::vector<int>> keptRows;keptRows.reserve(kept.capacity());
+            std::vector<std::vector<std::pair<int,int>>> keptCuts;keptCuts.reserve(kept.capacity());
+            std::map<RouteKey,std::size_t> keptIds;
+            std::vector<int> solverIndices;solverIndices.reserve(deleted.size());
+            std::size_t d=0;
+            for(std::size_t i=0;i<columns.size();++i) {
+                if(d<deleted.size() && deleted[d]==i){solverIndices.push_back(columns[i].lpColumn);++d;continue;}
+                auto column=columns[i];column.id=kept.size();column.lpColumn=count(artificialRows.size()+column.id);
+                keptIds.emplace(RouteKey{column.route.startKey,column.route.customerSequence},column.id);
+                kept.push_back(std::move(column));keptRows.push_back(columnRows[i]);keptCuts.push_back(columnCuts[i]);
+            }
+            invalidateResult();
+            try {
+                checked(owner.solver.delVars(count(solverIndices.size()),solverIndices.data()),"delete real columns");
+                checked(owner.solver.updateModel(),"update after column deletion");
+                columns.swap(kept);columnRows.swap(keptRows);columnCuts.swap(keptCuts);columnIds.swap(keptIds);
+            } catch(...) {usable=false;throw;}
+        }
+        void restartFeasibility() {
+            const int na=count(artificialRows.size()),total=count(artificialRows.size()+columns.size());
+            std::vector<double> objective(total,0);std::fill_n(objective.begin(),na,1.);
+            invalidateResult();
+            try {
+                for(int a=0;a<na;++a)checked(owner.solver.setColUpper(a,SOLVER_INFINITY),"release cloned artificial");
+                if(total)checked(owner.solver.changeObj(0,total,objective.data()),"reset cloned Phase-I objective");
+                checked(owner.solver.updateModel(),"update cloned Phase-I");phase=RmpPhase::Feasibility;
+            } catch(...) {usable=false;throw;}
+        }
         const StartSpec& startFor(int key) const {
             if (key == 0) return stage.originStart;
             const auto found = externalRows.find(key);
@@ -324,9 +407,114 @@ namespace RouteOpt::Application::DVRP {
     DVRP_RmpController::DVRP_RmpController(std::shared_ptr<const StageData> stage,const BranchContext& context,
                                          RmpOptions options,std::shared_ptr<RmpEnvironment> env)
         : impl_(std::make_unique<Impl>(std::move(stage),context,options,std::move(env))) {}
+    DVRP_RmpController::DVRP_RmpController(std::unique_ptr<Impl> impl):impl_(std::move(impl)){}
     DVRP_RmpController::~DVRP_RmpController() = default;
 
     const std::vector<RmpColumn>& DVRP_RmpController::columns() const { impl_->requireUsable(); return impl_->columns; }
+    bool DVRP_RmpController::belongsTo(const StageData* data,const RmpEnvironment* environment) const noexcept {
+        return impl_->data.get()==data && impl_->environment.get()==environment;
+    }
+
+    std::shared_ptr<const RmpBasisSnapshot> DVRP_RmpController::captureBasis() const {
+        const auto& p=*impl_;p.requireUsable();
+        if(!p.recentOptimal || p.rows.empty())return {};
+        auto out=std::make_shared<RmpBasisSnapshot>();
+        out->columnStatus.resize(p.artificialRows.size()+p.columns.size());out->rowStatus.resize(p.rows.size());
+        const auto& solver=p.owner.solver;
+        bool available=false;
+        checked(solver.getBasis(out->columnStatus.data(),out->rowStatus.data(),&available),"capture complete LP basis");
+        if(!available)return {};
+        out->data=p.data;out->ng=p.options.ng;out->cuts=p.options.cuts;out->context=p.context;
+        out->rows=p.rows;out->artificialRows=p.artificialRows;out->routes.reserve(p.columns.size());
+        for(const auto& c:p.columns)out->routes.emplace_back(c.route.startKey,c.route.customerSequence);
+        return out;
+    }
+
+    bool DVRP_RmpController::restoreBasis(const RmpBasisSnapshot& source) {
+        auto& p=*impl_;p.requireUsable();
+        if(source.data!=p.data || source.ng!=p.options.ng || source.cuts!=p.options.cuts ||
+            !extends(p.context,source.context) || !sameRows(p.rows,source.rows) ||
+            p.artificialRows!=source.artificialRows || source.rowStatus.size()!=p.rows.size() ||
+            source.columnStatus.size()!=source.artificialRows.size()+source.routes.size())return false;
+        const auto na=p.artificialRows.size();
+        std::vector<int> statuses(na+p.columns.size(),SolverAtLower);
+        for(std::size_t a=0;a<na;++a) {
+            const int status=source.columnStatus[a];
+            if(status!=SolverBasic && status!=SolverAtLower && status!=SolverAtUpper)return false;
+            // The Cost artificial may have been nonbasic at its fixed upper bound.
+            // In Phase-I that upper bound is infinity, so keep the same zero at LB.
+            statuses[a]=p.phase==RmpPhase::Feasibility && status==SolverAtUpper?SolverAtLower:status;
+        }
+        for(std::size_t i=0;i<source.routes.size();++i) {
+            const int status=source.columnStatus[na+i];
+            if(status!=SolverBasic && status!=SolverAtLower)return false; // Real bounds are [0,+infinity).
+            const auto found=p.columnIds.find(source.routes[i]);
+            if(found==p.columnIds.end()) {if(status==SolverBasic)return false;continue;}
+            statuses[na+found->second]=status;
+        }
+        p.invalidateResult();
+        try {
+            // Whole basis operation; the adapter translates backend encodings.
+            checked(p.owner.solver.setBasis(statuses.data(),source.rowStatus.data()),
+                "restore complete LP basis");
+        } catch(...) {p.usable=false;throw;} // Failed basis writes have no rollback guarantee.
+        return true;
+    }
+
+    std::unique_ptr<DVRP_RmpController> DVRP_RmpController::cloneFor(const BranchContext& context,RmpOptions options,
+                                                                  bool* basisRestored,bool useBasis) const {
+        if(basisRestored)*basisRestored=false;
+        const auto& p=*impl_;p.requireUsable();
+        finite(options.timeLimitSeconds,"timeLimitSeconds");input(options.timeLimitSeconds>=0,"negative LP time limit");
+        const auto child=normalizeBranches(p.stage,context);
+        if(!p.recentOptimal || p.phase!=RmpPhase::Cost || options.ng!=p.options.ng || options.cuts!=p.options.cuts ||
+            !extends(child,p.context))return {};
+        // In ng, a new 1-side adds an equality AND its artificial column. That is
+        // not a same-layout clone and deliberately follows the normal cold path.
+        if(p.options.ng && ngBranchRows(child)!=ngBranchRows(p.context))return {};
+        const auto basis=useBasis?captureBasis():nullptr;
+        auto copy=std::make_unique<Impl>(p,child,std::move(options),Impl::CloneTag{});
+        std::vector<std::size_t> deleted;
+        for(const auto& col:copy->columns) {
+            const bool allowed=copy->options.ng?ngRouteAllowed(col.route,*copy->options.ng,child):routeAllowed(col.route,child);
+            if(!allowed)deleted.push_back(col.id);
+        }
+        copy->removeColumns(deleted);copy->restartFeasibility();
+        auto result=std::unique_ptr<DVRP_RmpController>(new DVRP_RmpController(std::move(copy)));
+        const bool restored=basis && result->restoreBasis(*basis);
+        if(basisRestored)*basisRestored=restored;
+        return result;
+    }
+
+    std::size_t DVRP_RmpController::cleanColumns(const RmpLpResult& lp,double minReducedCost,std::size_t maxRemove) {
+        auto& p=*impl_;p.requireUsable();
+        finite(minReducedCost,"cleanup minimum reduced cost");input(minReducedCost>=0,"negative cleanup reduced cost");
+        input(p.recentOptimal && p.phase==RmpPhase::Cost && lp.status==RmpLpStatus::OptimalRmp && lp.phase==p.phase &&
+            lp.stageId==p.stage.stageId && lp.context==p.context && lp.stamp==p.stamp && lp.modelRevision==p.revision &&
+            lp.ng==p.options.ng && lp.cuts==p.options.cuts && lp.lambda.size()==p.columns.size() &&
+            lp.reducedCosts.size()==p.columns.size() && lp.objective && std::isfinite(*lp.objective) &&
+            lp.artificialSum && std::isfinite(*lp.artificialSum) && *lp.artificialSum>=0 && *lp.artificialSum<=TOLERANCE,
+            "cleanup requires this model's current zero-artificial Cost optimum");
+        if(!maxRemove || p.columns.empty())return 0;
+        const auto basis=captureBasis();if(!basis)return 0;
+        const int na=count(p.artificialRows.size()),nc=count(p.columns.size());
+        std::vector<double> x(nc),rc(nc);
+        double objective=0;
+        checked(p.owner.solver.getX(na,nc,x.data()),"read current cleanup primal");
+        checked(p.owner.solver.getRC(na,nc,rc.data()),"read current cleanup reduced costs");
+        checked(p.owner.solver.getObjVal(&objective),"read current cleanup objective");
+        input(near(objective,*lp.objective),"cleanup snapshot objective changed");
+        std::vector<std::size_t> deleted;deleted.reserve(std::min(maxRemove,p.columns.size()));
+        for(std::size_t i=0;i<p.columns.size();++i) {
+            // Same revision can have another degenerate optimum after solveLp;
+            // never use caller-owned lambda/RC without checking actual solver data.
+            input(std::isfinite(x[i]) && x[i]==lp.lambda[i] && near(rc[i],lp.reducedCosts[i]),
+                "cleanup snapshot does not match current solver values");
+            if(deleted.size()<maxRemove && x[i]==0. && basis->columnStatus[na+i]==SolverAtLower && rc[i]>minReducedCost)
+                deleted.push_back(i);
+        }
+        p.removeColumns(deleted);return deleted.size();
+    }
 
     std::vector<std::size_t> DVRP_RmpController::addRoutes(const std::vector<StageRoute>& routes) {
         auto& p = *impl_; p.requireUsable();
@@ -404,24 +592,32 @@ namespace RouteOpt::Application::DVRP {
             throw std::invalid_argument("LP time limit must be finite and nonnegative");
         auto& p = *impl_;
         const auto begin = std::chrono::steady_clock::now();
-        auto result = p.resultHeader(); p.feasibility.reset();
+        auto result = p.resultHeader(); p.feasibility.reset();p.recentOptimal=false;
         try {
             p.requireUsable();
             checked(p.owner.solver.setEnvTimeLimit(timeLimitSeconds),"LP time limit");
+            // Environments are shared by serial stage models: explicitly reset
+            // BOTH modes, rather than leaving a previous model's dual setting.
+            checked(p.owner.solver.setEnvMethod(p.options.dualSimplex?SOLVER_DUAL_SIMPLEX:SOLVER_AUTOMATIC),"LP method");
             if (p.rows.empty()) {
                 result.status = RmpLpStatus::OptimalRmp;
                 result.message = "Empty RMP: analytic optimum (no solver status)";
             } else {
                 const auto optimizeBegin=std::chrono::steady_clock::now();
                 const int optimizeCode=p.owner.solver.optimize();
+                double iterations{};
+                checked(p.owner.solver.getIterationCount(&iterations),"simplex iteration count");
+                verify(std::isfinite(iterations) && iterations>=0 && iterations<static_cast<double>(std::numeric_limits<std::size_t>::max()),"invalid simplex iteration count");
+                result.dataStatistics.simplexIterations=static_cast<std::size_t>(iterations);
                 result.dataStatistics.optimizeSeconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-optimizeBegin).count();
                 checked(optimizeCode,"LP optimize");
                 int raw = 0; checked(p.owner.solver.getStatus(&raw),"LP status");
                 result.rawStatus = raw; result.status = RmpDetail::classifyLpStatus(raw);
-                result.message = "CPLEX LP status="+std::to_string(raw);
+                result.message = std::string(Solver::backendName())+" LP status="+std::to_string(raw);
             }
             if (result.status == RmpLpStatus::OptimalRmp) {
                 p.readOptimal(result);
+                p.recentOptimal=true;
                 if(p.phase==RmpPhase::Feasibility)
                     p.feasibility=Impl::FeasibilityReceipt{p.revision,*result.artificialSum};
             }
@@ -430,11 +626,11 @@ namespace RouteOpt::Application::DVRP {
                 result.message += "; unexpected auxiliary LP failure, NOT proof of stage infeasibility";
             }
         } catch (const std::bad_alloc&) {
-            p.usable = false; p.feasibility.reset(); throw; // Let the root caller classify resource exhaustion.
+            p.usable = false; p.feasibility.reset();p.recentOptimal=false; throw; // Let the root caller classify resource exhaustion.
         } catch (const std::exception& e) {
             const auto raw = result.rawStatus;
             result = p.resultHeader(); result.rawStatus = raw; result.message = e.what();
-            p.usable = false; p.feasibility.reset();
+            p.usable = false; p.feasibility.reset();p.recentOptimal=false;
         }
         result.dataStatistics.preparedColumns=p.preparedColumns;
         result.dataStatistics.preparedRowEntries=p.preparedRowEntries;
@@ -470,8 +666,8 @@ namespace RouteOpt::Application::DVRP {
             checked(solver.getNumRow(&nr),"inspect rows"); checked(solver.getNumCol(&nc),"inspect columns");
             const int na=count(p.artificialRows.size());
             verify(nr == count(p.rows.size()) && nc == count(p.artificialRows.size()+p.columns.size()),"model dimensions");
-            // Backend-specific inspection stays private; the public header has no CPLEX types.
-            s.continuousLp = CPXgetprobtype(solver.env,solver.model) == CPXPROB_LP;
+            // Public model contracts do not expose native solver types.
+            checked(solver.isContinuousLp(&s.continuousLp),"inspect continuous LP type");
             verify(s.continuousLp,"expected continuous LP");
             s.rhs.resize(nr); s.senses.resize(nr);
             if (nr) { checked(solver.getRhs(0,nr,s.rhs.data()),"inspect RHS"); checked(solver.getSense(0,nr,s.senses.data()),"inspect sense"); }

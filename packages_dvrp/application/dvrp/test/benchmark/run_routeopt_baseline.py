@@ -206,6 +206,8 @@ def assess(log, returncode, reason, stage, reference, case):
         row['errors'].append('Nonzero process exit')
     if reason == 'MonitorError':
         row['errors'].append('Memory monitoring failed')
+    if reason == 'CleanupError':
+        row['errors'].append('Process-tree cleanup requires review')
     if row['errors']:
         row['optimal'] = False
         row['review'] = True
@@ -279,14 +281,30 @@ def check_profile(source_root):
 
 
 def stop_process(process):
-    if process.poll() is None:
-        if os.name == 'nt':
-            subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'],
-                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                           creationflags=subprocess.CREATE_NO_WINDOW, timeout=15)
-        if process.poll() is None:
-            process.kill()
-        process.wait(timeout=15)
+    warnings = []
+    try:
+        if process.poll() is None and os.name == 'nt':
+            try:
+                result = subprocess.run(['taskkill', '/PID', str(process.pid), '/T', '/F'],
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                        creationflags=subprocess.CREATE_NO_WINDOW, timeout=15)
+                if result.returncode and process.poll() is None:
+                    warnings.append('taskkill failed to terminate the process tree')
+            except (OSError, subprocess.TimeoutExpired) as exc:
+                warnings.append('taskkill failed: ' + type(exc).__name__)
+    finally:
+        # Even taskkill timeout, launch failure or interruption must not skip
+        # direct-child termination/reaping. Popen owns the Windows handle.
+        try:
+            if process.poll() is None:
+                try:
+                    process.kill()
+                except OSError:
+                    if process.poll() is None:
+                        raise
+        finally:
+            process.wait(timeout=15)
+    return warnings
 
 
 def logged_command(command, path, cwd):
@@ -423,6 +441,7 @@ def peak_memory(process):
 
 def run_process(command, work, seconds, memory_mib, memory_reader=peak_memory):
     begin, peak, reason = time.perf_counter(), None, None
+    cleanup_warnings = []
     with (work/'stdout.log').open('w', encoding='utf-8') as f, (work/'stderr.log').open('w', encoding='utf-8') as err:
         p = subprocess.Popen(command, cwd=work, stdout=f, stderr=err,
                              creationflags=subprocess.CREATE_NO_WINDOW if os.name == 'nt' else 0)
@@ -446,8 +465,16 @@ def run_process(command, work, seconds, memory_mib, memory_reader=peak_memory):
         except KeyboardInterrupt:
             reason = 'Interrupted'
         finally:
-            stop_process(p)
-    return dict(exit=p.returncode, stopReason=reason, wallSeconds=time.perf_counter()-begin, peakMiB=peak)
+            cleanup_warnings = stop_process(p)
+    # Direct-child recovery does not certify that a failed /T operation cleaned
+    # every descendant. Preserve the warning and require review, not success.
+    previous_reason = reason
+    if cleanup_warnings:
+        reason = 'CleanupError'
+    result = dict(exit=p.returncode, stopReason=reason, wallSeconds=time.perf_counter()-begin, peakMiB=peak)
+    if cleanup_warnings:
+        result.update(cleanupWarnings=cleanup_warnings, requestedStopReason=previous_reason)
+    return result
 
 
 def save_records(out, rows):

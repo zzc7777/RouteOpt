@@ -14,16 +14,69 @@
 namespace RouteOpt {
 #if SOLVER_TYPE == 1
 
+    const char* Solver::backendName() noexcept { return "CPLEX"; }
+
+    int Solver::getBasis(int* columns, int* rows, bool* available) const {
+        *available = false;
+        const int code = CPXgetbase(env, model, columns, rows);
+        if (code == CPXERR_NO_BASIS || code == CPXERR_NO_BASIC_SOLN) return 0;
+        if (code) return code;
+        static_assert(SolverAtLower == CPX_AT_LOWER && SolverBasic == CPX_BASIC
+                      && SolverAtUpper == CPX_AT_UPPER && SolverFree == CPX_FREE_SUPER);
+        *available = true;
+        return 0;
+    }
+
+    int Solver::setBasis(const int* columns, const int* rows) {
+        return CPXcopybase(env, model, columns, rows);
+    }
+
+    int Solver::getIterationCount(double* value) const {
+        *value = static_cast<double>(CPXgetitcnt(env, model));
+        return 0;
+    }
+
+    int Solver::isContinuousLp(bool* value) const {
+        *value = CPXgetprobtype(env, model) == CPXPROB_LP;
+        return 0;
+    }
+
+    int Solver::setWallClock() { return CPXsetintparam(env, CPXPARAM_ClockType, 2); }
+    int Solver::closeEnv() { return env ? CPXcloseCPLEX(&env) : 0; }
+
+    int Solver::getStatusInfo(bool mip, SolverStatusInfo* value) const {
+        int raw{};
+        const int code = getStatus(&raw);
+        if (code) return code;
+        *value = classifyStatus(raw, mip);
+        if (mip && value->hasPrimal) {
+            int count{};
+            const int countCode = getSolCount(&count);
+            if (countCode) return countCode;
+            value->hasPrimal = count > 0;
+        }
+        return 0;
+    }
+
     SolverStatusInfo Solver::classifyStatus(int status, bool mip) {
         if (mip) {
             switch (status) {
                 case CPXMIP_OPTIMAL: return {SolverTermination::Optimal, true};
-                case CPXMIP_OPTIMAL_TOL: return {SolverTermination::Feasible, true};
+                case CPXMIP_OPTIMAL_TOL:
+                case CPXMIP_SOL_LIM:
+                case CPXMIP_FEASIBLE: return {SolverTermination::Feasible, true};
                 case CPXMIP_INFEASIBLE: return {SolverTermination::Infeasible, false};
                 case CPXMIP_TIME_LIM_FEAS:
                 case CPXMIP_DETTIME_LIM_FEAS: return {SolverTermination::TimeLimit, true};
                 case CPXMIP_TIME_LIM_INFEAS:
                 case CPXMIP_DETTIME_LIM_INFEAS: return {SolverTermination::TimeLimit, false};
+                case CPXMIP_NODE_LIM_FEAS:
+                case CPXMIP_MEM_LIM_FEAS: return {SolverTermination::ResourceLimit, true};
+                case CPXMIP_NODE_LIM_INFEAS:
+                case CPXMIP_MEM_LIM_INFEAS: return {SolverTermination::ResourceLimit, false};
+                case CPXMIP_ABORT_FEAS:
+                case CPXMIP_FAIL_FEAS:
+                case CPXMIP_FAIL_FEAS_NO_TREE: return {SolverTermination::Error, true};
                 default: return {SolverTermination::Error, false};
             }
         }
@@ -203,7 +256,7 @@ namespace RouteOpt {
     }
 
     void Solver::freeEnv() {
-        CPXcloseCPLEX(&env);
+        (void)closeEnv();
     }
 
     int Solver::getObjVal(double *const valueP) const {

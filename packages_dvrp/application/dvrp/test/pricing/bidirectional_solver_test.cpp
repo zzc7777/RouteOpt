@@ -4,6 +4,7 @@
 #include "bp_controller.hpp"
 #include "simulation_controller.hpp"
 #include "solver.hpp"
+#include <array>
 #include <iostream>
 #include <fstream>
 #include <sstream>
@@ -155,6 +156,389 @@ void limits() {
         base.nodeCg.pricing.direction=PricingDirection::Forward;audit(s,DVRP_BpController{}.solve(s,base),oracle);
     }
 }
+void capacityAxis() {
+    // Deliberately small, nonrandom integration cases: this supplements the
+    // fixed-dual matrix instead of duplicating another broad random campaign.
+    const std::vector<StageProblem> cases{fractional(),sample()};std::size_t lpChecks=0,bpChecks=0,capacityCalls=0;
+    for(std::size_t instance=0;instance<cases.size();++instance) {
+        const auto& stage=cases[instance];const auto all=enumerateStage(stage);const auto integer=solveFullMip(all);
+        for(auto backend:backends)for(bool relaxed:{false,true}) {
+            StageSolveSession session(stage);std::shared_ptr<const CutState> cuts;
+            if(instance){cuts=session.withRccCuts(allSets(stage));cuts=session.withLmSrcCuts(rank1Specs(stage),cuts);}
+            auto ng=relaxed?makeNgState(session.data(),1):nullptr;
+            BranchContext context{31,BranchStrategy::StartDirectedArc,{}};
+            const auto expected=fullLp(stage,context,ng,cuts);check(expected.has_value(),"integration full LP unexpectedly infeasible");
+            for(auto split:{BidirectionalSplitResource::Time,BidirectionalSplitResource::Capacity}) {
+                RootCgOptions o(backend);o.pricing.direction=PricingDirection::Bidirectional;
+                o.pricing.splitResource=split;o.pricing.bidirectionalBucketBounds=true;o.ng.enabled=relaxed;o.ng.maxAugmentationRounds=0;
+                auto r=DVRP_NodeSolver{}.solve(session,{context,{},ng,cuts},o);
+                check(r.status==RootCgStatus::LpConverged&&r.snapshot&&r.snapshot->bound,r.message);
+                close(*r.snapshot->lp.objective,*expected,"Time/Capacity versus independent full LP");
+                check(r.snapshot->bound->lowerBound<=*expected+1e-7,"capacity LP invalid lower bound");++lpChecks;
+                check(session.resources()->modelsCreated==session.resources()->modelsDestroyed,"capacity LP model leak");
+            }
+            for(auto strategy:{BranchStrategy::StartDirectedArc,BranchStrategy::AggregatedUndirectedEdge})for(auto mode:{CutMode::Off,CutMode::Both})
+            for(auto split:{BidirectionalSplitResource::Capacity,BidirectionalSplitResource::Time}) {
+                BpOptions o(strategy,backend);o.nodeCg.pricing.direction=PricingDirection::Bidirectional;o.nodeCg.pricing.splitResource=split;
+                o.nodeCg.pricing.bidirectionalBucketBounds=true;o.nodeCg.ng.enabled=relaxed;o.nodeCg.ng.initialSize=1;
+                o.nodeCg.cuts.mode=mode;o.nodeCg.cuts.scope=CutScope::EveryNode;
+                o.nodeCg.cuts.rootSchedule.enabled=mode==CutMode::Both; // P1 schedule + P3 axis/bounds integration.
+                auto r=DVRP_BpController{}.solve(stage,o);audit(stage,r,integer,&all);++bpChecks;
+                capacityCalls+=r.pricingStatistics.capacitySplitStarts;
+                if(split==BidirectionalSplitResource::Time)check(!r.pricingStatistics.capacitySplitStarts,"Time BP used capacity axis");
+            }
+        }
+    }
+    check(capacityCalls>0,"end-to-end BP never used capacity split");
+    std::cout<<"capacity_full_lp_checks="<<lpChecks<<" capacity_bp_checks="<<bpChecks<<" capacity_start_calls="<<capacityCalls<<'\n';
+}
+void capacityDynamic(bool restart=false) {
+    const std::vector<std::vector<double>> input{{0,0,0,0,0,1000,0,0},{1,10,0,10,0,900,20,0},{2,12,0,10,0,900,0,5},{3,14,0,10,0,900,0,15}};
+    std::size_t completed=0,stopped=0,externalStages=0;
+    for(auto backend:backends)for(auto split:{BidirectionalSplitResource::Time,BidirectionalSplitResource::Capacity}) {
+        BpOptions o(BranchStrategy::StartDirectedArc,backend);o.nodeCg.pricing.direction=PricingDirection::Bidirectional;
+        o.nodeCg.pricing.splitResource=split;o.nodeCg.pricing.bidirectionalBucketBounds=true;
+        o.nodeCg.ng.enabled=true;o.nodeCg.ng.initialSize=1;o.nodeCg.cuts.mode=CutMode::Both;o.nodeCg.cuts.scope=CutScope::EveryNode;
+        o.nodeCg.cuts.rootSchedule.enabled=true; // Include P1 when checking P3 dynamic execution/stopping.
+        o.nodeCg.earlySupply.restartAfterExact=restart;
+        if(restart){o.nodeCg.earlySupply.maxProductiveSoftLimitRoundsPerLevel=1;
+            o.nodeCg.lightMaxLabels=o.nodeCg.heavyMaxLabels=8;o.nodeCg.lightTimeLimitSeconds=o.nodeCg.heavyTimeLimitSeconds=30;
+            o.nodeCg.pricing.maxNegativeRoutesPerStart=1;}
+        auto run=SimulationDetail::runWithSolver(DynamicController(input,100),o,[&](const StageProblem& stage,const BpOptions& options) {
+            auto result=DVRP_BpController{}.solve(stage,options);audit(stage,result,solveFullMip(enumerateStage(stage)));
+            ++stages;externalStages+=!stage.externalStarts.empty();return result;});
+        check(run.status==SimulationStatus::Completed&&run.stages.size()==3,run.message);
+        auditDynamic(input,100,run);close(run.finalState.cumulativeActualDistance,28);++completed;
+        if(split!=BidirectionalSplitResource::Capacity)continue;
+        for(bool keep:{false,true}) {
+            std::size_t calls=0;
+            auto failure=SimulationDetail::runWithSolver(DynamicController(input,100),o,[&](const StageProblem& stage,const BpOptions& options) {
+                auto result=DVRP_BpController{}.solve(stage,options);audit(stage,result,solveFullMip(enumerateStage(stage)));
+                if(++calls==2) {
+                    // Deterministic hard-timeout status after independently
+                    // verified work; not a claim of a real CPLEX timeout.
+                    result.status=BpStatus::TimeLimit;
+                    if(!keep){result.incumbent.reset();result.upperBound.reset();result.totalUpperBound.reset();result.absoluteGap.reset();result.relativeGap.reset();}
+                }
+                return result;
+            });
+            check(calls==2&&failure.status==SimulationStatus::StoppedTimeLimit&&failure.stoppedBp,"capacity dynamic did not stop at failed second stage");
+            check(failure.stoppedBp->incumbent.has_value()==keep,"timeout witness retention changed");
+            check(failure.stages.size()==2&&failure.stages[0].executed&&!failure.stages[1].executed,"failed stage was partially executed");
+            close(failure.finalState.currentTime,5);close(failure.finalState.cumulativeActualDistance,5);
+            check(failure.finalState.vehicles.size()==1&&failure.finalState.servedCustomerIds.empty(),"failed stage altered executed vehicle history");++stopped;
+        }
+    }
+    check(externalStages>0,"dynamic capacity integration had no external starts");
+    std::cout<<"capacity_dynamic_completed="<<completed<<" stopped_second_stage="<<stopped<<" restart_option="<<restart<<'\n';
+}
+StageProblem visitStage(int kind) {
+    // Same IDs (including customer 3/start 3), different resources. Kind 0
+    // certifies by capacity only, 1 by service time only, and 2 by neither.
+    auto s=sample();s.stageId=91;s.customers={
+        {3,{1,0},1,0,90,0},{5,{2,0},1,0,90,0},
+        {8,{0,1},1,0,90,0},{13,{0,2},1,0,90,0}};
+    s.originStart.remainingCapacity=3;
+    s.externalStarts={{3,StartKind::External,99,{1,0},1,3},
+                      {42,StartKind::External,98,{0,1},2,2}};
+    if(kind) {
+        s.originStart.remainingCapacity=100;s.returnDepot.deadline=45;
+        s.externalStarts[0].remainingCapacity=100;s.externalStarts[1].remainingCapacity=50;
+        for(auto& c:s.customers){c.dueDate=35;c.serviceTime=kind==1?10:0;c.demand=kind==2?0:1;}
+    }
+    return s;
+}
+void auditVisitStatistics(const BpResult& result) {
+    // Independently sum the detailed CG records: do not reuse the production
+    // accumulator, whose missing field would otherwise also fool this check.
+    auto counters=[](const PricingStatistics& s) {
+        return std::array<std::size_t,5>{s.certifiedVisitStarts,s.certifiedVisitBackwardGroups,
+            s.visitComparisonsSkipped,s.forwardReverseVisitDominations,s.backwardReverseVisitDominations};
+    };
+    std::array<std::size_t,5> expected{};
+    for(const auto& node:result.nodes)for(const auto& iteration:node.iterations)if(iteration.pricingStatistics) {
+        const auto values=counters(*iteration.pricingStatistics);
+        for(std::size_t i=0;i<expected.size();++i)expected[i]+=values[i];
+    }
+    check(counters(result.pricingStatistics)==expected,"visit statistics lost between CG iterations and BP summary");
+}
+std::vector<RouteOpt::Cuts::LmSrcSpec> visitCuts(const StageProblem& s,bool arcMemory) {
+    auto specs=rank1Specs(s);
+    if(arcMemory)for(auto& spec:specs) {
+        spec.memoryMode=RouteOpt::Cuts::LmMemoryMode::Arc;spec.memory.clear();
+        for(std::size_t a=0;a<s.customers.size();++a)for(std::size_t b=a+1;b<s.customers.size();++b)
+            if(a+b!=3)spec.arcMemory.emplace_back(s.customers[a].id,s.customers[b].id);
+    }
+    return specs;
+}
+void visitDominance() {
+    check(!PricingOptions{}.resourceCertifiedVisitDominance,"visit certificate silently enabled by default");
+    std::size_t lpChecks=0,bpChecks=0,inherited=0,certStarts[3]{},certGroups[3]{},skipped=0,reverse=0,arcRows=0;
+    auto observe=[&](const PricingStatistics& stats,bool enabled,int kind) {
+        if(!enabled||kind==2)check(!stats.certifiedVisitStarts&&!stats.certifiedVisitBackwardGroups
+            &&!stats.visitComparisonsSkipped&&!stats.forwardReverseVisitDominations&&!stats.backwardReverseVisitDominations,
+            "disabled/unprovable visit dominance published a certificate or skipped comparison");
+        if(enabled){certStarts[kind]+=stats.certifiedVisitStarts;certGroups[kind]+=stats.certifiedVisitBackwardGroups;}
+        skipped+=stats.visitComparisonsSkipped;reverse+=stats.forwardReverseVisitDominations+stats.backwardReverseVisitDominations;
+    };
+    for(int kind=0;kind<3;++kind) {
+        const auto s=visitStage(kind);const auto all=enumerateStage(s);const auto integer=solveFullMip(all);
+        int strategyIndex=0;
+        for(auto strategy:strategies) {
+            for(auto backend:backends)for(auto split:{BidirectionalSplitResource::Time,BidirectionalSplitResource::Capacity}) {
+                const bool arcMemory=(kind+strategyIndex+int(split))%2;
+                const bool share=(kind+strategyIndex)%2;
+                for(bool enabled:{false,true}) {
+                    StageSolveSession session(s);auto cuts=session.withRccCuts(allSets(s));
+                    cuts=session.withLmSrcCuts(visitCuts(s,arcMemory),cuts);
+                    for(const auto& cut:cuts->definitions)if(cut.family==RouteOpt::Cuts::CutFamily::LmSrc) {
+                        check(cut.memoryMode==(arcMemory?RouteOpt::Cuts::LmMemoryMode::Arc:RouteOpt::Cuts::LmMemoryMode::Node),
+                              "visit LP used the wrong cut memory mode");arcRows+=arcMemory;
+                    }
+                    auto ng=makeNgState(session.data(),1);BranchContext context{91,strategy,{}};
+                    RootCgOptions o(backend);o.pricing.direction=PricingDirection::Bidirectional;o.pricing.splitResource=split;
+                    o.pricing.shareBackwardLabels=share;o.pricing.bidirectionalBucketBounds=true;
+                    o.pricing.resourceCertifiedVisitDominance=enabled;o.pricing.maxNegativeRoutesPerStart=4;
+                    o.ng.enabled=true;o.ng.maxAugmentationRounds=0;
+                    auto checkLp=[&](const RootCgResult& r) {
+                        const auto expected=fullLp(s,r.context,r.ng,r.cuts);++lpChecks;
+                        if(expected){check(r.status==RootCgStatus::LpConverged&&r.snapshot&&r.snapshot->bound,r.message);
+                            close(*r.snapshot->lp.objective,*expected,"certified visit versus independent bounded-walk LP");
+                            check(r.snapshot->bound->lowerBound<=*expected+1e-7,"certified visit LP invalid lower bound");}
+                        else check(r.status==RootCgStatus::LpInfeasible,r.message);
+                        for(const auto& iteration:r.iterations)if(iteration.pricingStatistics)observe(*iteration.pricingStatistics,enabled,kind);
+                        inherited+=r.inheritedColumns;
+                        check(session.resources()->modelsCreated==session.resources()->modelsDestroyed,"visit LP model leak");
+                    };
+                    auto parent=DVRP_NodeSolver{}.solve(session,{context,{},ng,cuts},o);checkLp(parent);
+                    check(parent.status==RootCgStatus::LpConverged,"unrestricted visit fixture infeasible");
+                    // Both siblings inherit only real parent route IDs. The
+                    // independent LP includes the appropriate explicit ng row.
+                    for(bool side:{false,true}) {
+                        auto child=context;child.nodeId=92+side;
+                        child.decisions.push_back(ArcDecision{{aggregate(strategy)?-1:0,C(3),C(5)},side});
+                        child=normalizeBranches(s,child);
+                        auto r=DVRP_NodeSolver{}.solve(session,{child,parent.inheritableRoutes,parent.ng,parent.cuts},o);checkLp(r);
+                    }
+                    BpOptions bp(strategy,backend);bp.nodeCg=o;bp.nodeCg.cuts.mode=CutMode::Both;
+                    bp.nodeCg.cuts.scope=CutScope::EveryNode;bp.nodeCg.cuts.lm.memoryMode=
+                        arcMemory?RouteOpt::Cuts::LmMemoryMode::Arc:RouteOpt::Cuts::LmMemoryMode::Node;
+                    bp.inheritParentRoutes=(kind+strategyIndex+int(backend))%2;
+                    const auto result=DVRP_BpController{}.solve(s,bp);audit(s,result,integer,&all);auditVisitStatistics(result);++bpChecks;
+                    observe(result.pricingStatistics,enabled,kind);
+                }
+            }
+            ++strategyIndex;
+        }
+    }
+    // A fractional root without automatic cuts forces the tree to exercise
+    // the inheritParentRoutes switch; a root-integral fixture cannot prove it.
+    auto s=visitStage(0);s.externalStarts.clear();for(auto& c:s.customers)c.location={10,0};
+    const auto all=enumerateStage(s);const auto integer=solveFullMip(all);close(*integer.routeCost,40);
+    std::size_t inheritedBp=0,splitNodes=0;
+    for(auto strategy:strategies)for(auto backend:backends)for(bool inherit:{false,true})for(bool enabled:{false,true}) {
+        BpOptions o(strategy,backend);o.inheritParentRoutes=inherit;o.nodeCg.useHeuristicPricing=false;
+        o.nodeCg.pricing.direction=PricingDirection::Bidirectional;o.nodeCg.pricing.resourceCertifiedVisitDominance=enabled;
+        o.nodeCg.pricing.bidirectionalBucketBounds=true;o.nodeCg.ng.enabled=true;o.nodeCg.ng.initialSize=1;
+        auto r=DVRP_BpController{}.solve(s,o);audit(s,r,integer,&all);auditVisitStatistics(r);++bpChecks;
+        observe(r.pricingStatistics,enabled,0);splitNodes+=r.nodesSplit;
+        if(inherit)inheritedBp+=r.inheritedColumns;else check(!r.inheritedColumns,"disabled parent inheritance used routes");
+    }
+    check(certStarts[0]&&certGroups[0]&&certStarts[1]&&certGroups[1],"capacity/time certificate never reached CG/BP");
+    check(inherited&&inheritedBp&&splitNodes&&arcRows,"visit integration missed inheritance, branching or Arc rows");
+    check(skipped,"certified visit integration never skipped a comparison");
+    std::cout<<"visit_full_lp_checks="<<lpChecks<<" visit_bp_checks="<<bpChecks
+        <<" capacity_start_certificates="<<certStarts[0]<<" time_start_certificates="<<certStarts[1]
+        <<" certified_groups="<<certGroups[0]+certGroups[1]<<" skipped_comparisons="<<skipped
+        <<" reverse_visit_dominations="<<reverse<<" inherited_lp_columns="<<inherited
+        <<" inherited_bp_columns="<<inheritedBp<<'\n';
+}
+void visitDynamic() {
+    const std::vector<std::vector<double>> input{{0,0,0,0,0,1000,0,0},{1,10,0,10,0,900,20,0},
+        {2,12,0,10,0,900,0,5},{3,14,0,10,0,900,0,15}};
+    // Same three-event distance-28 case, but Q=30 makes the late external
+    // start's remaining capacity certify the two-customer continuation.
+    constexpr double capacity=30;std::size_t completed=0,stopped=0,externalStages=0,certified=0;
+    for(auto strategy:strategies)for(auto backend:backends)
+    for(auto split:{BidirectionalSplitResource::Time,BidirectionalSplitResource::Capacity})for(bool enabled:{false,true}) {
+        BpOptions o(strategy,backend);o.nodeCg.useHeuristicPricing=false;
+        o.nodeCg.pricing.direction=PricingDirection::Bidirectional;o.nodeCg.pricing.splitResource=split;
+        o.nodeCg.pricing.shareBackwardLabels=split==BidirectionalSplitResource::Time;
+        o.nodeCg.pricing.bidirectionalBucketBounds=true;o.nodeCg.pricing.resourceCertifiedVisitDominance=enabled;
+        o.inheritParentRoutes=backend==PricingBackend::BucketGraph;
+        o.nodeCg.ng.enabled=true;o.nodeCg.ng.initialSize=1;o.nodeCg.cuts.mode=CutMode::Both;
+        o.nodeCg.cuts.scope=CutScope::EveryNode;o.nodeCg.cuts.rootSchedule.enabled=true;
+        o.nodeCg.cuts.lm.memoryMode=split==BidirectionalSplitResource::Capacity?
+            RouteOpt::Cuts::LmMemoryMode::Arc:RouteOpt::Cuts::LmMemoryMode::Node;
+        auto solve=[&](const StageProblem& stage,const BpOptions& options) {
+            auto r=DVRP_BpController{}.solve(stage,options);audit(stage,r,solveFullMip(enumerateStage(stage)));
+            auditVisitStatistics(r);
+            if(!enabled)check(!r.pricingStatistics.certifiedVisitStarts&&!r.pricingStatistics.certifiedVisitBackwardGroups,
+                              "disabled dynamic visit option used a certificate");
+            if(enabled&&stage.currentTime==15) {
+                // With two demand-10, zero-service customers, origin R=30
+                // cannot certify the strict 3*10>R inequality; external R=20
+                // can. Count only this real continuation stage, not an origin.
+                check(stage.customers.size()==2&&stage.externalStarts.size()==1,"late visit fixture changed");
+                close(stage.originStart.remainingCapacity,30);close(stage.externalStarts.front().remainingCapacity,20);
+                for(const auto& c:stage.customers){close(c.demand,10);close(c.serviceTime,0);}
+                check(r.pricingStatistics.certifiedVisitStarts>0,"late external continuation was not certified");
+                certified+=r.pricingStatistics.certifiedVisitStarts;
+            }
+            externalStages+=!stage.externalStarts.empty();++stages;return r;
+        };
+        auto run=SimulationDetail::runWithSolver(DynamicController(input,capacity),o,solve);
+        check(run.status==SimulationStatus::Completed&&run.stages.size()==3,run.message);
+        auditDynamic(input,capacity,run);close(run.finalState.cumulativeActualDistance,28);++completed;
+        if(split!=BidirectionalSplitResource::Capacity)continue;
+        for(bool keep:{false,true}) {
+            std::size_t calls=0;
+            auto failure=SimulationDetail::runWithSolver(DynamicController(input,capacity),o,
+                [&](const StageProblem& stage,const BpOptions& options) {
+                    auto r=solve(stage,options);
+                    if(++calls==2){r.status=BpStatus::TimeLimit;if(!keep){r.incumbent.reset();r.upperBound.reset();
+                        r.totalUpperBound.reset();r.absoluteGap.reset();r.relativeGap.reset();}}
+                    return r;
+                });
+            check(calls==2&&failure.status==SimulationStatus::StoppedTimeLimit&&failure.stoppedBp,"visit dynamic did not stop");
+            check(failure.stoppedBp->incumbent.has_value()==keep,"visit timeout witness policy changed");
+            check(failure.stages.size()==2&&failure.stages[0].executed&&!failure.stages[1].executed,"failed visit stage executed");
+            close(failure.finalState.currentTime,5);close(failure.finalState.cumulativeActualDistance,5);
+            check(failure.finalState.vehicles.size()==1&&failure.finalState.servedCustomerIds.empty(),"visit failure changed history");
+            ++stopped;
+        }
+    }
+    check(certified&&externalStages,"dynamic visit case never certified an external continuation");
+    std::cout<<"visit_dynamic_completed="<<completed<<" stopped_second_stage="<<stopped
+        <<" certified_starts="<<certified<<" external_stages="<<externalStages<<'\n';
+}
+void auditExactBatch(const StageProblem& stage,const std::vector<RootCgIteration>& iterations,
+                     std::size_t exactCap,std::size_t heuristicCap,bool requireBothPhases=false) {
+    bool feasibility=false,cost=false;
+    for(const auto& iteration:iterations)if(iteration.pricingStatus) {
+        const bool exact=iteration.pricingLevel==PricingLevel::Exact;
+        check(iteration.pricingBatchSize==(exact?exactCap:heuristicCap),"CG supplied the wrong level-specific batch cap");
+        if(!exact) {
+            check(iteration.minimumReducedCosts.empty()&&!iteration.bound,"heuristic batch published exact proof");
+            continue;
+        }
+        if(*iteration.pricingStatus==PricingStatus::Complete) {
+            check(iteration.minimumReducedCosts.size()==stage.externalStarts.size()+1,"large exact batch omitted a start minimum");
+            feasibility|=iteration.phase==RmpPhase::Feasibility;
+            cost|=iteration.phase==RmpPhase::Cost;
+        } else check(iteration.minimumReducedCosts.empty()&&!iteration.bound,"interrupted exact batch published a partial certificate");
+    }
+    if(requireBothPhases)check(feasibility&&cost,"batch fixture did not actually price both Phase-I and Phase-II");
+}
+void exactBatch() {
+    // Four customers and two resource-distinct external starts keep the full
+    // independent walk/elementary universes small. 1000 is the supply CAP,
+    // not an assertion that this fixture contains 1000 distinct negative routes.
+    const auto stage=visitStage(0);const auto all=enumerateStage(stage);const auto integer=solveFullMip(all);
+    std::size_t lpChecks=0,bpChecks=0,phaseOneCalls=0,arcRows=0,stopped=0;
+    for(auto strategy:strategies)for(auto backend:backends)for(bool arcMemory:{false,true}) {
+        std::optional<double> previousLp;
+        for(std::size_t cap:{std::size_t{16},std::size_t{1000}}) {
+            StageSolveSession session(stage);auto cuts=session.withRccCuts(allSets(stage));
+            cuts=session.withLmSrcCuts(visitCuts(stage,arcMemory),cuts);
+            for(const auto& cut:cuts->definitions)if(cut.family==RouteOpt::Cuts::CutFamily::LmSrc) {
+                check(cut.memoryMode==(arcMemory?RouteOpt::Cuts::LmMemoryMode::Arc:RouteOpt::Cuts::LmMemoryMode::Node),
+                      "batch fixture used the wrong lm memory mode");arcRows+=arcMemory;
+            }
+            auto ng=makeNgState(session.data(),1);BranchContext context{111,strategy,{}};
+            context.decisions.push_back(ArcDecision{{aggregate(strategy)?-1:0,C(3),C(5)},arcMemory});
+            context=normalizeBranches(stage,context);
+            RootCgOptions o(backend);o.addInitialRoutes=false;o.useHeuristicPricing=false;
+            o.pricing.direction=PricingDirection::Bidirectional;o.pricing.bidirectionalBucketBounds=true;
+            o.pricing.splitResource=arcMemory?BidirectionalSplitResource::Capacity:BidirectionalSplitResource::Time;
+            o.pricing.shareBackwardLabels=arcMemory;o.pricing.maxNegativeRoutesPerStart=3;
+            o.exactMaxNegativeRoutesPerStart=cap;o.ng.enabled=true;o.ng.maxAugmentationRounds=0;
+            auto r=DVRP_NodeSolver{}.solve(session,{context,{},ng,cuts},o);
+            const auto expected=fullLp(stage,context,r.ng,r.cuts);
+            check(expected&&r.status==RootCgStatus::LpConverged&&r.snapshot&&r.snapshot->bound,r.message);
+            close(*r.snapshot->lp.objective,*expected,"exact batch differs from independent restricted full LP");
+            check(r.snapshot->bound->lowerBound<=*expected+1e-7,"large exact batch produced invalid bound");
+            if(previousLp)close(*r.snapshot->lp.objective,*previousLp,"16/1000 complete LP values differ");
+            previousLp=r.snapshot->lp.objective;auditExactBatch(stage,r.iterations,cap,3,true);
+            for(const auto& iteration:r.iterations)phaseOneCalls+=iteration.pricingStatus&&iteration.phase==RmpPhase::Feasibility;
+            check(session.resources()->modelsCreated==session.resources()->modelsDestroyed,"batch node model leak");++lpChecks;
+
+            BpOptions bp(strategy,backend);bp.nodeCg=o;bp.nodeCg.cuts.mode=CutMode::Both;
+            bp.nodeCg.cuts.scope=CutScope::EveryNode;bp.nodeCg.cuts.rootSchedule.enabled=true;
+            bp.nodeCg.cuts.lm.memoryMode=arcMemory?RouteOpt::Cuts::LmMemoryMode::Arc:RouteOpt::Cuts::LmMemoryMode::Node;
+            const auto result=DVRP_BpController{}.solve(stage,bp);audit(stage,result,integer,&all);++bpChecks;
+            for(const auto& node:result.nodes)auditExactBatch(stage,node.iterations,cap,3);
+        }
+    }
+    // A larger candidate cap never softens the original hard time, label or
+    // graph limits, and failure does not poison a subsequent independent solve.
+    for(auto backend:backends) {
+        RootCgOptions base(backend);base.addInitialRoutes=false;base.pricing.direction=PricingDirection::Bidirectional;
+        base.exactMaxNegativeRoutesPerStart=1000;base.pricing.maxNegativeRoutesPerStart=3;
+        for(int kind=0;kind<3;++kind) {
+            if(kind==2&&backend==PricingBackend::PlainLabeling)continue;
+            auto options=base;
+            if(kind==0)options.pricing.timeLimitSeconds=0;
+            if(kind==1)options.pricing.maxLabels=1;
+            if(kind==2)options.pricing.maxGraphNodes=0;
+            const auto r=DVRP_RootCgController{}.solve(stage,options);
+            check(r.status==(kind==0?RootCgStatus::TimeLimit:RootCgStatus::ResourceLimit),"batch cap bypassed a hard pricing limit");
+            auditExactBatch(stage,r.iterations,1000,3);++stopped;
+            const auto retry=DVRP_RootCgController{}.solve(stage,base);
+            const auto expected=fullLp(stage,{},nullptr,nullptr);
+            check(expected&&retry.status==RootCgStatus::LpConverged&&retry.snapshot&&retry.snapshot->bound,retry.message);
+            close(*retry.snapshot->lp.objective,*expected,"post-limit batch retry disagrees with full LP");
+            auditExactBatch(stage,retry.iterations,1000,3,true);
+        }
+    }
+    check(phaseOneCalls&&arcRows,"batch integration omitted Phase-I or Arc-memory rows");
+    std::cout<<"exact_batch_full_lp_checks="<<lpChecks<<" exact_batch_bp_checks="<<bpChecks
+        <<" phase_one_pricing_calls="<<phaseOneCalls<<" hard_stops_and_retries="<<stopped<<'\n';
+}
+void exactBatchDynamic() {
+    const std::vector<std::vector<double>> input{{0,0,0,0,0,1000,0,0},{1,10,0,10,0,900,20,0},
+        {2,12,0,10,0,900,0,5},{3,14,0,10,0,900,0,15}};
+    constexpr double capacity=30;std::size_t completed=0,stopped=0,externalStages=0;
+    for(auto strategy:strategies)for(auto backend:backends)for(bool arcMemory:{false,true}) {
+        BpOptions o(strategy,backend);o.nodeCg.addInitialRoutes=false;o.nodeCg.useHeuristicPricing=false;
+        o.nodeCg.pricing.direction=PricingDirection::Bidirectional;o.nodeCg.pricing.bidirectionalBucketBounds=true;
+        o.nodeCg.pricing.splitResource=arcMemory?BidirectionalSplitResource::Capacity:BidirectionalSplitResource::Time;
+        o.nodeCg.pricing.shareBackwardLabels=arcMemory;o.nodeCg.pricing.maxNegativeRoutesPerStart=3;
+        o.nodeCg.exactMaxNegativeRoutesPerStart=1000;o.nodeCg.ng.enabled=true;o.nodeCg.ng.initialSize=1;
+        o.nodeCg.cuts.mode=CutMode::Both;o.nodeCg.cuts.scope=CutScope::EveryNode;o.nodeCg.cuts.rootSchedule.enabled=true;
+        o.nodeCg.cuts.lm.memoryMode=arcMemory?RouteOpt::Cuts::LmMemoryMode::Arc:RouteOpt::Cuts::LmMemoryMode::Node;
+        auto solve=[&](const StageProblem& stage,const BpOptions& options) {
+            auto r=DVRP_BpController{}.solve(stage,options);audit(stage,r,solveFullMip(enumerateStage(stage)));
+            for(const auto& node:r.nodes)auditExactBatch(stage,node.iterations,1000,3);
+            externalStages+=!stage.externalStarts.empty();++stages;return r;
+        };
+        const auto run=SimulationDetail::runWithSolver(DynamicController(input,capacity),o,solve);
+        check(run.status==SimulationStatus::Completed&&run.stages.size()==3,run.message);
+        auditDynamic(input,capacity,run);close(run.finalState.cumulativeActualDistance,28);++completed;
+        for(bool keep:{false,true}) {
+            std::size_t calls=0;
+            const auto failure=SimulationDetail::runWithSolver(DynamicController(input,capacity),o,
+                [&](const StageProblem& stage,const BpOptions& options) {
+                    auto r=solve(stage,options);
+                    if(++calls==2) {
+                        // Deterministic post-solve hard-stop injection tests
+                        // dispatch policy; it is NOT a real solver timeout.
+                        r.status=BpStatus::TimeLimit;
+                        if(!keep){r.incumbent.reset();r.upperBound.reset();r.totalUpperBound.reset();r.absoluteGap.reset();r.relativeGap.reset();}
+                    }
+                    return r;
+                });
+            check(calls==2&&failure.status==SimulationStatus::StoppedTimeLimit&&failure.stoppedBp,"large exact batch failed to stop the dynamic loop");
+            check(failure.stoppedBp->incumbent.has_value()==keep,"large-batch timeout witness policy changed");
+            check(failure.stages.size()==2&&failure.stages[0].executed&&!failure.stages[1].executed,"large-batch failed stage was dispatched");
+            close(failure.finalState.currentTime,5);close(failure.finalState.cumulativeActualDistance,5);
+            check(failure.finalState.vehicles.size()==1&&failure.finalState.servedCustomerIds.empty(),"large-batch failure altered execution history");++stopped;
+        }
+    }
+    check(externalStages>0,"large-batch dynamic test had no external starts");
+    std::cout<<"exact_batch_dynamic_completed="<<completed<<" stopped_second_stage="<<stopped
+        <<" external_stage_solves="<<externalStages<<'\n';
+}
 // Real disclosed customers, no complete-route enumeration at this scale.
 // Both stage plans and event-by-event distance are independently replayed.
 int realDynamic(int argc,char** argv) {
@@ -178,4 +562,4 @@ int realDynamic(int argc,char** argv) {
     return 0;
 }
 }
-int main(int argc,char** argv){try{if(argc>1&&std::string(argv[1])=="dynamic-real")return realDynamic(argc,argv);check(argc>=2,"case required");std::string mode=argv[1];if(mode=="random-range"){check(argc==4,"random-range first last");random(std::stoi(argv[2]),std::stoi(argv[3]));}else{check(argc==2,"case required");if(mode=="fixtures")fixtures();else if(mode=="random")random();else if(mode=="dynamic")dynamic();else if(mode=="limits")limits();else if(mode=="restricted")restricted();else throw std::runtime_error("unknown case");}std::cout<<mode<<" passed solves="<<solves<<" backward="<<backward<<" joins="<<joins<<" stages="<<stages<<'\n';return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{if(argc>1&&std::string(argv[1])=="dynamic-real")return realDynamic(argc,argv);check(argc>=2,"case required");std::string mode=argv[1];if(mode=="random-range"){check(argc==4,"random-range first last");random(std::stoi(argv[2]),std::stoi(argv[3]));}else{check(argc==2,"case required");if(mode=="fixtures")fixtures();else if(mode=="random")random();else if(mode=="dynamic")dynamic();else if(mode=="limits")limits();else if(mode=="restricted")restricted();else if(mode=="capacity_axis")capacityAxis();else if(mode=="capacity_dynamic")capacityDynamic();else if(mode=="restart_dynamic")capacityDynamic(true);else if(mode=="visit_dominance")visitDominance();else if(mode=="visit_dynamic")visitDynamic();else if(mode=="exact_batch")exactBatch();else if(mode=="exact_batch_dynamic")exactBatchDynamic();else throw std::runtime_error("unknown case");}std::cout<<mode<<" passed solves="<<solves<<" backward="<<backward<<" joins="<<joins<<" stages="<<stages<<'\n';return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

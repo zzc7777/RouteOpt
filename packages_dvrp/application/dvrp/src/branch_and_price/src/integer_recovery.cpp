@@ -2,6 +2,7 @@
  * src/node/src/rmp_controller.cpp and src/dynamic/src/dynamic_controller.cpp.
  * No solver, pricing search, test enumeration or mutable dynamic state. */
 #include "bp_controller.hpp"
+#include "integer_witness.hpp"
 #include "route_opt_macro.hpp"
 #include <algorithm>
 #include <cmath>
@@ -15,32 +16,7 @@ namespace {
 void require(bool ok,const char* msg) { if (!ok) throw std::invalid_argument(std::string("BP verification: ")+msg); }
 double finite(double x) { require(std::isfinite(x),"nonfinite arithmetic"); return x; }
 bool near(double a,double b) { return std::isfinite(a)&&std::isfinite(b)&&std::abs(a-b)<=TOLERANCE*std::max({1.,std::abs(a),std::abs(b)}); }
-void loc(Location p) { finite(p.x); finite(p.y); }
-double routeCost(const StageProblem& s,const BranchContext& ctx,const StageRoute& r,bool ngWalk=false) {
-    const StartSpec* start=&s.originStart;
-    if (r.startKey) {
-        auto it=std::find_if(s.externalStarts.begin(),s.externalStarts.end(),[&](const auto& k){return k.startKey==r.startKey;});
-        require(it!=s.externalStarts.end(),"unknown start"); start=&*it;
-    }
-    require(r.startKey!=0 || !r.customerSequence.empty(),"empty origin route");
-    std::set<int> seen; double time=start->startTime,load=0,cost=0; auto previous=start->location;
-    for (int id:r.customerSequence) {
-        auto it=std::find_if(s.customers.begin(),s.customers.end(),[&](const auto& c){return c.id==id;});
-        require(it!=s.customers.end()&&(ngWalk||seen.insert(id).second),"unknown/repeated customer");
-        double d=routeOptDistance(previous,it->location);
-        cost=finite(cost+d); load=finite(load+it->demand); time=std::max(finite(time+d),it->readyTime);
-        require(load<=start->remainingCapacity+TOLERANCE && time<=it->dueDate+TOLERANCE,"capacity/time window violation");
-        time=finite(time+it->serviceTime); previous=it->location;
-    }
-    double d=routeOptDistance(previous,s.returnDepot.location); cost=finite(cost+d);
-    require(finite(time+d)<=s.returnDepot.deadline+TOLERANCE,"late return");
-    if(ngWalk) {
-        require(r.customerSequence.size()<=s.customers.size(),"ng visit cap exceeded");
-        auto zero=ctx;zero.decisions.erase(std::remove_if(zero.decisions.begin(),zero.decisions.end(),[](const auto& d){return std::get<ArcDecision>(d).use;}),zero.decisions.end());
-        require(routeAllowed(r,zero),"ng walk violates zero branch");
-    } else require(routeAllowed(r,ctx),"route violates node restrictions");
-    return cost;
-}
+using IntegerWitnessDetail::routeCost;
 bool sameCandidate(const BranchCandidate& a,const BranchCandidate& b) { return a.decision==b.decision && a.flow==b.flow; }
 bool sameSelection(const BranchSelection& a,const BranchSelection& b) {
     if(a.stageId!=b.stageId||a.modelRevision!=b.modelRevision||a.context!=b.context||a.status!=b.status
@@ -50,26 +26,6 @@ bool sameSelection(const BranchSelection& a,const BranchSelection& b) {
 }
 }
 namespace BpDetail {
-void validateStage(const StageProblem& s) {
-    require(s.customers.size()+s.externalStarts.size()<=std::size_t(std::numeric_limits<int>::max()),"row capacity exceeded");
-    require(finite(s.currentTime)>=0 && finite(s.fixedCostAfterTau)>=0 && finite(s.returnDepot.deadline)>=0,"negative stage value");
-    loc(s.returnDepot.location); const auto& o=s.originStart; loc(o.location);
-    require(o.kind==StartKind::Origin&&o.startKey==0&&o.locationCustomerId==0,"invalid origin identity");
-    require(finite(o.startTime)==s.currentTime&&finite(o.remainingCapacity)>0&&std::floor(o.remainingCapacity)==o.remainingCapacity,"invalid origin resources");
-    require(o.location.x==s.returnDepot.location.x&&o.location.y==s.returnDepot.location.y,"origin/return positions differ");
-    std::set<int> customers,starts;
-    for(const auto& c:s.customers) {
-        require(c.id>0&&customers.insert(c.id).second,"invalid customer ID"); loc(c.location);
-        require(finite(c.demand)>=0&&c.demand<=o.remainingCapacity&&std::floor(c.demand)==c.demand,"invalid demand");
-        require(finite(c.readyTime)<=finite(c.dueDate)&&finite(c.serviceTime)>=0,"invalid time resources");
-    }
-    for(const auto& k:s.externalStarts) {
-        require(k.kind==StartKind::External&&k.startKey>0&&starts.insert(k.startKey).second,"invalid external identity"); loc(k.location);
-        require(k.locationCustomerId>0&&!customers.contains(k.locationCustomerId),"invalid external anchor");
-        require(finite(k.startTime)>=s.currentTime&&finite(k.remainingCapacity)>=0&&k.remainingCapacity<=o.remainingCapacity
-                &&std::floor(k.remainingCapacity)==k.remainingCapacity,"invalid external resources");
-    }
-}
 void validateConverged(const StageProblem& s,const RootCgResult& r) {
     require(r.status==RootCgStatus::LpConverged&&r.stageId==s.stageId&&r.snapshot&&r.snapshot->bound,"missing closed node LP");
     require(r.context==normalizeBranches(s,r.context),"noncanonical context");
@@ -83,20 +39,6 @@ void validateConverged(const StageProblem& s,const RootCgResult& r) {
     require(near(b.rmpObjective,*p.objective)&&finite(b.gap)>=0&&finite(b.lowerBound)<=b.rmpObjective
         &&near(b.gap,b.rmpObjective-b.lowerBound),"inconsistent node bound");
 }
-}
-IntegerWitness validateIntegerRoutes(const StageProblem& s,const BranchContext& context,const std::vector<StageRoute>& routes) {
-    BpDetail::validateStage(s); const auto ctx=normalizeBranches(s,context);
-    IntegerWitness w{s.stageId,ctx,routes,0,0}; std::map<int,int> customers,starts;
-    for(const auto& c:s.customers)customers[c.id]=0;
-    for(const auto& k:s.externalStarts)starts[k.startKey]=0;
-    for(const auto& r:routes) {
-        w.routeCost=finite(w.routeCost+routeCost(s,ctx,r));
-        for(int id:r.customerSequence)require(++customers.at(id)==1,"duplicate customer coverage");
-        if(r.startKey)require(++starts.at(r.startKey)==1,"duplicate external coverage");
-    }
-    for(const auto& [id,n]:customers)require(n==1,"missing customer");
-    for(const auto& [id,n]:starts)require(n==1,"missing external continuation");
-    w.totalPlannedCost=finite(w.routeCost+s.fixedCostAfterTau); return w;
 }
 IntegerRecoveryResult recoverIntegerRoutes(const StageProblem& s,const RootCgResult& r,const BranchSelection& selection) {
     IntegerRecoveryResult out;
@@ -167,6 +109,7 @@ const char* bpStatusName(BpStatus s) {
         case BpStatus::Optimal:return "Optimal"; case BpStatus::Infeasible:return "Infeasible";
         case BpStatus::TimeLimit:return "TimeLimit"; case BpStatus::NodeLimit:return "NodeLimit";
         case BpStatus::ResourceLimit:return "ResourceLimit"; case BpStatus::IterationLimit:return "IterationLimit";
+        case BpStatus::CutoffReached:return "CutoffReached";
         case BpStatus::NumericalUnresolved:return "NumericalUnresolved"; default:return "Error";
     }
 }

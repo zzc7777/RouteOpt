@@ -4,7 +4,9 @@
 #include "simulation_controller.hpp"
 #include "cut_dynamic_audit.hpp"
 #include "solver.hpp"
+#include "node_cg_internal.hpp"
 #include <iostream>
+#include <limits>
 using namespace CutTest;
 namespace {
 constexpr CutMode modes[]{CutMode::Off,CutMode::Rcc,CutMode::LmSrc,CutMode::Both};
@@ -110,6 +112,8 @@ void inheritance() {
     std::size_t inheritedNodes=0,childUpdates=0;
     for(auto strategy:strategies)for(auto backend:backends)for(auto scope:{CutScope::RootOnly,CutScope::EveryNode})for(bool ng:{false,true}) {
         BpOptions o(strategy,backend);o.nodeCg.cuts.mode=CutMode::LmSrc;o.nodeCg.cuts.scope=scope;
+        // This legacy test asserts append-only memory inheritance; A02 has separate lifecycle tests.
+        o.nodeCg.cuts.management.enabled=false;
         o.nodeCg.cuts.maxRounds=1;o.nodeCg.cuts.maxUpdatesPerRound=1;o.nodeCg.ng.enabled=ng;o.nodeCg.ng.initialSize=1;
         auto r=DVRP_BpController{}.solve(s,o);verified(s,r,expected);
         for(const auto& n:r.nodes)if(n.parentId && n.cgStatus) {
@@ -241,6 +245,71 @@ void dynamic() {
         close(replay.state().cumulativeActualDistance,run.finalState.cumulativeActualDistance);
     }
 }
+void rootSchedule() {
+    const auto stage=fractional();const auto oracle=solveFullMip(enumerateStage(stage));
+    std::size_t checked=0;
+    for(auto strategy:strategies)for(auto backend:backends)for(bool ng:{false,true}) {
+        BpOptions o(strategy,backend);o.nodeCg.cuts.mode=CutMode::Both;o.nodeCg.cuts.scope=CutScope::EveryNode;
+        o.nodeCg.ng.enabled=ng;o.nodeCg.ng.initialSize=1;
+        o.nodeCg.cuts.rootSchedule.enabled=true;o.nodeCg.cuts.rootSchedule.maxLmStatesPerCustomer=2;
+        auto r=DVRP_BpController{}.solve(stage,o);verified(stage,r,oracle);
+        check(r.nodes.front().cutStatistics.rootScheduleUsed,"root profile not connected");
+        check(r.nodes.front().cutStatistics.rounds>0,"root profile never submitted a cut");
+        for(const auto& node:r.nodes) {
+            if(node.depth)check(!node.cutStatistics.rootScheduleUsed,"root profile leaked to descendant");
+            for(const auto& rec:node.cutRounds) {
+                check(rec.work==rec.planningWork+rec.discoveryWork+rec.commitWork,"root profile work ledger");
+                if(rec.updates){check(rec.boundBefore && rec.boundAfter && rec.repricingSeconds,"missing closed repricing observation");
+                    check(*rec.boundAfter<=*oracle.routeCost+1e-6,"cut telemetry is not a valid bound");}
+                if(rec.family==RouteOpt::Cuts::CutFamily::LmSrc && rec.updates)
+                    check(rec.commitWork<=rec.commitReserve,"state quota commit reserve too small");
+            }
+        }
+        ++checked;
+    }
+    // Deterministic policy stops affect cut strengthening, never LP proof status.
+    for(int kind=0;kind<3;++kind) {
+        RootCgOptions o(PricingBackend::PlainLabeling);o.cuts.mode=CutMode::LmSrc;
+        auto& p=o.cuts.rootSchedule;p.enabled=true;p.minimumRounds=1;p.stagnantRounds=1;
+        CutStopReason reason=CutStopReason::None;
+        if(kind==0){p.maxRounds=1;reason=CutStopReason::RoundLimit;}
+        if(kind==1){p.maxWorkPerNode=0;reason=CutStopReason::WorkLimit;}
+        if(kind==2){p.maxUpdatesPerRound=0;reason=CutStopReason::UpdatesDisabled;}
+        auto r=DVRP_RootCgController{}.solve(stage,o);
+        check(r.status==RootCgStatus::LpConverged && r.snapshot && r.snapshot->bound,r.message);
+        check(r.cutStatistics.stopReason==reason,"wrong root cut stop reason");
+        check(r.snapshot->bound->lowerBound<=*oracle.routeCost+1e-6,"stopped schedule invalidates lower bound");
+    }
+    // Replay an actually closed cut snapshot to isolate scheduling from finding
+    // an integer solution. No fabricated LP values or cut coefficients.
+    StageSolveSession session(stage);NodeState root{{0,BranchStrategy::StartDirectedArc,{}}};
+    RootCgOptions first(PricingBackend::PlainLabeling);first.cuts.mode=CutMode::LmSrc;first.cuts.maxRounds=1;
+    const auto completed=DVRP_NodeSolver{}.solve(session,root,first);
+    check(completed.status==RootCgStatus::LpConverged && completed.incumbent,"policy snapshot did not close");
+    for(int kind=0;kind<4;++kind) {
+        auto result=completed;auto o=first.cuts;o.rootSchedule.enabled=true;
+        auto& p=o.rootSchedule;p.minimumRounds=1;p.stagnantRounds=1;
+        double abs=1e-6,rel=1e-8;CutStopReason expected=CutStopReason::IntegerGapClosed;
+        if(kind==0){result.incumbent.reset();p.minimumRelativeGain=1;expected=CutStopReason::BoundTailOff;}
+        if(kind==1){result.incumbent.reset();p.maxRepricingSeconds=0;expected=CutStopReason::RepricingCost;}
+        if(kind==3){abs=rel=0;p.minimumRelativeGain=1;expected=CutStopReason::BoundTailOff;
+            check(result.snapshot->bound->lowerBound<result.incumbent->routeCost,"zero-tolerance fixture lacks a rounding guard");}
+        auto next=NodeCgDetail::nextCuts(session,result.snapshot->lp,result.snapshot->columns,o,
+            NodeCgDetail::Clock::now()+std::chrono::seconds(30),result,abs,rel);
+        check(!next && result.cutStatistics.stopReason==expected,"tail-off/verified integer/tolerance policy mismatch");
+        check(result.snapshot->bound->lowerBound==completed.snapshot->bound->lowerBound,"scheduler modified proof");
+    }
+    RootCgOptions bad(PricingBackend::PlainLabeling);bad.cuts.mode=CutMode::Both;bad.cuts.rootSchedule.enabled=true;
+    bad.cuts.rootSchedule.minimumRelativeGain=std::numeric_limits<double>::quiet_NaN();
+    check(DVRP_RootCgController{}.solve(stage,bad).status==RootCgStatus::Error,"invalid root policy accepted");
+    // Legacy explicitly remains identical with root options present but disabled.
+    RootCgOptions legacy(PricingBackend::PlainLabeling);legacy.cuts.mode=CutMode::Both;
+    auto a=DVRP_RootCgController{}.solve(stage,legacy);legacy.cuts.rootSchedule.maxRounds=0;
+    auto b=DVRP_RootCgController{}.solve(stage,legacy);
+    check(a.status==b.status && a.cutStatistics.work==b.cutStatistics.work && a.cutStatistics.rounds==b.cutStatistics.rounds,"disabled profile changed legacy work");
+    close(*a.snapshot->lp.objective,*b.snapshot->lp.objective);
+    std::cout<<"root_schedule_bp_checks="<<checked<<" stop_checks=7\n";
+}
 void stoppedDynamic() {
     std::vector<std::vector<double>> data{{0,0,0,0,0,1000,0,0},{1,10,0,1,0,900,20,0},{2,10,0,1,0,900,20,0},{3,10,0,1,0,900,20,0},{4,12,0,1,0,900,0,5}};
     BpOptions o(BranchStrategy::StartDirectedArc,PricingBackend::PlainLabeling);o.nodeCg.cuts.mode=CutMode::LmSrc;
@@ -282,6 +351,6 @@ int dynamicPerformance(int argc,char** argv) {
 }
 }
 int main(int argc,char** argv){try{if(argc>1&&std::string(argv[1])=="performance-dynamic")return dynamicPerformance(argc,argv);check(argc==2,"case required");std::string name=argv[1];
-    if(name=="fixtures")fixtures();else if(name=="random")random();else if(name=="boundaries")boundaries();else if(name=="limits")limits();else if(name=="dynamic")dynamic();else if(name=="inheritance")inheritance();else if(name=="stopped_dynamic")stoppedDynamic();else if(name=="budget")budgetScheduling();else throw std::runtime_error("unknown case");
+    if(name=="fixtures")fixtures();else if(name=="random")random();else if(name=="boundaries")boundaries();else if(name=="limits")limits();else if(name=="dynamic")dynamic();else if(name=="inheritance")inheritance();else if(name=="stopped_dynamic")stoppedDynamic();else if(name=="budget")budgetScheduling();else if(name=="root_schedule")rootSchedule();else throw std::runtime_error("unknown case");
     std::cout<<"PASS "<<name<<" bp_calls="<<bpCalls<<" cut_rounds="<<submitted<<" inherited="<<inherited<<" ng_changes="<<ngChanges<<" high_cuts="<<highCuts<<" weighted_cuts="<<weightedCuts<<'\n';return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

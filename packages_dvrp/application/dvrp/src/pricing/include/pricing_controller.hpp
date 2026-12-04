@@ -9,8 +9,14 @@
 namespace RouteOpt::Application::DVRP {
     enum class PricingBackend { PlainLabeling, BucketGraph };
     enum class PricingDirection { Forward, Bidirectional };
+    enum class BidirectionalSplitResource { Time, Capacity };
     enum class PricingLevel { Light, Heavy, Exact };
     enum class PricingStatus { Complete, TimeLimit, ResourceLimit, Error, HeuristicFinished, HeuristicLimit };
+    struct SafeArcOptions {
+        bool enabled{false}; // Cost/Exact bucket search only; full-domain certificate or full-graph retry.
+        bool jumpArcs{true};
+        std::size_t maxWork{10000000}; // Optional preprocessing quota; exhaustion abandons the whole filter.
+    };
     struct PricingOptions {
         PricingBackend backend{PricingBackend::PlainLabeling};
         double timeLimitSeconds{60}; // ALL starts together, including graph construction.
@@ -21,13 +27,21 @@ namespace RouteOpt::Application::DVRP {
         std::size_t maxGraphNodes{100000};
         std::size_t maxGraphArcs{5000000}; // Successor + dependency/transpose adjacency entries.
         PricingLevel level{PricingLevel::Exact};
-        PricingDirection direction{PricingDirection::Forward}; // Exact only; heuristics stay forward.
+        PricingDirection direction{PricingDirection::Forward};
+        bool bidirectionalHeuristics{false}; // Cost LIGHT/HEAVY only; Phase-I remains forward.
         bool shareBackwardLabels{true};
+        BidirectionalSplitResource splitResource{BidirectionalSplitResource::Time}; // Exact bidirectional frontier only; buckets stay time-based.
         double meetingFraction{0.5};
         bool balanceBidirectional{true};
+        bool bidirectionalBucketBounds{false}; // Reuse completed backward buckets; Exact/bidirectional/bucket only.
+        bool resourceCertifiedVisitDominance{false}; // Exact/ng only: omit visits comparison after a resource certificate; retain every length guard.
         double heuristicTimeLimitSeconds{0.25}; // Soft elapsed-call quota checked during search; recovery uses hard deadline.
         std::size_t heuristicMaxLabels{5000}; // Per start. Exact ignores both soft quotas.
+        bool heuristicEarlySupply{false}; // Heuristics may stop a start after collecting a negative-route batch; never a certificate.
+        SafeArcOptions safeArcs;
+        std::optional<double> incumbentRouteCost; // CG supplies an independently verified STAGE UB, excluding fixed cost.
     };
+    PricingDirection effectivePricingDirection(RmpPhase,const PricingOptions&);
     struct PricedRoute {
         StageRoute route;
         double cost{}, reducedCost{};
@@ -43,11 +57,24 @@ namespace RouteOpt::Application::DVRP {
         std::size_t peakRetainedLabels{}, bucketNodes{}, bucketArcs{}, dependencyArcs{};
         std::size_t sccPasses{}, crossBinExtensions{}, crossBinDominated{};
         std::size_t graphBuilds{}, graphCacheHits{};
+        std::size_t heuristicBatchStops{}; // Completed negative batch ended this start's heuristic search early.
+        std::size_t heuristicBackwardSoftStops{}, heuristicForwardSoftStops{}, heuristicJoinSoftStops{};
+        std::size_t heuristicPartialBackwardGroups{}, heuristicJoinedNegativeCandidates{};
         double graphBuildSeconds{}, searchSeconds{};
         std::size_t forwardLabels{}, backwardLabels{}, backwardGroups{}, backwardReuseStarts{};
         std::size_t joinChecks{}, feasibleJoins{};
+        std::size_t joinDuplicateCandidates{}; // Eligible pairs already represented by a retained ordered route.
+        std::size_t heuristicRcDuplicateCandidates{}; // Heuristic supply diversity only; never EXACT pruning.
+        std::size_t joinBucketBoundChecks{}, joinBucketBoundSkips{}, joinSuffixBoundSkips{}, backwardIndexReuses{};
+        std::size_t capacitySplitStarts{}, capacityFrontierStops{}; // Stops count customer-extension attempts from a crossed prefix.
+        std::size_t certifiedVisitStarts{}, certifiedVisitBackwardGroups{}, visitComparisonsSkipped{};
+        std::size_t forwardReverseVisitDominations{}, backwardReverseVisitDominations{}; // Successful dominance with a.visits > b.visits, not just attempted checks.
         double forwardSeconds{}, backwardSeconds{}, joinSeconds{}, meetingPoint{};
+        std::size_t safeArcBuilds{}, safeArcWork{}, safeArcsRemoved{}, safeArcJumps{};
+        std::size_t safeArcFallbacks{}, safeArcCertificates{}, safeArcSoftStops{};
+        double safeArcSeconds{};
     };
+    void accumulatePricingStatistics(PricingStatistics&,const PricingStatistics&);
     struct PricingResult {
         std::size_t stageId{}, modelRevision{};
         RmpPhase phase{RmpPhase::Feasibility};
@@ -65,6 +92,7 @@ namespace RouteOpt::Application::DVRP {
         PricingLevel level{PricingLevel::Exact}; // Only Complete + Exact may carry starts/minima.
         PricingDirection direction{PricingDirection::Forward}; // Actual search direction.
         std::shared_ptr<const CutState> cuts;
+        bool heuristicOnly{}; // Preserved from input; cannot carry a closure certificate.
     };
     class DVRP_PricingController {
     public:

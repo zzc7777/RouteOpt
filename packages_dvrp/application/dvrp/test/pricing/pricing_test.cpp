@@ -298,11 +298,12 @@ namespace {
             options.maxNegativeRoutesPerStart=1;auto single=pricing.price(d,options);
             // compare() checks the minimum against an independently enumerated route universe.
             auto oracle=compare(s,d,backend,3);same(single,oracle);
-            options.maxNegativeRoutesPerStart=16;auto batch=pricing.price(d,options);same(single,batch);
+            for(std::size_t limit:{16u,1000u}) {
+            options.maxNegativeRoutesPerStart=limit;auto batch=pricing.price(d,options);same(single,batch);
             std::set<std::pair<int,std::vector<int>>> unique;std::map<int,int> counts;
             const auto all=enumerateStage(s);
             for(const auto& c:batch.candidates){check(unique.emplace(c.route.startKey,c.route.customerSequence).second,"duplicate batch route");
-                check(++counts[c.route.startKey]<=16,"batch overflow");
+                check(std::size_t(++counts[c.route.startKey])<=limit,"batch overflow");
                 sawMultiple|=counts[c.route.startKey]>1;
                 auto it=std::find_if(all.routes().begin(),all.routes().end(),[&](const auto& r){return r.route.startKey==c.route.startKey&&r.route.customerSequence==c.route.customerSequence;});
                 check(it!=all.routes().end(),"batch route infeasible");double rc=phase==RmpPhase::Cost?it->cost:0;
@@ -312,6 +313,7 @@ namespace {
             for(const auto& c:single.candidates)check(unique.contains({c.route.startKey,c.route.customerSequence}),"lost best witness");
             options.cacheBucketGraph=false;auto fresh=pricing.price(d,options);same(batch,fresh);options.cacheBucketGraph=true;
             if(backend==PricingBackend::PlainLabeling)check(batch.statistics.graphBuilds==0 && batch.statistics.graphCacheHits==0,"plain graph allocation");
+            }
         }
         check(sawMultiple,"batch option never returned multiple routes");
         options.maxNegativeRoutesPerStart=0;check(pricing.price(d,options).status==PricingStatus::Error,"zero batch accepted");
