@@ -6,7 +6,7 @@
 
 **核心结论：固定一个 DVRP 阶段后，其 SRC 就是标准 SRC 构造在该阶段客户覆盖矩阵上的直接应用，并非一种新的割。保留路线起点身份后，两者的系数定义、右端及取整证明完全一致。**
 
-这里的“一致”指割的数学构造，不表示单车场与 DVRP 的路线集合、完整可行域、对偶数值或最优目标相同。本文以 [v4 模型](<../模型/DVRP 集合划分模型.md>) 为依据，只保留核心证明及必要推论；逐项解释见[详细稿](DVRP中SRC与lm-SRC的适配与正确性.md)，不讨论具体软件的车辆数约束。
+这里的“一致”指割的数学构造，不表示单车场与 DVRP 的路线集合、完整可行域、对偶数值或最优目标相同。本文以 [v4 模型](<DVRP 集合划分模型.md>) 为依据，只保留核心证明及必要推论，不讨论具体软件的车辆数约束。
 
 ## 1. 标准 SRC：作为比较基准
 
@@ -172,4 +172,4 @@ DVRP 只需额外明确：记忆集只包含当前待规划客户；承诺客户
 
 本稿以 v4 的 elementary 路线说明。若用于 ng 松弛，客户系数应按访问次数计算，割的取整与弱化证明仍成立；但支配须改用 ng 记忆和相应资源条件，不能直接把 $V$ 的包含关系原样照搬。结论限于固定阶段的前向标签和节点记忆，不代表跨阶段割、双向拼接或弧记忆已得到证明。
 
-参考：[Jepsen et al. (2008) §3、§4.1](<../../../paper/Jepsen 等 - 2008 - Subset-Row Inequalities Applied to the Vehicle-Routing Problem with Time Windows.pdf/full.md>)；[Pecin et al. (2017) §3 式 (13)/(14)、Algorithm 1](<../../../paper/Pecin 等 - 2017 - Improved branch-cut-and-price for capacitated vehicle routing.pdf/full.md>)。本文的多起点适配论证基于 v4，不是上述论文直接研究该动态模型的结论。
+参考：[Jepsen et al. (2008) §3、§4.1](<../../../../paper/Jepsen 等 - 2008 - Subset-Row Inequalities Applied to the Vehicle-Routing Problem with Time Windows.pdf/full.md>)；[Pecin et al. (2017) §3 式 (13)/(14)、Algorithm 1](<../../../../paper/Pecin 等 - 2017 - Improved branch-cut-and-price for capacitated vehicle routing.pdf/full.md>)。本文的多起点适配论证基于 v4，不是上述论文直接研究该动态模型的结论。

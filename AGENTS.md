@@ -1,10 +1,10 @@
 # RouteOpt DVRP 开发约定（v4 对齐版）
 
-> 最后更新：2026-12-04
+> 最后更新：2026-12-07
 
 > 本文件是 `dvrp` 分支的项目上下文，记录当前代码事实、模型语义、参考实现和待确认边界。除非另有说明，本文中的路径均相对于仓库根目录。
 >
-> `reference/docs/研究/模型/DVRP 集合划分模型.md` 是 DVRP 业务语义和阶段模型的最高依据。Java reference 只用于理解旧实现和构造对照测试；当 Java 行为、旧需求文档或旧代码与 v4 冲突时，以 v4 为准，并在差异测试中明确记录。
+> `reference/docs/研究/模型和割平面/分起点路径索引建模/DVRP 集合划分模型.md` 是 DVRP 业务语义和阶段模型的最高依据。Java reference 只用于理解旧实现和构造对照测试；当 Java 行为、旧需求文档或旧代码与 v4 冲突时，以 v4 为准，并在差异测试中明确记录。
 
 ## 目标与范围
 
@@ -16,7 +16,7 @@
 4. 运行到下一个动态事件，再更新状态并重复求解；
 5. 汇总各阶段实际已经行驶的距离。
 
-当前只允许在 `dvrp` 分支上开发。`reference/dvrp` 是 Java 参考实现和测试材料，不应被当作 C++ 生产代码直接编译或改写；`reference/docs/研究/模型/DVRP 集合划分模型.md` 是当前模型依据。
+当前只允许在 `dvrp` 分支上开发。`reference/dvrp` 是 Java 参考实现和测试材料，不应被当作 C++ 生产代码直接编译或改写；`reference/docs/研究/模型和割平面/分起点路径索引建模/DVRP 集合划分模型.md` 是当前模型依据。
 
 ## 用户确认的硬性要求
 
@@ -52,7 +52,7 @@ DVRP 实例放在 `packages_dvrp/application/dvrp/instance/`，与 `packages/app
 
 ## 参考材料
 
-- 数学模型：`reference/docs/研究/模型/DVRP 集合划分模型.md`
+- 数学模型：`reference/docs/研究/模型和割平面/分起点路径索引建模/DVRP 集合划分模型.md`
 - 动态状态实现与边界：`reference/docs/实现说明/DVRP动态状态与事件推进模块.md`（已完成需求已合并到该说明）
 - Java 动态外层：`reference/dvrp/src/main/java/org/zzc/bpcsolver/algorithm/DVRPDynamicSolver.java`
 - Java 状态更新：`reference/dvrp/src/main/java/org/zzc/bpcsolver/problem/update/DynamicStateUpdater.java`
