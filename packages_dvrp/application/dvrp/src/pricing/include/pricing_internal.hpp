@@ -62,7 +62,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
     // Round-local sufficient certificate for the existing ng length limit. For
     // shared backward labels use the whole group's max capacity/min start time.
     // Does not change the route domain or any extension/join/recovery guard.
-    bool resourceCertifiesVisitLimit(const PreparedStage&,double maxCapacity,double earliestStart,const Budget&);
+    bool resourceCertifiesVisitLimit(const PreparedStage&,double maxCapacity,double earliestStart,const Budget&,bool relaxCapacity=false);
     // Numeric contributions belong to ONE pricing invocation, never to the graph cache.
     struct RoundCosts {
         std::vector<double> customers, rcc;
@@ -128,6 +128,9 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         double bestRc{INF}, bestCost{};
         struct FinishedLabel { std::size_t id; double cost, rc; };
         std::vector<FinishedLabel> negativeLabels;
+        double negativeThreshold{RC_TOLERANCE};
+        struct Crossing {std::size_t parent;int next;}; // Resources/cost are read from the prefix and immutable graph.
+        std::vector<Crossing> frontier;
         std::size_t completedNegativeRoutes{}; // This start/call only; no exact-search stopping rule.
         std::vector<double> lmPenalties;
         std::vector<int> lmDenominators;
@@ -152,6 +155,10 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         double arc(int from, int to) const;
         double branchDual(int from,int to) const;
         double cutDual(int from,int to) const;
+        double customerDual(int j) const {
+            const auto found=duals.capacityDuals.find(start.startKey);
+            return costs.customers[j]+(found==duals.capacityDuals.end()?0.:found->second*data.stage.customers[j-1].demand);
+        }
         std::optional<double> filteredDeparture(int from,int to,double time);
         std::optional<Label> extend(std::size_t parent, int customer);
         bool dominates(const Label& a, const Label& b);

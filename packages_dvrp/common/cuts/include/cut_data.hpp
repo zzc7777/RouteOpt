@@ -21,6 +21,7 @@ struct CutDefinition {
     std::vector<int> multipliers; // Empty means unit weights; otherwise aligned with customers.
     LmMemoryMode memoryMode{LmMemoryMode::Node};
     std::vector<std::pair<int,int>> arcMemory; // Arc mode: sorted unique undirected edges u<=v; memory is empty.
+    bool requiredForFeasibility{false}; // Lazy capacity repair: never retire this row.
 };
 struct CutColumnView { std::span<const int> customers; double weight{}; };
 // Partial means a SOFT work limit with fully verified candidates, never a completeness proof.

@@ -130,7 +130,7 @@ $$\boxed{\bar c_r<U-L+\delta.}$$
 | CPLEX Release | 49/49，16.80秒 | `closure-cplex.log` |
 | Gurobi Release | 49/49，22.44秒 | `closure-gurobi-02.log` |
 
-包含枚举6项、ng调度5项，以及分层定价/CG、对偶稳定化、列池MIP和配置回归；不是全量回归。成熟列池的 `final_mip` 扩展检查覆盖单槽预留、关闭枚举、零节点/阶段额度、未闭合节点、cutoff先剪枝，以及有限池资源失败不能替代完整枚举证明。完整当前记录统一见[性能报告§11.5](C:/Users/zczhang/Documents/Codex/2026-07-16/zhengzhong-you-routeopt-https-github-com/Cpp/RouteOpt/reference/docs/实现说明/DVRP性能主链对齐验证与速度结果.md#115-成熟池调用修复与双后端专项)。
+包含枚举6项、ng调度5项，以及分层定价/CG、对偶稳定化、列池MIP和配置回归；不是全量回归。成熟列池的 `final_mip` 扩展检查覆盖单槽预留、关闭枚举、零节点/阶段额度、未闭合节点、cutoff先剪枝，以及有限池资源失败不能替代完整枚举证明。完整当前记录统一见[性能报告§11.5](C:/Users/zczhang/Documents/Codex/2026-07-16/zhengzhong-you-routeopt-https-github-com/Cpp/RouteOpt/reference/docs/结果/DVRP性能主链对齐验证与速度结果.md#115-成熟池调用修复与双后端专项)。
 
 枚举随机组固定种子 `20261203`，与独立全集 MIP 比较96次，其中64组同时开启枚举与 adaptive ng；不表示每组都实际触发缩减或枚举。新增 RF 限制已通过。LP30/IP40手工组实际经完整枚举和 MIP 关闭节点，标签中断组继续普通 BP。
 
@@ -140,4 +140,4 @@ $$\boxed{\bar c_r<U-L+\delta.}$$
 
 Debug/ASAN及全量回归尚未重跑。功能接通和小实例正确性证据不代表性能已接近原版，成熟池调度的性能效果也不由上述专项耗时推出。
 
-此前四例30秒组合筛查见[性能报告§11](C:/Users/zczhang/Documents/Codex/2026-07-16/zhengzhong-you-routeopt-https-github-com/Cpp/RouteOpt/reference/docs/实现说明/DVRP性能主链对齐验证与速度结果.md#11-恢复后的组件增量与四例30秒筛查2026-12-03)。那8次运行中枚举调用均为0，既不是成熟列池新调度的测试，也不能证明A07在大实例上的速度收益。
+此前四例30秒组合筛查见[性能报告§11](C:/Users/zczhang/Documents/Codex/2026-07-16/zhengzhong-you-routeopt-https-github-com/Cpp/RouteOpt/reference/docs/结果/DVRP性能主链对齐验证与速度结果.md#11-恢复后的组件增量与四例30秒筛查2026-12-03)。那8次运行中枚举调用均为0，既不是成熟列池新调度的测试，也不能证明A07在大实例上的速度收益。

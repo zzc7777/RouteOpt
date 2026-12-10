@@ -49,9 +49,16 @@ void baseline() {
     auto candidate=expected;
     candidate.nodeCg.cuts.rootSchedule.enabled=true;
     candidate.nodeCg.pricing.bidirectionalBucketBounds=true;
+    candidate.nodeCg.routeoptSchedule=candidate.nodeCg.softBox=candidate.nodeCg.rmp.relaxCapacity=true;
+    candidate.nodeCg.routeoptColumnLifecycle=true;
+    candidate.nodeCg.pricing.routeoptSupply=candidate.nodeCg.pricing.frontierJoins=true;
+    candidate.nodeCg.pricing.bidirectionalHeuristics=candidate.nodeCg.pricing.resourceCertifiedVisitDominance=true;
+    candidate.nodeCg.pricing.maxNegativeRoutesPerStart=30;candidate.nodeCg.exactMaxNegativeRoutesPerStart=1000;
+    candidate.nodeCg.lightMaxLabels=candidate.nodeCg.heavyMaxLabels=candidate.nodeCg.pricing.maxLabels;
+    candidate.nodeCg.lightTimeLimitSeconds=candidate.nodeCg.heavyTimeLimitSeconds=1e30;
     check(solverOptionFields(aligned.options)==solverOptionFields(candidate),"aligned differs from selected global candidate");
     check(!aligned.options.nodeCg.earlySupply.restartAfterExact &&
-          !aligned.options.nodeCg.pricing.resourceCertifiedVisitDominance &&
+          aligned.options.nodeCg.pricing.resourceCertifiedVisitDominance &&
           aligned.options.nodeCg.pricing.splitResource==BidirectionalSplitResource::Time,
           "mixed ablations enabled without evidence");
     const auto overridden=parse({"file.txt","--stage-seconds","25","--profile","baseline","--lp-seconds","4"});
@@ -61,7 +68,7 @@ void baseline() {
 }
 void overrides() {
     const auto a=parse({"--pricing","plain","file.txt","--profile","aligned","--stage-seconds","9",
-        "--stabilization","on","--pool-mip","on","--safe-arcs","on","--branch-testing","history",
+        "--stabilization","on","--softbox","off","--resource-mode","full","--pool-mip","on","--safe-arcs","on","--branch-testing","history",
         "--lp-reuse","basis","--lm-memory","arc","--shrink-memory","on","--batch-size","7","--search-cutoff","42.1"});
     const auto& o=a.profile.options;
     check(o.nodeCg.pricing.backend==PricingBackend::PlainLabeling && o.nodeCg.stabilization.enabled

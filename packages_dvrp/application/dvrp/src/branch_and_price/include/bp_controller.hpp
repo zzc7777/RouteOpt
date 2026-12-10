@@ -82,6 +82,7 @@ struct BpResult {
     PricingStatistics pricingStatistics;
     SolverResourceStatistics solverResources;
     std::size_t inheritedColumns{}, catalogRoutes{}, stagePreparations{};
+    std::size_t peakCatalogRoutes{},retiredCatalogRoutes{};
     std::size_t cgIterations{}, addedColumns{};
     std::size_t ngAugmentations{},ngMandatoryAugmentations{},ngFullFallbacks{},ngFilteredColumns{};
     std::size_t ngReductions{},ngMemoryEntriesRemoved{},ngRollbacks{},ngRecoveryRounds{};

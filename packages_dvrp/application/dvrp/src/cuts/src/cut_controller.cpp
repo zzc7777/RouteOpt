@@ -44,7 +44,7 @@ std::shared_ptr<const CutState> removeCuts(std::shared_ptr<const StageData> data
     const std::set<Cuts::CutId> removed(ids.begin(),ids.end());
     require(removed.size()==ids.size(),"duplicate retired cut ID");
     for(auto id:removed)require(std::any_of(previous->definitions.begin(),previous->definitions.end(),
-        [&](const auto& c){return c.id==id;}),"unknown retired cut ID");
+        [&](const auto& c){return c.id==id && !c.requiredForFeasibility;}),"unknown or required feasibility cut ID");
     if(previous->revision==std::numeric_limits<std::size_t>::max())throw std::overflow_error("cut revision exhausted");
     auto next=std::make_shared<CutState>();next->data=std::move(data);next->revision=previous->revision+1;
     for(const auto& c:previous->definitions)if(!removed.contains(c.id))next->definitions.push_back(c);
@@ -154,7 +154,7 @@ void validateCutDuals(const std::shared_ptr<const CutState>& state,const RmpDual
 namespace {
 std::vector<std::vector<int>> separationInput(const StageData& data,const RmpLpResult& lp,
     std::span<const RmpColumn> columns,Cuts::SeparationWork& work) {
-    require(lp.status==RmpLpStatus::OptimalRmp && lp.phase==RmpPhase::Cost && lp.artificialSum &&
+    require(!lp.softBoxActive && lp.status==RmpLpStatus::OptimalRmp && lp.phase==RmpPhase::Cost && lp.artificialSum &&
         *lp.artificialSum>=0 && *lp.artificialSum<=TOLERANCE && lp.duals && lp.objective,
         "separator requires verified real-route Cost LP");
     require(lp.stageId==data.stage.stageId && lp.lambda.size()==columns.size(),"separator snapshot size/stage mismatch");
@@ -185,7 +185,7 @@ std::vector<std::vector<int>> separationInput(const StageData& data,const RmpLpR
             const int i=it->second;local.back().push_back(i);coverage.at(i-1)+=w;
             const auto& customer=data.stage.customers.at(i-1);const double distance=routeOptDistance(previous,customer.location);
             cost+=distance;load+=customer.demand;time=std::max(time+distance,customer.readyTime);
-            require(time<=customer.dueDate+TOLERANCE && load<=k->remainingCapacity+TOLERANCE,"infeasible LP column");
+            require(time<=customer.dueDate+TOLERANCE && (lp.relaxCapacity || load<=k->remainingCapacity+TOLERANCE),"infeasible LP column");
             time+=customer.serviceTime;previous=customer.location;
         }
         const auto last=routeOptDistance(previous,data.stage.returnDepot.location);cost+=last;time+=last;

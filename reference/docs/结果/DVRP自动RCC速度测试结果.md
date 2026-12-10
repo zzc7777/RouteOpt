@@ -93,7 +93,7 @@ RC101／100 的配置允许加强，但实际没有发生 ng 加强；发现的 
 
 独立 Python 检查逐次客户覆盖、外部起点等式、路线时间／容量／返回、距离、ng 访问计次、LP 加权成本、全部现有割及新候选违反量。没有调用生产路线或割校验器；不要求临时 ng 列 elementary，也没有把 LP 快照当作整数解。没有大规模路线穷举或独立证明这些大实例的全局整数最优。
 
-三批各核对 **6485 个保护文件**，包含原 `packages/`、Java、原始实例及当前 DVRP 生产代码，哈希均未变化。速度实验后实际重跑 `dvrp_cut_separation_projection`、`dvrp_cut_separation_candidates`、`dvrp_cut_cg_automatic`，**3/3 通过**。C1 的完整 244 项构建验证仍见[模块说明](DVRP自动RCC分离模块.md)，本次不将其历史记录冒充新增全量重跑，也未重跑原版速度对照。
+三批各核对 **6485 个保护文件**，包含原 `packages/`、Java、原始实例及当前 DVRP 生产代码，哈希均未变化。速度实验后实际重跑 `dvrp_cut_separation_projection`、`dvrp_cut_separation_candidates`、`dvrp_cut_cg_automatic`，**3/3 通过**。C1 的完整 244 项构建验证仍见[模块说明](../实现说明/DVRP自动RCC分离模块.md)，本次不将其历史记录冒充新增全量重跑，也未重跑原版速度对照。
 
 已有 C1 全功能构建可执行：
 

@@ -121,6 +121,7 @@ void solveLog(std::ostream* log, const BpResult& b, bool accepted) {
         << " forward_seconds=" << p.forwardSeconds << " backward_seconds=" << p.backwardSeconds << " join_seconds=" << p.joinSeconds
         << " graph_builds=" << p.graphBuilds << " cache_hits=" << p.graphCacheHits
         << " inherited_columns=" << b.inheritedColumns << " catalog_routes=" << b.catalogRoutes
+        << " catalog_peak_routes=" << b.peakCatalogRoutes << " catalog_retired_routes=" << b.retiredCatalogRoutes
         << " cg_iterations=" << b.cgIterations << " added_columns=" << b.addedColumns
         << " lp_seconds=" << b.lpSeconds << " preparation_seconds=" << b.preparationSeconds
         << " first_incumbent_seconds=" << number(b.firstIncumbentSeconds)

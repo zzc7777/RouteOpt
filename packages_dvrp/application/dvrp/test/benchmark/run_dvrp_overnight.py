@@ -2,6 +2,8 @@
 
 Default: 55 cases (except R208), plus two controls for six representatives.
 67 serial runs, 300 seconds each, at most 5h35 solving plus build/audit overhead.
+Current full screen: --cases all56 --no-controls (56 runs, at most 4h40 at the default limit).
+Use --seconds 1800 for a half-hour diagnostic; default remains 300.
 No arguments: unique timestamped output. Resume: --output <printed-dir> --resume.
 """
 import argparse
@@ -25,38 +27,46 @@ import run_routeopt_baseline as b
 import run_static_gap as gap
 
 ROOT = h.ROOT
+SCHEMA = 2
 REPRESENTATIVES = ('c101', 'c201', 'r101', 'r201', 'rc101', 'rc201')
 DEFAULT_CASES = [x for x in b.CASES if x != 'r208']
 RECENT = ['--exact-batch-size', '1000', '--bidirectional-heuristics', 'on',
           '--ng-adaptive', 'on', '--enumeration', 'on', '--pool-mip', 'on']
-VARIANTS = {'current': RECENT, 'core': [], 'plain': [*RECENT, '--pricing', 'plain']}
+# Explicit controls: aligned itself now enables several of the old opt-ins.
+# Never call an empty override list the former "core" after changing its defaults.
+CORE = ['--batch-size', '16', '--exact-batch-size', '16', '--bidirectional-heuristics', 'off',
+        '--ng-adaptive', 'off', '--enumeration', 'off', '--pool-mip', 'off']
+VARIANTS = {'current': RECENT, 'core': CORE, 'plain': [*RECENT, '--pricing', 'plain']}
 TOOLS = {str(p): b.digest(p) for p in set(a.AUDIT_TOOLS) | {Path(__file__).resolve(), Path(gap.__file__).resolve()}}
 
 
 def configuration(args, saved=None):
-    cfg = dict(cases=DEFAULT_CASES, seconds=300., memoryMiB=6144., cpuMask=1, controls=True)
+    cfg = dict(cases=DEFAULT_CASES, seconds=300., memoryMiB=6144., cpuMask=1, controls=True, validation='none')
     if saved is not None:
         cfg.update(saved)
     for attr, key in [('cases', 'cases'), ('seconds', 'seconds'), ('memory_mib', 'memoryMiB'),
-                      ('cpu_affinity_mask', 'cpuMask'), ('no_controls', 'controls')]:
+                      ('cpu_affinity_mask', 'cpuMask'), ('no_controls', 'controls'), ('validation', 'validation')]:
         value = getattr(args, attr, None)
         if value is None:
             continue
         if key == 'cases':
-            value = DEFAULT_CASES if value == 'all' else [x.strip().lower() for x in value.split(',')]
+            value = (list(b.CASES) if value in ('all56','all-56') else list(DEFAULT_CASES)
+                     if value in ('all','all55') else [x.strip().lower() for x in value.split(',')])
         if key == 'controls':
             value = not value
         if saved is not None and saved[key] != value:
             raise ValueError('Resume configuration differs: ' + key)
         cfg[key] = value
     if not cfg['cases'] or len(set(cfg['cases'])) != len(cfg['cases']) or not set(cfg['cases']) <= set(b.CASES):
-        raise ValueError('Cases must be distinct Solomon names; all means the default 55 excluding R208')
-    for key, lo, hi in [('seconds', 3, 300), ('memoryMiB', 128, 6144)]:
+        raise ValueError('Use distinct Solomon names, all56 (including R208), or all/all55 (excluding R208)')
+    for key, lo, hi in [('seconds', 3, 1800), ('memoryMiB', 128, 6144)]:
         if not math.isfinite(cfg[key]) or not lo <= cfg[key] <= hi:
             raise ValueError(f'{key} must be finite in [{lo}, {hi}]')
     mask = cfg['cpuMask']
     if mask <= 0 or mask & (mask - 1):
         raise ValueError('CPU affinity mask must be one positive bit')
+    if cfg['validation'] not in ('none','rmp'):
+        raise ValueError('validation must be none or rmp')
     return cfg
 
 
@@ -85,9 +95,11 @@ def internal_seconds(cfg):
 
 def expected_echo(variant):
     enhanced = variant != 'core'
-    return dict(solver='"CPLEX"', branching='arc', pricing='plain' if variant == 'plain' else 'bucket',
+    return dict(solver='"CPLEX"', profile_revision='4', branching='arc', pricing='plain' if variant == 'plain' else 'bucket',
                 pricing_direction='bidirectional', ng='true', ng_initial_size='8',
                 max_labels_per_start='4000000', cut_mode='3', root_cuts='true', search_cutoff='NA',
+                routeopt_schedule='true', softbox='true', resource_mode='single', column_lifecycle='true',
+                routeopt_supply='true', frontier_joins='true', batch_size='30' if enhanced else '16',
                 effective_exact_batch='1000' if enhanced else '16',
                 bidirectional_heuristics=str(enhanced).lower(), ng_adaptive=str(enhanced).lower(),
                 enumeration=str(enhanced).lower(), pool_mip=str(enhanced).lower())
@@ -132,6 +144,8 @@ def prepare(out, cfg, args):
         h.build_candidate(build, 'CPLEX', gap.cplex_root(args.cplex_root))
         exe = build / 'runtime/dvrp_solve.exe'
         provenance = h.verify_candidate(exe)
+    if cfg['validation']=='rmp':
+        validate_rmp(attempt,provenance,gap.cplex_root(args.cplex_root))
     runtime = attempt / 'runtime'
     runtime.mkdir()
     for src in [exe, *exe.parent.glob('*.dll')]:
@@ -147,25 +161,70 @@ def prepare(out, cfg, args):
     for name in [*(r['dvrp'] for r in inputs.values()), 'reference.csv']:
         p = attempt / name
         frozen[p.relative_to(out).as_posix()] = b.digest(p)
-    manifest = dict(schema=1, created=h.now(), head=b.git('rev-parse', 'HEAD').strip(),
+    for p in attempt.glob('validation*'):
+        if p.is_file():frozen[p.relative_to(out).as_posix()]=b.digest(p)
+    manifest = dict(schema=SCHEMA, created=h.now(), head=b.git('rev-parse', 'HEAD').strip(),
                     config=cfg, tasks=tasks(cfg), variants=VARIANTS, provenance=provenance,
                     preparation=attempt.relative_to(out).as_posix(), tools=tools, inputs=inputs,
                     executable=(runtime/exe.name).relative_to(out).as_posix(), frozen=frozen,
-                    protected=protected, host=b.host_info(),
+                    protected=protected, host=host_info(),
                     note='Current dirty source frozen; no known UB; controls are same-code configurations, not historical binaries.')
     b.dump(out/'manifest.json', manifest)
     b.dump(out/'ready.json', dict(manifestHash=b.digest(out/'manifest.json')))
     return manifest
 
 
+def validate_rmp(attempt,provenance,cplex):
+    """User-run gate only: separate test tree, SAME frozen source as the solver."""
+    build=Path(provenance['buildRoot'])
+    source=build/'source'
+    tests=build/'rmp-tests'
+    configure=['cmake','-S',str(source/'packages_dvrp/application/dvrp'),'-B',str(tests),
+        '-A','x64','-DCMAKE_BUILD_TYPE=Release','-DBUILD_TESTING=ON',
+        '-DROUTEOPT_SOLVER=CPLEX','-DCPLEX_ROOT='+str(cplex),
+        '-DDVRP_BUILD_REFERENCE_SOLVER=ON','-DDVRP_BUILD_RMP_TESTS=ON',
+        '-DDVRP_BUILD_PRICING_TESTS=ON','-DDVRP_BUILD_ROOT_CG_TESTS=ON']
+    compile_command=['cmake','--build',str(tests),'--config','Release','--target',
+        'dvrp_rmp_test','dvrp_cut_cg_test','--parallel','4']
+    python_test=[sys.executable,'-B','-m','unittest','discover','-s',
+        str(source/'packages_dvrp/application/dvrp/test/benchmark'),'-p','test_run_dvrp_overnight.py']
+    ctest=['ctest','--test-dir',str(tests),'-C','Release','--output-on-failure','--no-tests=error','-j','1',
+        '-R',r'^dvrp_(rmp_(matrix|phases|initial|resources|validation|identity|duplicate|empty|infeasible|full_lp|fractional|pricing|size|lifecycle|status|time_limit|per_call_limit|rc_verification|lp_refinement)|cut_cg_(numeric|phase_one|lm_matrix))$']
+    commands=[python_test,configure,compile_command,ctest]
+    b.dump(attempt/'validation-request.json',dict(mode='rmp',commands=commands))
+    print('User-run gate: Python audit tests, RMP regression and numerical refinement checks...',flush=True)
+    b.logged_command(python_test,attempt/'validation-python.log',source)
+    b.logged_command(configure,attempt/'validation-configure.log',build)
+    b.logged_command(compile_command,attempt/'validation-build.log',build)
+    # CPLEX runtime from the verified production build, not a guessed DLL.
+    for dll in (build/'runtime').glob('*.dll'):
+        shutil.copy2(dll,tests/'Release'/dll.name)
+    b.logged_command(ctest,attempt/'validation-ctest.log',build)
+    if b.changed(source,provenance['sourceHashes']):
+        raise ValueError('Frozen source changed during RMP validation')
+    b.dump(attempt/'validation.json',dict(mode='rmp',status='passed',commands=commands,
+        note='User-run checks passed before case execution; not the full correctness suite.'))
+
+
+def power_id(text):
+    match=re.search(r'[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}',text)
+    return match[0].lower() if match else text
+
+
+def host_info():
+    host=b.host_info();host['powerPlan']=power_id(host['powerPlan']);return host
+
+
 def verify(out, manifest, full=False):
     if b.read_json(out/'ready.json')['manifestHash'] != b.digest(out/'manifest.json'):
         raise ValueError('Manifest changed; cannot mix batches')
+    if manifest.get('schema')!=SCHEMA or manifest.get('variants')!=VARIANTS:
+        raise ValueError('Overnight protocol/configuration changed; use a NEW batch for rev4')
     if b.changed(out, manifest['frozen']):
         raise ValueError('Frozen runtime/input/evidence changed')
     a.verify_audit_tools(out/manifest['preparation'], manifest['tools'])
-    host = b.host_info()
-    if any(host[k] != manifest['host'][k] for k in ('platform', 'cpu', 'logicalCpus', 'powerPlan')):
+    host = host_info();saved=dict(manifest['host']);saved['powerPlan']=power_id(saved['powerPlan'])
+    if any(host[k] != saved[k] for k in ('platform', 'cpu', 'logicalCpus', 'powerPlan')):
         raise ValueError('Machine or power plan changed; use a separate batch')
     if full and any(not (ROOT/p).is_file() or b.digest(ROOT/p) != sha
                     for p, sha in manifest['protected'].items()):
@@ -192,10 +251,13 @@ def number(row, k):
 
 def diagnosis(row):
     m = row.get('metrics') or {}
+    if row.get('reportedStatus') in ('Error','NumericalUnresolved'):
+        return 'RMP/求解校验报错，非超时；'+('已保留METRICS，先查SOLVE message和stderr' if m else '缺少最终指标，先查stderr')
     if not m:
         return '缺少最终指标，需查stdout/stderr，不能判断算法瓶颈'
     elapsed = number(row, 'elapsed_seconds') or row['execution']['wallSeconds']
-    root = '根未闭合；' if m.get('root_lp_closed') == 'false' else ''
+    root = ('根整数gap已闭合；' if m.get('root_status')=='IntegerGapClosed' else
+            '根未闭合；' if m.get('root_lp_closed') == 'false' else '')
     values = {name: number(row, field) or 0 for name, field in
               [('EXACT定价', 'exact_seconds'), ('LIGHT/HEAVY', 'light_seconds'), ('LP', 'lp_total_seconds'),
                ('割分离', 'cut_seconds'), ('枚举', 'enumeration_seconds'), ('列池MIP', 'pool_seconds')]}
@@ -208,7 +270,17 @@ def diagnosis(row):
         hint += '；搜索树较大'
     if row.get('ub') is None:
         hint += '；无整数见证'
+    if row['status']=='ResourceLimit':hint+='；资源上限，需查root_action/终止原因'
     return root + hint
+
+
+def priority(row):
+    # A screening queue, not a causal explanation or a cross-solver speed ratio.
+    if row.get('fatal') or row['status'] in ('AuditFailure','ProcessError'):rank=0
+    elif not row.get('optimal') and row['status']=='ResourceLimit':rank=1
+    elif not row.get('optimal'):rank=2
+    else:rank=3
+    return rank,-row['execution']['wallSeconds'],key(row)
 
 
 def compare(row, rows):
@@ -269,18 +341,25 @@ def report(out, manifest, rows):
     complete = len(ordered) == len(manifest['tasks'])
     summary = dict(complete=complete, needsReview=any(r['errors'] for r in rows),
                    completed=len(ordered), planned=len(manifest['tasks']), statuses=counts,
-                   config=manifest['config'], results=ordered, attempts=len(rows))
+                   config=manifest['config'], results=ordered, attempts=len(rows),
+                   diagnosticQueue=[key(r) for r in sorted(ordered,key=priority)
+                                    if not r.get('optimal') or r['execution']['wallSeconds']>=60])
     b.dump(out/'summary.json', summary)
     lines = ['# 当前DVRP夜间静态瓶颈测试', '',
              f"完成 {len(ordered)}/{len(manifest['tasks'])}；状态：{counts}。原始尝试共{len(rows)}次。", '',
              '完整100客户、时间0公开、无外部起点、CPLEX/单线程/no-u。每项单次筛查，不是稳定中位数。',
-             'current=aligned+EXACT1000+双向启发式+ng自适应+枚举+池MIP；core=同源码aligned原配置；plain=current的普通标签。',
+             'current=aligned rev4+EXACT1000+双向启发式+ng自适应+枚举+池MIP，桶图/单资源/软盒/K5；core=显式16列/前向启发式并关闭自适应ng/枚举/池MIP；plain=current的普通标签。',
              'current/core改变多个组件，只判断组合效果；plain还会改变供列顺序，不能直接当作固定dual内核消融。',
              '不重跑RouteOpt；论文口径Gurobi/带上界时间不能与本批直接计算算法倍率。', '',
              '| 实例 | 配置 | 状态 | 秒 | UB | LB | 核查 | 初步瓶颈提示 |',
              '| --- | --- | --- | ---: | ---: | ---: | --- | --- |']
     for r in ordered:
         lines.append(f"| {r['case']} | {r['variant']} | {r['status']} | {r['execution']['wallSeconds']:.3f} | {r['ub']} | {r['lb']} | {r['validated']} | {r['diagnosis']} |")
+    lines += ['', '## 明日优先诊断', '',
+              '先检查异常/资源上限，再查未完成实例，最后看完成但超过60秒的实例。单次筛查不自动归因；原版不同solver/带上界历史时间不计算倍率。', '']
+    for r in sorted(ordered,key=priority):
+        if not r.get('optimal') or r['execution']['wallSeconds']>=60:
+            lines.append(f"- {key(r)}：{r['status']}，{r['execution']['wallSeconds']:.2f}秒；{r['diagnosis']}（{r['attempt']}）")
     lines += ['', '## 分项指标', '',
               '下列计时有嵌套，不可直接相加或解释成独占比例；完整字段与配置保存在summary.json。外部强杀可能无最终指标，记NA而非0。', '',
               '| 实例/配置 | 根闭合 | 节点 | CG轮 | LP秒 | LIGHT秒 | HEAVY秒 | EXACT秒 | 拼接秒 | 枚举秒 | 首个整数解秒 | 峰值MiB |',
@@ -290,6 +369,14 @@ def report(out, manifest, rows):
         fields = [m.get(k, 'NA') for k in ('root_lp_closed','nodes','cg_iterations','lp_total_seconds',
                   'light_seconds','heavy_seconds','exact_seconds','join_seconds','enumeration_seconds','first_incumbent_seconds')]
         lines.append('| ' + '/'.join((r['case'], r['variant'])) + ' | ' + ' | '.join(map(str, [*fields, r['execution'].get('peakMiB')])) + ' |')
+    lines += ['', '## K5列生命周期', '',
+              '| 实例/配置 | 根终结状态 | 清列次数 | 删除列 | 目录存活 | 目录峰值 | 目录回收 |',
+              '| --- | --- | ---: | ---: | ---: | ---: | ---: |']
+    for r in ordered:
+        m=r.get('metrics') or {}
+        fields=[m.get(k,'NA') for k in ('root_status','lp_cleanup_calls','lp_columns_removed',
+                'catalog_routes','catalog_peak_routes','catalog_retired_routes')]
+        lines.append('| '+key(r)+' | '+' | '.join(map(str,fields))+' |')
     lines += ['', '## 需检查的记录', '']
     for r in rows:
         if r['errors']:
@@ -355,11 +442,13 @@ def main(argv=None):
     p.add_argument('--output', help='New build/ directory; default timestamped')
     p.add_argument('--resume', action='store_true')
     p.add_argument('--prepare-only', action='store_true', help='Freeze/build/check only; do not start solving')
-    p.add_argument('--cases', help='Default 55; explicit comma-separated subset, or all')
-    p.add_argument('--seconds', type=float)
+    p.add_argument('--cases', help='all56 includes R208; all/all55/default exclude R208; or comma-separated names')
+    p.add_argument('--seconds', type=float, help='Per-case external limit: 3..1800 seconds; default 300')
     p.add_argument('--memory-mib', type=float)
     p.add_argument('--cpu-affinity-mask', type=int)
     p.add_argument('--no-controls', action='store_true', default=None)
+    p.add_argument('--validation',choices=('none','rmp'),default=None,
+                   help='Optional user-run Python/RMP correctness gate before solving')
     p.add_argument('--cplex-root')
     p.add_argument('--exe', help='Optional already frozen, verified CURRENT production executable; normally build once')
     args = p.parse_args(argv)

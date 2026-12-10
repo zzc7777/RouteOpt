@@ -74,6 +74,46 @@ void restricted() {
     }
     std::cout<<"restricted CG="<<count<<'\n';
 }
+void routeoptParity() {
+    std::mt19937 rng(20261208);
+    for(int t=0;t<20;++t) {
+        const auto s=t?randomStage(rng,t):sample();
+        const auto all=enumerateStage(s);const auto oracle=solveFullMip(all);
+        for(auto backend:backends) {
+            BpOptions o(BranchStrategy::StartDirectedArc,backend);
+            o.nodeCg.pricing.direction=PricingDirection::Bidirectional;
+            o.nodeCg.pricing.frontierJoins=o.nodeCg.pricing.routeoptSupply=true;
+            o.nodeCg.pricing.bidirectionalHeuristics=true;
+            o.nodeCg.useHeuristicPricing=o.nodeCg.routeoptSchedule=o.nodeCg.softBox=true;
+            o.nodeCg.rmp.relaxCapacity=true;
+            o.nodeCg.routeoptColumnLifecycle=true;
+            o.nodeCg.pricing.maxNegativeRoutesPerStart=30;
+            o.nodeCg.lightTimeLimitSeconds=o.nodeCg.heavyTimeLimitSeconds=1e30;
+            o.nodeCg.lightMaxLabels=o.nodeCg.heavyMaxLabels=o.nodeCg.pricing.maxLabels;
+            const auto result=DVRP_BpController{}.solve(s,o);
+            if(oracle.solution.status==SolveStatus::Infeasible)check(result.status==BpStatus::Infeasible,result.message);
+            else {
+                check(result.status==BpStatus::Optimal && result.incumbent && result.upperBound,result.message);
+                close(*result.upperBound,*oracle.routeCost,"single-resource final IP differs from complete physical MIP");
+                for(const auto& route:result.incumbent->routes)
+                    check(std::any_of(all.routes().begin(),all.routes().end(),[&](const auto& r){return r.route.startKey==route.startKey&&r.route.customerSequence==route.customerSequence;}),"relaxed route dispatched");
+            }
+            check(result.solverResources.modelsCreated==result.solverResources.modelsDestroyed,"parity model leak");
+        }
+    }
+    auto s=sample();RmpOptions options;options.relaxCapacity=true;
+    DVRP_RmpController rmp(s,options);rmp.addInitialRoutes();auto phaseOne=rmp.solveLp();
+    check(phaseOne.status==RmpLpStatus::OptimalRmp && phaseOne.artificialSum && *phaseOne.artificialSum<1e-6,phaseOne.message);
+    rmp.enterCostPhase();auto raw=rmp.solveLp();check(raw.status==RmpLpStatus::OptimalRmp,raw.message);
+    const double expected=*raw.objective;rmp.setSoftBox(*raw.duals,1,.1);
+    auto boxed=rmp.solveLp();check(boxed.status==RmpLpStatus::OptimalRmp && boxed.softBoxActive,boxed.message);
+    check(!captureLpIntegerWitness(s,{},boxed,rmp.columns()),"softbox accepted as an original LP integer proposal");
+    rmp.clearSoftBox();auto restored=rmp.solveLp();
+    check(restored.status==RmpLpStatus::OptimalRmp&&!restored.softBoxActive,restored.message);
+    close(*restored.objective,expected,"clearing softbox changed original RMP");
+    const auto model=rmp.inspectModel();
+    check(std::count_if(model.rows.begin(),model.rows.end(),[](const auto& row){return row.kind==RmpRowKind::ExternalCapacity;})==s.externalStarts.size(),"missing start-specific remaining-capacity rows");
+}
 void audit(const StageProblem& s,const BpResult& r,const MipReferenceResult& expected,const EnumeratedStage* supplied=nullptr) {
     ++solves;
     check(r.solverResources.modelsCreated==r.solverResources.modelsDestroyed,"model leak");
@@ -562,4 +602,4 @@ int realDynamic(int argc,char** argv) {
     return 0;
 }
 }
-int main(int argc,char** argv){try{if(argc>1&&std::string(argv[1])=="dynamic-real")return realDynamic(argc,argv);check(argc>=2,"case required");std::string mode=argv[1];if(mode=="random-range"){check(argc==4,"random-range first last");random(std::stoi(argv[2]),std::stoi(argv[3]));}else{check(argc==2,"case required");if(mode=="fixtures")fixtures();else if(mode=="random")random();else if(mode=="dynamic")dynamic();else if(mode=="limits")limits();else if(mode=="restricted")restricted();else if(mode=="capacity_axis")capacityAxis();else if(mode=="capacity_dynamic")capacityDynamic();else if(mode=="restart_dynamic")capacityDynamic(true);else if(mode=="visit_dominance")visitDominance();else if(mode=="visit_dynamic")visitDynamic();else if(mode=="exact_batch")exactBatch();else if(mode=="exact_batch_dynamic")exactBatchDynamic();else throw std::runtime_error("unknown case");}std::cout<<mode<<" passed solves="<<solves<<" backward="<<backward<<" joins="<<joins<<" stages="<<stages<<'\n';return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{if(argc>1&&std::string(argv[1])=="dynamic-real")return realDynamic(argc,argv);check(argc>=2,"case required");std::string mode=argv[1];if(mode=="random-range"){check(argc==4,"random-range first last");random(std::stoi(argv[2]),std::stoi(argv[3]));}else{check(argc==2,"case required");if(mode=="fixtures")fixtures();else if(mode=="random")random();else if(mode=="dynamic")dynamic();else if(mode=="limits")limits();else if(mode=="restricted")restricted();else if(mode=="capacity_axis")capacityAxis();else if(mode=="capacity_dynamic")capacityDynamic();else if(mode=="restart_dynamic")capacityDynamic(true);else if(mode=="visit_dominance")visitDominance();else if(mode=="visit_dynamic")visitDynamic();else if(mode=="exact_batch")exactBatch();else if(mode=="exact_batch_dynamic")exactBatchDynamic();else if(mode=="routeopt")routeoptParity();else throw std::runtime_error("unknown case");}std::cout<<mode<<" passed solves="<<solves<<" backward="<<backward<<" joins="<<joins<<" stages="<<stages<<'\n';return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

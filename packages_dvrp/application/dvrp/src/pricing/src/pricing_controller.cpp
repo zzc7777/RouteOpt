@@ -36,6 +36,7 @@ namespace RouteOpt::Application::DVRP {
         DVRP_ADD_PRICING(heuristicPartialBackwardGroups);DVRP_ADD_PRICING(heuristicJoinedNegativeCandidates);
         DVRP_ADD_PRICING(forwardLabels);DVRP_ADD_PRICING(backwardLabels);DVRP_ADD_PRICING(backwardGroups);DVRP_ADD_PRICING(backwardReuseStarts);
         DVRP_ADD_PRICING(joinChecks);DVRP_ADD_PRICING(feasibleJoins);
+        DVRP_ADD_PRICING(frontierConnections);DVRP_ADD_PRICING(candidateThresholdQueries);DVRP_ADD_PRICING(candidateTupleUpdates);
         DVRP_ADD_PRICING(joinDuplicateCandidates);
         DVRP_ADD_PRICING(heuristicRcDuplicateCandidates);
         DVRP_ADD_PRICING(joinBucketBoundChecks);DVRP_ADD_PRICING(joinBucketBoundSkips);
@@ -105,6 +106,8 @@ namespace RouteOpt::Application::DVRP {
             if(o.level!=PricingLevel::Exact)
                 require(std::isfinite(o.heuristicTimeLimitSeconds)&&o.heuristicTimeLimitSeconds>=0,"invalid heuristic time quota");
             require(d.phase==RmpPhase::Feasibility || d.phase==RmpPhase::Cost,"invalid RMP phase");
+            require(!d.relaxCapacity || (!o.safeArcs.enabled && o.splitResource==BidirectionalSplitResource::Time &&
+                impl_->data.context.strategy!=BranchStrategy::RyanFoster),"capacity relaxation requires Time pricing without RF/safe-arcs");
             const auto& data=impl_->data;const auto& s=data.stage;
             require(d.stageId==s.stageId,"dual stage mismatch");
             validateCutDuals(data.cuts,d);
@@ -119,6 +122,9 @@ namespace RouteOpt::Application::DVRP {
             require(d.customers.size()==s.customers.size() && d.externalStarts.size()==s.externalStarts.size(),"dual key count mismatch");
             for(const auto& c:s.customers)require(d.customers.contains(c.id)&&std::isfinite(d.customers.at(c.id)),"missing/nonfinite customer dual");
             for(const auto& k:s.externalStarts)require(d.externalStarts.contains(k.startKey)&&std::isfinite(d.externalStarts.at(k.startKey)),"missing/nonfinite external dual");
+            require(d.capacityDuals.size()==(d.relaxCapacity?s.externalStarts.size():0),"capacity dual domain mismatch");
+            for(const auto& k:s.externalStarts)if(d.relaxCapacity)
+                require(d.capacityDuals.contains(k.startKey)&&std::isfinite(d.capacityDuals.at(k.startKey))&&d.capacityDuals.at(k.startKey)<=0,"invalid external capacity dual");
             Budget budget{began,o};budget.check();
             const RoundCosts costs(data,d,budget);
             std::optional<SafeArcFilters> filters;

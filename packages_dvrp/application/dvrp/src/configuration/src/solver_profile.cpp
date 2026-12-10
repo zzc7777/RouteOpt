@@ -64,7 +64,7 @@ bool allowed(std::string_view key) {
         "branching","pricing","pricing-direction","stage-seconds","max-nodes",
         "max-labels","batch-size","exact-batch-size","bucket-count","ng","ng-size","cuts","cut-scope",
         "cut-rounds","cut-work","cut-updates","lm-quota","cut-management",
-        "stabilization","pool-mip","safe-arcs","branch-testing","lp-reuse","enumeration","ng-adaptive","bidirectional-heuristics",
+        "stabilization","softbox","resource-mode","column-lifecycle","pool-mip","safe-arcs","branch-testing","lp-reuse","enumeration","ng-adaptive","bidirectional-heuristics",
         "lm-memory","shrink-memory","early-supply","early-batch","heuristic-pricing","heuristic-restart",
         "inherit-routes","cache-buckets","share-backward","join-bounds","visit-dominance","split-resource","node-seconds","lp-seconds","pricing-seconds","search-cutoff","root-cuts",
         "root-cut-rounds","root-cut-updates","root-cut-work","root-lm-quota","root-lm-states","root-repricing-seconds"};
@@ -78,6 +78,7 @@ const char* rootStatusName(const std::optional<RootCgStatus>& status) {
     if(!status)return "NotSolved";
     switch(*status) {
         case RootCgStatus::LpConverged:return "LpConverged";
+        case RootCgStatus::IntegerGapClosed:return "IntegerGapClosed";
         case RootCgStatus::LpInfeasible:return "LpInfeasible";
         case RootCgStatus::TimeLimit:return "TimeLimit";
         case RootCgStatus::ResourceLimit:return "ResourceLimit";
@@ -139,12 +140,30 @@ SolverProfile makeSolverProfile(std::string_view name) {
     if(name=="aligned") {
         o.nodeCg.cuts.rootSchedule.enabled=true;
         o.nodeCg.pricing.bidirectionalBucketBounds=true;
+        o.nodeCg.routeoptSchedule=true;o.nodeCg.softBox=true;
+        o.nodeCg.routeoptColumnLifecycle=true;
+        o.nodeCg.rmp.relaxCapacity=true;
+        o.nodeCg.pricing.routeoptSupply=true;o.nodeCg.pricing.frontierJoins=true;
+        o.nodeCg.pricing.bidirectionalHeuristics=true;
+        o.nodeCg.pricing.resourceCertifiedVisitDominance=true;
+        o.nodeCg.pricing.maxNegativeRoutesPerStart=30;
+        o.nodeCg.exactMaxNegativeRoutesPerStart=1000;
+        o.nodeCg.lightMaxLabels=o.nodeCg.heavyMaxLabels=o.nodeCg.pricing.maxLabels;
+        o.nodeCg.lightTimeLimitSeconds=o.nodeCg.heavyTimeLimitSeconds=1e30;
     }
     return profile;
 }
 
 void applySolverOption(SolverProfile& profile,std::string_view key,std::string_view value) {
     auto& o=profile.options;auto& cg=o.nodeCg;auto& p=cg.pricing;
+    if(key=="softbox"){cg.softBox=flag(key,value);return;}
+    if(key=="column-lifecycle"){cg.routeoptColumnLifecycle=flag(key,value);return;}
+    if(key=="resource-mode") {
+        if(value=="single")cg.rmp.relaxCapacity=true;
+        else if(value=="full")cg.rmp.relaxCapacity=false;
+        else invalid(key,"must be single or full");
+        return;
+    }
     if(!allowed(key))throw std::invalid_argument("unknown option: --"+std::string(key));
     if(key=="branching") {
         if(value=="rf")o.strategy=BranchStrategy::RyanFoster;
@@ -255,6 +274,9 @@ void validateSolverProfile(const SolverProfile& profile) {
     if(p.bidirectionalHeuristics && (p.direction!=PricingDirection::Bidirectional ||
        p.splitResource!=BidirectionalSplitResource::Time || o.strategy==BranchStrategy::RyanFoster))
         invalid("bidirectional-heuristics","requires bidirectional time splitting and an arc strategy");
+    if(cg.rmp.relaxCapacity && (p.splitResource!=BidirectionalSplitResource::Time ||
+       o.strategy==BranchStrategy::RyanFoster || p.safeArcs.enabled))
+        invalid("resource-mode","single requires time splitting without RF or safe-arcs; use full for those controls");
     if(cg.cuts.mode!=CutMode::Off && cg.cuts.mode!=CutMode::Rcc && cg.cuts.mode!=CutMode::LmSrc && cg.cuts.mode!=CutMode::Both)
         invalid("cuts","has an invalid value");
     if(cg.cuts.scope!=CutScope::RootOnly && cg.cuts.scope!=CutScope::EveryNode)invalid("cut-scope","has an invalid value");
@@ -311,6 +333,10 @@ std::string solverOptionFields(const BpOptions& o) {
         << " initial_routes=" << truth(c.addInitialRoutes) << " heuristic_pricing=" << truth(c.useHeuristicPricing)
         << " bidirectional_heuristics=" << truth(p.bidirectionalHeuristics)
         << " early_supply=" << truth(c.earlySupply.enabled) << " dual_stabilization=" << truth(c.stabilization.enabled)
+        << " routeopt_schedule=" << truth(c.routeoptSchedule) << " softbox=" << truth(c.softBox)
+        << " column_lifecycle=" << truth(c.routeoptColumnLifecycle)
+        << " resource_mode=" << (c.rmp.relaxCapacity?"single":"full")
+        << " routeopt_supply=" << truth(p.routeoptSupply) << " frontier_joins=" << truth(p.frontierJoins)
         << " stabilization_weight=" << c.stabilization.centerWeight << " stabilization_max_rounds=" << c.stabilization.maxConsecutiveRounds
         << " pool_mip=" << truth(c.poolMip.enabled) << " lp_reuse=" << c.lpReuse.enabled
         << " lp_clone=" << c.lpReuse.cloneParentModel << " lp_basis=" << c.lpReuse.inheritBasis
@@ -398,7 +424,7 @@ void writeSolverRunLog(std::ostream& out,const BpOptions& options) {
 }
 void writeEffectiveSolverProfile(std::ostream& out,const SolverProfile& profile,std::string_view backend) {
     auto text=stream();
-    text<<"CONFIG schema=1 profile="<<std::quoted(profile.name)<<" profile_revision="<<(profile.name=="aligned"?2:1)
+    text<<"CONFIG schema=1 profile="<<std::quoted(profile.name)<<" profile_revision="<<(profile.name=="aligned"?4:1)
         <<" profile_status="<<(profile.name=="aligned"?"candidate":"frozen-defaults")
         <<" solver="<<std::quoted(std::string(backend))<<" options_id="<<solverOptionsId(profile.options)
         <<' '<<solverOptionFields(profile.options)<<'\n';
@@ -449,6 +475,8 @@ void writeSolverMetrics(std::ostream& out,const BpResult& result) {
         <<" ng_reductions="<<result.ngReductions<<" ng_rollbacks="<<result.ngRollbacks
         <<" ng_recovery_rounds="<<result.ngRecoveryRounds<<" ng_memory_removed="<<result.ngMemoryEntriesRemoved
         <<" added_columns="<<result.addedColumns<<" inherited_columns="<<result.inheritedColumns<<" catalog_routes="<<result.catalogRoutes
+        <<" catalog_peak_routes="<<result.peakCatalogRoutes<<" catalog_retired_routes="<<result.retiredCatalogRoutes
+        <<" lp_cleanup_calls="<<result.lpReuse.cleanupCalls<<" lp_columns_removed="<<result.lpReuse.removedColumns
         <<" nodes="<<result.nodesSolved<<" labels="<<result.pricingStatistics.generatedLabels
         <<" search_cutoff="<<optionalNumber(result.searchCutoff)<<" cutoff_pruned_nodes="<<result.cutoffPrunedNodes
         <<" dominance_checks="<<result.pricingStatistics.dominanceChecks

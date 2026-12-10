@@ -35,6 +35,10 @@ public:
     const std::optional<Node>& active() const { return active_; }
     std::size_t pendingCount() const { return pending_.size(); }
     bool empty() const { return pending_.empty() && !active_; }
+    template<class Visitor> void forEachOpenNode(Visitor&& visit) const {
+        if(active_)visit(*active_);
+        for(const auto& [key,node]:pending_)visit(node);
+    }
     void updateActiveBound(double bound) {
         require(active_.has_value(),"no active node"); finite(bound);
         active_->lowerBound=std::max(active_->lowerBound,bound);

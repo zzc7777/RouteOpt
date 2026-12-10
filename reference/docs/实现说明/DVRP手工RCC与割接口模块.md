@@ -104,4 +104,4 @@ ctest --test-dir build/dvrp-cuts -C Release -R '^dvrp_cut_' --output-on-failure
 
 ## 6. 后续与限制
 
-C0已提交为`e26e5a5`；后续C1/C2/C3分别负责分离、lm-SRC和生产调度。本页保留C0验收证据，最新完整BP验证见[C3报告](DVRP生产割调度验证与速度结果.md)；手工例下界提高不保证运行提速。
+C0已提交为`e26e5a5`；后续C1/C2/C3分别负责分离、lm-SRC和生产调度。本页保留C0验收证据，最新完整BP验证见[C3报告](../结果/DVRP生产割调度验证与速度结果.md)；手工例下界提高不保证运行提速。

@@ -63,9 +63,25 @@ class ConfigurationTests(unittest.TestCase):
         cfg = n.configuration(args(cases='R208, C103', no_controls=True))
         self.assertEqual(n.tasks(cfg), [dict(case=c, variant='current') for c in ('r208', 'c103')])
 
+    def test_rmp_gate_is_opt_in_and_saved(self):
+        self.assertEqual(n.configuration(args())['validation'],'none')
+        saved=n.configuration(args(cases='r103',no_controls=True,validation='rmp'))
+        self.assertEqual(n.configuration(args(),saved)['validation'],'rmp')
+        with self.assertRaises(ValueError):n.configuration(args(validation='none'),saved)
+        with self.assertRaises(ValueError):n.configuration(args(validation='unknown'))
+
+    def test_all56_current_only(self):
+        cfg=n.configuration(args(cases='all56',no_controls=True))
+        self.assertEqual(len(cfg['cases']),56)
+        self.assertIn('r208',cfg['cases'])
+        queue=n.tasks(cfg)
+        self.assertEqual(len(queue),56)
+        self.assertTrue(all(t['variant']=='current' for t in queue))
+
     def test_invalid_names_duplicates_and_limits(self):
         for override in (dict(cases=''), dict(cases='c101,c101'), dict(cases='unknown'),
-                         dict(seconds=2), dict(seconds=301), dict(seconds=float('nan')),
+                         dict(seconds=2), dict(seconds=1801), dict(seconds=float('nan')),
+                         dict(seconds=float('inf')),
                          dict(memory_mib=127), dict(memory_mib=6145),
                          dict(cpu_affinity_mask=0), dict(cpu_affinity_mask=3)):
             with self.subTest(override=override), self.assertRaises(ValueError):
@@ -91,12 +107,23 @@ class ConfigurationTests(unittest.TestCase):
             self.assertEqual(float(command[5]), 295.)
             self.assertNotIn('--search-cutoff', command)
             self.assertNotIn('-u', command)
-            if variant == 'core':
-                self.assertNotIn('--exact-batch-size', command)
-            else:
-                self.assertEqual(command[command.index('--exact-batch-size') + 1], '1000')
+            self.assertEqual(command[command.index('--exact-batch-size') + 1], '16' if variant=='core' else '1000')
             if variant == 'plain':
                 self.assertEqual(command[-2:], ['--pricing', 'plain'])
+
+    def test_half_hour_budget_command_echo_and_resume(self):
+        self.assertEqual(n.configuration(args())['seconds'],300.)
+        self.assertEqual(n.configuration(args(seconds=301))['seconds'],301.)
+        cfg=n.configuration(args(cases='r103',no_controls=True,seconds=1800,validation='rmp'))
+        self.assertEqual(n.internal_seconds(cfg),1795.)
+        command=n.command_for(Path('solver.exe'),Path('input.txt'),dict(variant='current'),cfg)
+        self.assertEqual(float(command[command.index('--stage-seconds')+1]),1795.)
+        row=dict(profile=dict(n.expected_echo('current'),stage_seconds='1795'),errors=[])
+        n.check_echo(row,'current',cfg)
+        self.assertEqual(row['errors'],[])
+        self.assertEqual(n.configuration(args(),cfg),cfg)
+        with self.assertRaisesRegex(ValueError,'Resume configuration differs'):
+            n.configuration(args(seconds=300),cfg)
 
     def test_echo_accepts_numeric_time_and_rejects_changed_flags(self):
         cfg = n.configuration(args())
@@ -109,6 +136,17 @@ class ConfigurationTests(unittest.TestCase):
 
 
 class DiagnosisTests(unittest.TestCase):
+    def test_integer_gap_closed_is_not_an_incomplete_root(self):
+        text=n.diagnosis(make_row(metrics=dict(elapsed_seconds='88',exact_seconds='44',
+                    root_lp_closed='false',root_status='IntegerGapClosed')))
+        self.assertIn('根整数gap已闭合',text)
+        self.assertNotIn('根未闭合',text)
+
+    def test_power_plan_description_does_not_change_identity(self):
+        a='电源方案 GUID: 85D583C5-CF2E-4197-80FD-3789A227A72C (均衡模式)'
+        b='Power Scheme GUID: 85d583c5-cf2e-4197-80fd-3789a227a72c (Balanced)'
+        self.assertEqual(n.power_id(a),n.power_id(b))
+
     def test_missing_metrics_is_unknown_not_zero_search(self):
         self.assertIn('缺少最终指标', n.diagnosis(make_row(metrics=None)))
 
@@ -137,9 +175,11 @@ class AuditTests(unittest.TestCase):
 
     def log(self):
         # Independent one-client feasible route: 0 -> (10,0) -> 0, cost 20.
-        profile = ('CONFIG schema=1 profile="aligned" solver="CPLEX" branching=arc pricing=bucket '
+        profile = ('CONFIG schema=1 profile="aligned" profile_revision=4 solver="CPLEX" branching=arc pricing=bucket '
                    'pricing_direction=bidirectional ng=true ng_initial_size=8 max_labels_per_start=4000000 '
                    'cut_mode=3 root_cuts=true search_cutoff=NA effective_exact_batch=1000 '
+                   'routeopt_schedule=true softbox=true resource_mode=single column_lifecycle=true '
+                   'routeopt_supply=true frontier_joins=true batch_size=30 '
                    'bidirectional_heuristics=true ng_adaptive=true enumeration=true pool_mip=true stage_seconds=295')
         return profile + '''
 STAGE id=0 time=0 external_starts=0 customers=[1]
@@ -186,6 +226,31 @@ METRICS schema=1 root_lp_closed=true elapsed_seconds=1 exact_seconds=0.4 nodes=1
         self.assertFalse(row['fatal'])
         bad = self.evaluate(log.replace('actual_distance=0', 'actual_distance=20'), execution(exit=4))
         self.assertTrue(bad['fatal'])
+
+    def test_error_preserves_metrics_and_root_cuts_without_false_missing_message(self):
+        for status in ('Error','NumericalUnresolved'):
+            with self.subTest(status=status):
+                log=self.log().replace('status=Optimal','status='+status).replace('executed=true','executed=false')
+                log=log.replace('complete=true','complete=false').replace('actual_distance=20','actual_distance=0')
+                log+='ROOT_CUT schema=1 round=1\n'
+                row=self.evaluate(log,execution(exit=1))
+                self.assertTrue(row['fatal'])
+                self.assertTrue(row['validated'])
+                self.assertFalse(row['optimal'])
+                self.assertEqual(row['metrics']['schema'],'1')
+                self.assertEqual(len(row['rootCuts']),1)
+                self.assertTrue(any('requires review' in e for e in row['errors']))
+                self.assertNotIn('Missing final METRICS record',row['errors'])
+                self.assertIn('校验报错',row['diagnosis'])
+                self.assertNotIn('缺少最终指标',row['diagnosis'])
+
+    def test_error_really_missing_or_duplicate_metrics_still_rejected(self):
+        log=self.log().replace('status=Optimal','status=Error').replace('executed=true','executed=false')
+        log=log.replace('complete=true','complete=false').replace('actual_distance=20','actual_distance=0')
+        for broken in (log.split('METRICS')[0],log+'METRICS schema=1\n'):
+            row=self.evaluate(broken,execution(exit=1))
+            self.assertTrue(row['fatal'])
+            self.assertIn('Missing final METRICS record',row['errors'])
 
     def test_external_kill_missing_output_is_incomplete(self):
         row = self.evaluate('', execution(exit=1, stopReason='ExternalTimeLimit'))
@@ -284,7 +349,7 @@ class CheckpointTests(unittest.TestCase):
             n.b.dump(out/'manifest.json', {})
             n.b.dump(out/'ready.json', dict(manifestHash=n.b.digest(out/'manifest.json')))
             n.b.atomic_text(out/'solver.exe', 'original')
-            manifest = dict(frozen={'solver.exe': n.b.digest(out/'solver.exe')})
+            manifest = dict(schema=n.SCHEMA,variants=n.VARIANTS,frozen={'solver.exe': n.b.digest(out/'solver.exe')})
             n.b.atomic_text(out/'solver.exe', 'changed')
             with self.assertRaisesRegex(ValueError, 'Frozen runtime'):
                 n.verify(out, manifest)

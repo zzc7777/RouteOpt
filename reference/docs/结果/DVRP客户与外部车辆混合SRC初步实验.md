@@ -22,7 +22,7 @@ $$
 
 这是“两个客户覆盖行＋一个外部车辆选择行”的三行 SRC。不是仅从车辆选择行推出的割，也不是弧流割。本轮没有测试更多客户/车辆组合或其他乘子。
 
-割的形式及其由模型约束得到的过程见[混合SRC形式与推导](../研究/模型和割平面/统一路径索引建模/DVRP客户与外部车辆混合SRC形式与推导.md)。
+割的形式及其由模型约束得到的过程见[混合SRC形式与推导](../研究/模型和割平面/统一路径索引建模/2-DVRP客户与外部车辆混合SRC形式与推导.md)。
 
 四组对照分别为：不加割、全部普通客户三行 SRC、全部上述混合割、两类一起加。普通 SRC 取三个客户、乘子 $1/2$；两类都使用完整系数，不使用有限记忆。因此本轮不能解释为与生产 lm-SRC 分离器的速度对照。
 
@@ -78,7 +78,7 @@ $$
 
 ## 工具流程与复现
 
-测试代码位于 [mixed_src](../../../packages_dvrp/application/dvrp/test/cuts/mixed_src/)，不接入生产 CMake：
+测试代码位于 [mixed_src](../../../packages_dvrp/application/dvrp/test/cuts/mixed_src)，不接入生产 CMake：
 
 - [stage_export.cpp](../../../packages_dvrp/application/dvrp/test/cuts/mixed_src/stage_export.cpp)：调用原 reader 和动态模块，向 Python 输出阶段快照；接收整数路线并通过 `acceptSolution` 复核后推进事件。
 - [run_strength.py](../../../packages_dvrp/application/dvrp/test/cuts/mixed_src/run_strength.py)：`enumerate_routes` 生成全集，`matrices` 建四组行，`solve_master` 求 LP/MIP，`independent_dp` 交叉核对整数值，`audit_solution` 重算路线，`real_dynamic` 串起事件。
@@ -101,6 +101,6 @@ python "$test/run_strength.py" --random 0 --bridge $bridge --prefix 20 --selecti
 
 ## 下一步边界
 
-2026-11-27新增[较大阶段批测脚本](DVRP混合SRC较大阶段批测说明.md)：用现有根CG导出列池，在同一池上比较违反量和受限LP目标；默认受控Solomon多起点阶段，另支持导入真实阶段JSON。它不是全集实验，结果不得混入上面的200/299统计，也不是混合割生产接入或BP提速验证。
+2026-11-27新增[较大阶段批测脚本](../实现说明/DVRP混合SRC较大阶段批测说明.md)：用现有根CG导出列池，在同一池上比较违反量和受限LP目标；默认受控Solomon多起点阶段，另支持导入真实阶段JSON。它不是全集实验，结果不得混入上面的200/299统计，也不是混合割生产接入或BP提速验证。
 
 真正接入还需处理逐列系数、起点初始余数、定价与支配、ng重复访问、割选择和预算；现有实验不改变生产SRC/lm-SRC。

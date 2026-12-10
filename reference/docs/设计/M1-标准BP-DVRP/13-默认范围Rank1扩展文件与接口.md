@@ -6,7 +6,7 @@
 
 ## 1. 稳定边界
 
-已完成需求并入[模块说明](../../实现说明/DVRP节点记忆lm-SRC模块.md)，验证与性能边界见[本轮报告](../../实现说明/DVRP默认范围Rank1验证与速度结果.md)。本设计承接设计12的不可变快照/Partial协议。原版默认 `MAX_ROW_RANK1=5`，不是公用表的预留上限9。以下目录来自 `packages/rank1_cuts/common/src/rank1cuts.cpp`，DVRP 独立维护副本与 GPL 来源。
+已完成需求并入[模块说明](../../实现说明/DVRP节点记忆lm-SRC模块.md)，验证与性能边界见[本轮报告](../../结果/DVRP默认范围Rank1验证与速度结果.md)。本设计承接设计12的不可变快照/Partial协议。原版默认 `MAX_ROW_RANK1=5`，不是公用表的预留上限9。以下目录来自 `packages/rank1_cuts/common/src/rank1cuts.cpp`，DVRP 独立维护副本与 GPL 来源。
 
 | 基集大小 | 分子（可在客户间排列） | 分母 | RHS |
 | --- | --- | --- | --- |
@@ -82,7 +82,7 @@ G3：记忆替代与联合选择、支持列系数保留、旧记忆单调继承
 
 ## 6. 高阶预算协调（2026-11-26，已完成）
 
-用户授权需求已合入[模块说明](../../实现说明/DVRP节点记忆lm-SRC模块.md)，验证与剩余限制见[协调报告](../../实现说明/DVRP高阶割预算协调验证与速度结果.md)。不修改割公式和标签：生产更改限定common/cuts选项、rank1分离cpp、应用cut_controller头/cpp、root_cg_controller头/cpp。
+用户授权需求已合入[模块说明](../../实现说明/DVRP节点记忆lm-SRC模块.md)，验证与剩余限制见[协调报告](../../结果/DVRP高阶割预算协调验证与速度结果.md)。不修改割公式和标签：生产更改限定common/cuts选项、rank1分离cpp、应用cut_controller头/cpp、root_cg_controller头/cpp。
 
 `estimateLmCommitWork(lp, columns, maxUpdates, maxMemory, work, discoveryPreparation=nullptr)`只估计工作计数，不认证输入或割有效性；估计本身每列检查预算。2026-11-29优化后，令列数m、全部访问数v、严格非零权重列的访问数v*、旧割数c、ng分支行数b、候选上限q、记忆上限M，提交上界为`3+2m+v+(b+c)m+q(6+v*+M)`。原式候选部分使用v；现在所有列仍完整复核一次，只有每个候选的线性违反量求和省去精确零项。
 

@@ -106,6 +106,22 @@ RmpDuals simpleDuals(const StageProblem& s) {
     for(const auto& c:s.customers)d.customers[c.id]=0;for(const auto& k:s.externalStarts)d.externalStarts[k.startKey]=0;
     return d;
 }
+void routeoptFrontier() {
+    std::mt19937 rng(20261208);
+    for(int t=0;t<20;++t) {
+        auto s=t?randomStage(rng,t):sample();
+        auto d=simpleDuals(s);for(auto& [id,value]:d.customers)value=15.+double(id%7);
+        for(auto backend:backends)for(double fraction:{0.,.5,1.})for(std::size_t batch:{1u,16u,30u,1000u}) {
+            DVRP_PricingController engine(s);PricingOptions o;
+            o.backend=backend;o.direction=PricingDirection::Bidirectional;
+            o.meetingFraction=fraction;o.balanceBidirectional=false;o.maxNegativeRoutesPerStart=batch;
+            o.frontierJoins=true;o.routeoptSupply=true;o.bidirectionalBucketBounds=true;
+            // The oracle enumerates independently; it does not consume frontier
+            // records, candidate thresholds or production dominance.
+            verify(engine.price(d,o),universe(s,{},nullptr),d);
+        }
+    }
+}
 void boundaries() {
     // Later unrestricted vertices can inherit a much earlier latest time from a
     // constrained suffix. Zero-resource edges must stay in that earlier SCC.
@@ -422,4 +438,4 @@ void capacitySplit() {
     std::cout<<"capacityStarts="<<capacityStarts<<" capacityStoppedExtensions="<<capacityStops<<'\n';
 }
 }
-int main(int argc,char** argv){try{check(argc>=2,"case required");std::string mode=argv[1];if(mode=="random-range"){check(argc==4,"random-range first last");random(std::stoi(argv[2]),std::stoi(argv[3]));}else{check(argc==2,"case required");if(mode=="fixtures")fixtures();else if(mode=="random")random();else if(mode=="sharing")sharing();else if(mode=="limits")limits();else if(mode=="boundaries")boundaries();else if(mode=="bucket_bounds")bucketBounds();else if(mode=="capacity_split")capacitySplit();else throw std::runtime_error("unknown case");}std::cout<<mode<<" passed calls="<<calls<<" witnesses="<<witnesses<<'\n';return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}
+int main(int argc,char** argv){try{check(argc>=2,"case required");std::string mode=argv[1];if(mode=="random-range"){check(argc==4,"random-range first last");random(std::stoi(argv[2]),std::stoi(argv[3]));}else{check(argc==2,"case required");if(mode=="fixtures")fixtures();else if(mode=="random")random();else if(mode=="sharing")sharing();else if(mode=="limits")limits();else if(mode=="boundaries")boundaries();else if(mode=="bucket_bounds")bucketBounds();else if(mode=="capacity_split")capacitySplit();else if(mode=="routeopt")routeoptFrontier();else throw std::runtime_error("unknown case");}std::cout<<mode<<" passed calls="<<calls<<" witnesses="<<witnesses<<'\n';return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

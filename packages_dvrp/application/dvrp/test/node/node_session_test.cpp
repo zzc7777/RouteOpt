@@ -1,13 +1,92 @@
 #include "root_cg_controller.hpp"
 #include "bp_controller.hpp"
+#include "bbt_controller.hpp"
+#include <algorithm>
 #include <cmath>
+#include <functional>
 #include <iostream>
 #include <stdexcept>
 using namespace RouteOpt::Application::DVRP;
 void check(bool b,const char* m){if(!b)throw std::runtime_error(m);}
 StageProblem sample(){StageProblem s;s.stageId=7;s.originStart={0,StartKind::Origin,0,{0,0},0,2};s.returnDepot={{0,0},100};
     s.customers={{3,{10,0},1,0,90,0},{8,{10,0},1,0,90,0},{17,{10,0},1,0,90,0}};return s;}
-int main(){try{
+void lifecycle() {
+    // More than 100 distinct registration operations fit a tiny LIVE catalog.
+    // A queued sibling's original identity must survive all those collections.
+    {
+        StageSolveSession session(sample(),3);
+        const std::vector<RmpColumn> columns{{0,{0,{3}},20,0},{1,{0,{8}},20,1},{2,{0,{17}},20,2}};
+        const auto ids=session.remember(columns);
+        using Tree=RouteOpt::Branching::DVRPBBT::BBTController<NodeState>;
+        Tree tree;tree.addRoot(NodeState{{0,BranchStrategy::StartDirectedArc,{}},ids},0);tree.startNext();
+        tree.replaceActive(NodeState{{1,BranchStrategy::StartDirectedArc,{}},{ids[0]}},
+                           NodeState{{2,BranchStrategy::StartDirectedArc,{}},{ids[1]}});
+        auto collect=[&] {
+            std::vector<RouteId> pins;tree.forEachOpenNode([&](const auto& n){pins.insert(pins.end(),n.payload.seedRoutes.begin(),n.payload.seedRoutes.end());});
+            return session.collectRoutes(pins);
+        };
+        check(collect()==1 && session.routeCount()==2,"queued references not retained");
+        tree.startNext();check(collect()==0,"active reference reclaimed");tree.closeActive(false);
+        check(collect()==1,"closed-node reference not reclaimed");
+        NodeState sibling{{2,BranchStrategy::StartDirectedArc,{}},{ids[1]}};
+        check(session.seeds(sibling).front().customerSequence==std::vector<int>{8},"sibling identity changed");
+        bool stale=false;try{(void)session.seeds(NodeState{{},{ids[0]}});}catch(const std::out_of_range&){stale=true;}
+        check(stale,"retired ID aliases a new route");
+        auto previous=ids.back();
+        for(int i=0;i<120;++i) {
+            collect();const auto fresh=session.remember(std::span<const RmpColumn>(columns).first(1));
+            check(fresh.front()>previous && session.routeCount()==2,"ID reused or catalog is cumulative");previous=fresh.front();
+        }
+        const auto count=session.routeCount();bool invalid=false;
+        const std::vector<RouteId> bad{ids[1],previous+100};
+        try{session.collectRoutes(bad);}catch(const std::invalid_argument&){invalid=true;}
+        check(invalid && session.routeCount()==count,"invalid root set partially collected routes");
+        const std::vector<RmpColumn> extra{{0,{0,{3,8}},20,0},{1,{0,{8,3}},20,1}};
+        bool capped=false;try{(void)session.remember(extra);}catch(const RouteCatalogLimit&){capped=true;}
+        check(capped && session.routeCount()==count,"live catalog cap lost atomicity");
+        check(session.peakRouteCount()==3 && session.retiredRouteCount()>100,"collection metrics not connected");
+    }
+    // Cleanup around bounded perturbation columns must preserve costs, actual
+    // solver column numbers, and the ability to regenerate a removed route.
+    {
+        auto s=sample();s.originStart.remainingCapacity=4;s.returnDepot.deadline=1000;
+        s.customers={{3,{10,1},1,0,900,0},{8,{2,11},1,0,900,0},{17,{-7,4},1,0,900,0},{23,{4,-9},1,0,900,0}};
+        std::vector<StageRoute> routes;std::vector<int> sequence;std::vector<bool> seen(4);
+        std::function<void()> enumerate=[&] {
+            if(!sequence.empty())routes.push_back({0,sequence});
+            for(std::size_t i=0;i<seen.size();++i)if(!seen[i]) {
+                seen[i]=true;sequence.push_back(s.customers[i].id);enumerate();sequence.pop_back();seen[i]=false;
+            }
+        };enumerate();
+        DVRP_RmpController rmp(s);rmp.addRoutes(routes);auto first=rmp.solveLp();
+        check(first.status==RmpLpStatus::OptimalRmp && *first.artificialSum<1e-6,"cleanup Phase-I");
+        rmp.enterCostPhase();auto raw=rmp.solveLp();check(raw.status==RmpLpStatus::OptimalRmp,raw.message.c_str());const double optimum=*raw.objective;
+        for(bool boxed:{false,true,false}) {
+            rmp.addRoutes(routes);raw=rmp.solveLp();
+            if(boxed){rmp.setSoftBox(*raw.duals,1,.1);raw=rmp.solveLp();}
+            check(raw.status==RmpLpStatus::OptimalRmp,raw.message.c_str());const double expected=*raw.objective;
+            const auto size=rmp.columns().size();const auto removed=rmp.cleanColumnsRouteOpt(raw);
+            check(removed>0 && rmp.columns().size()+removed==size,"quantile cleanup not exercised");
+            auto after=rmp.solveLp();check(after.status==RmpLpStatus::OptimalRmp,after.message.c_str());
+            check(std::abs(*after.objective-expected)<1e-5,"positive-rc cleanup changed optimum");
+            if(boxed){check(after.softBoxActive,"softbox columns deleted as routes");rmp.clearSoftBox();}
+            rmp.addRoutes(routes);after=rmp.solveLp();check(after.status==RmpLpStatus::OptimalRmp,after.message.c_str());
+            check(std::abs(*after.objective-optimum)<1e-5 && rmp.columns().size()==routes.size(),"regeneration or LP index mapping failed");
+        }
+    }
+    for(auto backend:{PricingBackend::PlainLabeling,PricingBackend::BucketGraph}) {
+        StageSolveSession session(sample(),64);RootCgOptions o(backend);o.routeoptColumnLifecycle=true;
+        auto parent=DVRP_NodeSolver{}.solve(session,NodeState{{0,BranchStrategy::RyanFoster,{}},{}},o);
+        check(parent.status==RootCgStatus::LpConverged && parent.snapshot && !parent.inheritableRoutes.empty(),"closed-node export absent");
+        check(session.routeCount()==parent.snapshot->columns.size(),"temporary CG columns registered");
+        BpOptions bp(BranchStrategy::RyanFoster,backend);bp.nodeCg.routeoptColumnLifecycle=true;
+        auto result=DVRP_BpController{}.solve(sample(),bp);
+        check(result.status==BpStatus::Optimal && result.upperBound && std::abs(*result.upperBound-40)<1e-6,"live catalog BP differs from hand optimum");
+        check(result.inheritedColumns>0 && result.peakCatalogRoutes>0,"lifecycle bypassed inheritance");
+    }
+}
+int main(int argc,char** argv){try{
+    if(argc==2 && std::string(argv[1])=="lifecycle"){lifecycle();std::cout<<"K5 lifecycle checks passed\n";return 0;}
     {auto s=sample();s.customers.clear();for(int i=1;i<=1003;++i)s.customers.push_back({i,{1,0},1,0,90,0});
         DVRP_RmpController large(s);check(large.inspectModel().rows.size()==1003,"pricing bitset limit leaked into RMP");}
     for(auto backend:{PricingBackend::PlainLabeling,PricingBackend::BucketGraph}){

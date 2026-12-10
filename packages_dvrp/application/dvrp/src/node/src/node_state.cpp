@@ -4,6 +4,8 @@
 #include <set>
 #include <chrono>
 #include <atomic>
+#include <algorithm>
+#include <limits>
 namespace RouteOpt::Application::DVRP {
 void StageSolveSession::limitCachedModel(std::size_t maxColumns) {
     if(cachedModel_ && (!maxColumns || cachedModel_->columns().size()>maxColumns)) {
@@ -61,19 +63,35 @@ std::vector<RouteId> StageSolveSession::remember(std::span<const RmpColumn> colu
         if(!ids_.contains(key))missing.insert(std::move(key));
     }
     if(missing.size()>maxRoutes_-routes_.size())throw RouteCatalogLimit{};
-    routes_.reserve(routes_.size()+missing.size());
     std::vector<RouteId> result;result.reserve(columns.size());
     for(const auto& c:columns) {
         Key key{c.route.startKey,c.route.customerSequence};
         auto it=ids_.find(key);
         if(it==ids_.end()) {
-            const RouteId id=routes_.size();routes_.push_back(c.route);
+            if(nextRouteId_==std::numeric_limits<RouteId>::max())throw std::overflow_error("stage RouteId exhausted");
+            const RouteId id=nextRouteId_++;
+            routes_.emplace(id,c.route);
             try{it=ids_.emplace(std::move(key),id).first;}
-            catch(...){routes_.pop_back();throw;}
+            catch(...){routes_.erase(id);throw;}
+            peakRoutes_=std::max(peakRoutes_,routes_.size());
         }
         result.push_back(it->second);
     }
     return result;
+}
+std::size_t StageSolveSession::collectRoutes(std::span<const RouteId> keep) {
+    const std::set<RouteId> pinned(keep.begin(),keep.end());
+    // Validate the complete root set BEFORE reclaiming anything. Unknown or
+    // already retired IDs are an ownership error, not permission to evict data.
+    for(auto id:pinned)if(!routes_.contains(id))throw std::invalid_argument("catalog collection references an unknown RouteId");
+    std::size_t removed=0;
+    for(auto it=routes_.begin();it!=routes_.end();) {
+        if(pinned.contains(it->first)){++it;continue;}
+        const auto& r=it->second;
+        ids_.erase({r.startKey,r.customerSequence});
+        it=routes_.erase(it);++removed;++retiredRoutes_;
+    }
+    return removed;
 }
 std::vector<StageRoute> StageSolveSession::seeds(const NodeState& node) const {
     const auto context=normalizeBranches(data_->stage,node.context);

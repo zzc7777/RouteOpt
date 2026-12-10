@@ -93,7 +93,7 @@ enforce_mandatory_branch_refinement_if_needed()
 
 ## 7. 检查结果与风险
 
-新测试文件为 `test/ng/ng_adaptive_test.cpp`。2026-12-03成熟池调用修复后，CPLEX/Gurobi Release合并专项均 **49/49通过**，包含A11的以下5项；最新时间、日志与失败记录统一见[验证报告第11.5节](DVRP性能主链对齐验证与速度结果.md#115-成熟池调用修复与双后端专项)：
+新测试文件为 `test/ng/ng_adaptive_test.cpp`。2026-12-03成熟池调用修复后，CPLEX/Gurobi Release合并专项均 **49/49通过**，包含A11的以下5项；最新时间、日志与失败记录统一见[验证报告第11.5节](../结果/DVRP性能主链对齐验证与速度结果.md#115-成熟池调用修复与双后端专项)：
 
 - `memory`：独立 elementary 全集未被删、缩减确实放入某条周期路线、批量加强排除该周期、跨阶段拒绝和 revision 溢出。
 - `recovery`：真实 CG 缩减、与独立全集 LP=30 对照、父子节点/兄弟调用不污染。

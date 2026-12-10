@@ -97,7 +97,7 @@ options.nodeCg.poolMip.enabled = true; // BpOptions
 
 ## 5. 测试与证据
 
-12-03成熟池增量扩展已有枚举测试：每节点只有一次名额、未闭合、cutoff已结束、零调用/时间额度、池列规模超限，均以独立全集IP核对。修正后 CPLEX/Gurobi Release 相关专项均通过，详细计数、耗时和日志统一见[性能主链报告§11.5](C:/Users/zczhang/Documents/Codex/2026-07-16/zhengzhong-you-routeopt-https-github-com/Cpp/RouteOpt/reference/docs/实现说明/DVRP性能主链对齐验证与速度结果.md#115-成熟池调用修复与双后端专项)。Gurobi首次因当前进程缺少既有许可证路径而加载失败的记录保留；仅设置测试进程环境后重跑，没有改系统环境或许可证文件。
+12-03成熟池增量扩展已有枚举测试：每节点只有一次名额、未闭合、cutoff已结束、零调用/时间额度、池列规模超限，均以独立全集IP核对。修正后 CPLEX/Gurobi Release 相关专项均通过，详细计数、耗时和日志统一见[性能主链报告§11.5](C:/Users/zczhang/Documents/Codex/2026-07-16/zhengzhong-you-routeopt-https-github-com/Cpp/RouteOpt/reference/docs/结果/DVRP性能主链对齐验证与速度结果.md#115-成熟池调用修复与双后端专项)。Gurobi首次因当前进程缺少既有许可证路径而加载失败的记录保留；仅设置测试进程环境后重跑，没有改系统环境或许可证文件。
 
 本次尚未重跑Debug/ASAN或全量回归。报告§11中的首批四例开/关筛查发生在成熟池修正前，不能作为此增量的性能结果；下文11-30历史验收也不作为当前版本重跑成绩。
 

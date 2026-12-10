@@ -62,8 +62,9 @@ namespace RouteOpt::Application::DVRP {
             for (const auto& k:s.externalStarts) {
                 require(d.externalStarts.contains(k.startKey),"missing external dual"); finite(d.externalStarts.at(k.startKey));
             }
-            require(finite(*lp.objective)>=-TOLERANCE && finite(*lp.artificialSum)>=-TOLERANCE,"negative LP objective/artificial mass");
-            if (lp.phase==RmpPhase::Cost)
+            require((lp.softBoxActive || finite(*lp.objective)>=-TOLERANCE) && finite(*lp.artificialSum)>=-TOLERANCE,"negative LP objective/artificial mass");
+            require(lp.relaxCapacity==d.relaxCapacity && d.capacityDuals.size()==(d.relaxCapacity?s.externalStarts.size():0),"capacity dual identity mismatch");
+            if (lp.phase==RmpPhase::Cost && !lp.softBoxActive)
                 require(*lp.artificialSum<=TOLERANCE && lp.routeCost && near(*lp.routeCost,*lp.objective),
                         "cost phase not a verified real-route LP");
         }
@@ -88,7 +89,7 @@ namespace RouteOpt::Application::DVRP {
                 const double distance=routeOptDistance(previous,c.location);
                 cost=finite(cost+distance); load=finite(load+c.demand);
                 time=std::max(finite(time+distance),c.readyTime);
-                require(time<=c.dueDate+TOLERANCE && load<=start->remainingCapacity+TOLERANCE,"infeasible witness");
+                require(time<=c.dueDate+TOLERANCE && (duals.relaxCapacity || load<=start->remainingCapacity+TOLERANCE),"infeasible witness");
                 time=finite(time+c.serviceTime); previous=c.location;
                 dualSum=finite(dualSum+duals.customers.at(id));
             }
@@ -97,6 +98,7 @@ namespace RouteOpt::Application::DVRP {
             require(finite(time+last)<=s.returnDepot.deadline+TOLERANCE,"infeasible witness return");
             double rc=finite((duals.phase==RmpPhase::Cost?cost:0)-dualSum);
             if (r.route.startKey) rc=finite(rc-duals.externalStarts.at(r.route.startKey));
+            if(r.route.startKey && duals.capacityDuals.contains(r.route.startKey))rc=finite(rc-load*duals.capacityDuals.at(r.route.startKey));
             if(duals.ng && !duals.branches.empty())for(const auto& a:routeBranchArcs(r.route,duals.context.strategy))
                 if(auto it=duals.branches.find(a);it!=duals.branches.end())rc=finite(rc-it->second);
             if(duals.cuts)for(auto [id,value]:evaluateCuts(*duals.cuts,r.route))rc=finite(rc-value*duals.cutDuals.at(id));
@@ -109,7 +111,7 @@ namespace RouteOpt::Application::DVRP {
         namespace {
             bool sameDualDomain(const RmpDuals& a,const RmpDuals& b) {
                 return a.stageId==b.stageId && a.phase==b.phase && a.context==b.context
-                    && a.stamp==b.stamp && a.ng==b.ng && a.cuts==b.cuts;
+                    && a.stamp==b.stamp && a.ng==b.ng && a.cuts==b.cuts && a.relaxCapacity==b.relaxCapacity;
             }
             template<class Map> void requireKeys(const Map& a,const Map& b) {
                 require(a.size()==b.size(),"stabilization dual key count mismatch");
@@ -120,7 +122,7 @@ namespace RouteOpt::Application::DVRP {
             }
             void requireDualKeys(const RmpDuals& a,const RmpDuals& b) {
                 requireKeys(a.customers,b.customers);requireKeys(a.externalStarts,b.externalStarts);
-                requireKeys(a.branches,b.branches);requireKeys(a.cutDuals,b.cutDuals);
+                requireKeys(a.branches,b.branches);requireKeys(a.cutDuals,b.cutDuals);requireKeys(a.capacityDuals,b.capacityDuals);
             }
         }
         void DualStabilizer::reset() {center_.reset();consecutive_=0;forceRaw_=false;}
@@ -145,7 +147,7 @@ namespace RouteOpt::Application::DVRP {
                 }
             };
             blend(search.customers,center_->customers);blend(search.externalStarts,center_->externalStarts);
-            blend(search.branches,center_->branches);blend(search.cutDuals,center_->cutDuals);
+            blend(search.branches,center_->branches);blend(search.cutDuals,center_->cutDuals);blend(search.capacityDuals,center_->capacityDuals);
             search.heuristicOnly=changed;
             if(changed)++consecutive_;else {center_=raw;consecutive_=0;}
             return search;
@@ -168,7 +170,8 @@ namespace RouteOpt::Application::DVRP {
             requireDualKeys(*lp.duals,search);validateCutDuals(lp.cuts,search);
             if(!search.heuristicOnly)
                 require(search.customers==lp.duals->customers && search.externalStarts==lp.duals->externalStarts
-                        && search.branches==lp.duals->branches && search.cutDuals==lp.duals->cutDuals,
+                        && search.branches==lp.duals->branches && search.cutDuals==lp.duals->cutDuals
+                        && search.capacityDuals==lp.duals->capacityDuals,
                         "changed search values require a search-only marker");
             require(!search.heuristicOnly || lp.phase==RmpPhase::Cost,"Phase-I cannot use a search dual");
             require(p.heuristicOnly==search.heuristicOnly,"search dual/result purpose mismatch");
@@ -275,6 +278,7 @@ namespace RouteOpt::Application::DVRP {
         }
         RootCgBound computeBound(const StageProblem& s, const RmpLpResult& lp, const PricingResult& p) {
             validatePricingResult(s,lp,p,p.backend);
+            require(!lp.softBoxActive,"softbox cannot supply a full-model bound");
             RootCgBound b; b.stageId=s.stageId; b.modelRevision=lp.modelRevision; b.phase=lp.phase;
             b.context=lp.context;b.stamp=lp.stamp;b.cuts=lp.cuts;
             b.rowCount=s.customers.size()+s.externalStarts.size()+lp.duals->branches.size(); b.rmpObjective=*lp.objective;
@@ -286,6 +290,10 @@ namespace RouteOpt::Application::DVRP {
             for (const auto& [id,y]:lp.duals->customers) addDual(y);
             for (const auto& [key,y]:lp.duals->externalStarts) addDual(y);
             for (const auto& [a,y]:lp.duals->branches) addDual(y);
+            for(const auto& k:s.externalStarts)if(lp.duals->capacityDuals.contains(k.startKey)) {
+                const double term=finite(k.remainingCapacity*lp.duals->capacityDuals.at(k.startKey));
+                b.dualSum=finite(b.dualSum+term);absDualSum=finite(absDualSum+std::abs(term));
+            }
             if(lp.cuts)for(const auto& c:lp.cuts->definitions) {
                 const double y=lp.duals->cutDuals.at(c.id);
                 // Cuts have no artificial variable; do NOT put 1-y into the Phase-I minimum.
@@ -486,10 +494,11 @@ namespace RouteOpt::Application::DVRP {
             }
             remaining();
             auto registrationBegan=Clock::now();
-            result.inheritableRoutes=shared->remember(model->columns());
+            if(!o.routeoptColumnLifecycle)result.inheritableRoutes=shared->remember(model->columns());
             double initialRegistrationSeconds=std::chrono::duration<double>(Clock::now()-registrationBegan).count();
-            std::size_t initialRegisteredColumns=model->columns().size();
-            auto remember=[&](RootCgIteration& log) {
+            std::size_t initialRegisteredColumns=o.routeoptColumnLifecycle?0:model->columns().size();
+            auto remember=[&](RootCgIteration& log,bool exporting=false) {
+                if(o.routeoptColumnLifecycle && !exporting)return;
                 const auto begin=Clock::now();
                 const auto size=model->columns().size();
                 auto& mapping=result.inheritableRoutes;
@@ -507,6 +516,10 @@ namespace RouteOpt::Application::DVRP {
             NodeCgDetail::NgProgress ngProgress;
             NodeCgDetail::DualStabilizer stabilizer;
             NodeCgDetail::PoolMipSchedule poolSchedule;
+            bool boxInitialized=false;
+            double boxGamma=.1,boxDelta=0,boxCenterScore=0;
+            std::optional<RmpDuals> boxCenter;
+            std::optional<double> previousCostObjective;
             poolSchedule.newColumns=model->columns().size();
             auto level=o.useHeuristicPricing?PricingLevel::Light:PricingLevel::Exact;
             std::size_t productiveRounds=0,productiveSoftLimitRounds=0;
@@ -517,6 +530,8 @@ namespace RouteOpt::Application::DVRP {
             // A new ng/cut domain owns a fresh model and a fresh LP-column mapping.
             // Only the scalar valid bound and stage route identities survive.
             auto rebuild=[&](const std::vector<StageRoute>& keep,RootCgIteration& log) {
+                boxInitialized=false;boxCenter.reset();boxCenterScore=0;
+                previousCostObjective.reset();
                 result.snapshot.reset();result.inheritableRoutes.clear();
                 result.status=RootCgStatus::Error;
                 {Meter meter{result.lpReuse.modelSeconds};model.reset();remaining();model=shared->makeRmp(result.context,ro);++result.lpReuse.coldBuilds;}
@@ -572,13 +587,14 @@ namespace RouteOpt::Application::DVRP {
                 const auto lp=rmp.solveLp(log.lpTimeLimit);
                 log.phase=lp.phase; log.modelRevision=lp.modelRevision; log.lpStatus=lp.status;
                 log.lpSeconds=lp.solveSeconds; log.objective=lp.objective; log.artificialSum=lp.artificialSum;
+                log.softBoxActive=lp.softBoxActive;log.softBoxMass=lp.softBoxMass;log.relaxedCapacity=lp.relaxCapacity;
                 log.rmpData=lp.dataStatistics;
                 if (lp.status==RmpLpStatus::OptimalRmp) {
                     validateLp(s,lp);log.ngBranchRows=lp.duals->branches.size();
                     require(lp.context==result.context,"LP belongs to another node");
                     require(lp.lambda.size()==rmp.columns().size(),"LP/column snapshot size mismatch");
                     const auto integerBegin=Clock::now();
-                    if(auto witness=captureLpIntegerWitness(s,result.context,lp,rmp.columns())) {
+                    if(auto witness=lp.softBoxActive?std::optional<IntegerWitness>{}:captureLpIntegerWitness(s,result.context,lp,rmp.columns())) {
                         log.integerRouteCost=witness->routeCost;
                         if(!result.incumbent || witness->routeCost<result.incumbent->routeCost) {
                             result.incumbent=std::move(witness);
@@ -603,15 +619,70 @@ namespace RouteOpt::Application::DVRP {
                     resetLevel();
                     log.elapsedSeconds=elapsed(); remaining(); continue;
                 }
-                if(lp.phase==RmpPhase::Cost && *lp.artificialSum<=TOLERANCE) {
+                if(lp.phase==RmpPhase::Cost && o.routeoptColumnLifecycle) {
+                    // RouteOpt optimize_lp_one_iter.cpp: after objective change,
+                    // a large model is repeatedly cleaned by rc quantile. Keep
+                    // the same pricing level/softbox center and reoptimize; a
+                    // deleted LP column is NEVER a permanent pricing exclusion.
+                    const bool changed=previousCostObjective &&
+                        std::abs(*previousCostObjective-*lp.objective)>std::max(TOLERANCE*std::abs(*lp.objective),TOLERANCE);
+                    previousCostObjective=*lp.objective;
+                    if(changed && rmp.lpColumnCount()>10000) {
+                        std::size_t removed=0;
+                        {Meter meter{result.lpReuse.cleanupSeconds};++result.lpReuse.cleanupCalls;
+                         removed=rmp.cleanColumnsRouteOpt(lp);}
+                        if(removed) {
+                            result.lpReuse.removedColumns+=removed;
+                            log.removedColumns=removed;
+                            result.snapshot.reset();result.inheritableRoutes.clear();result.status=RootCgStatus::Error;
+                            log.columnsAfter=rmp.columns().size();
+                            log.action="RouteOpt rc-quantile cleanup; reoptimize same pricing level";
+                            log.elapsedSeconds=elapsed();remaining();continue;
+                        }
+                    }
+                }
+                if(lp.phase==RmpPhase::Cost && o.softBox && o.useHeuristicPricing && !boxInitialized) {
+                    boxCenter=*lp.duals;boxGamma=.1;
+                    const auto rows=s.customers.size()+s.externalStarts.size()+lp.duals->capacityDuals.size()+lp.duals->branches.size()+lp.duals->cutDuals.size();
+                    boxDelta=std::max(0.,*lp.objective)/std::max(std::size_t(1),rows)/10.;
+                    rmp.setSoftBox(*boxCenter,boxDelta,boxGamma);boxInitialized=true;
+                    log.action="initialize RouteOpt softbox";log.elapsedSeconds=elapsed();continue;
+                }
+                // SINGLE_RESOURCE is an LP relaxation. Repair an integer origin
+                // overload with the same capacity-RCC separation principle as
+                // RouteOpt. External overloads are excluded by their own rows.
+                if(lp.phase==RmpPhase::Cost && lp.relaxCapacity && !lp.softBoxActive) {
+                    bool integral=true;
+                    for(double x:lp.lambda)if(std::abs(x)>TOLERANCE && std::abs(x-1)>TOLERANCE)integral=false;
+                    std::vector<std::vector<int>> overloaded;
+                    if(integral)for(std::size_t j=0;j<lp.lambda.size();++j)if(lp.lambda[j]>1-TOLERANCE) {
+                        const auto& route=rmp.columns()[j].route;if(route.startKey)continue;
+                        double load=0;for(int id:route.customerSequence)load+=result.data->stage.customers.at(result.data->index.at(id)-1).demand;
+                        if(load>s.originStart.remainingCapacity+TOLERANCE)overloaded.push_back(route.customerSequence);
+                    }
+                    if(!overloaded.empty()) {
+                        auto routes=std::vector<StageRoute>{};for(const auto& col:rmp.columns())routes.push_back(col.route);
+                        const auto old=result.cuts?result.cuts->definitions.size():0;
+                        result.cuts=shared->withRccCuts(overloaded,result.cuts);
+                        auto pinned=std::make_shared<CutState>(*result.cuts);
+                        for(std::size_t i=old;i<pinned->definitions.size();++i)pinned->definitions[i].requiredForFeasibility=true;
+                        result.cuts=std::move(pinned);ro.cuts=result.cuts;
+                        require(result.cuts->definitions.size()>old,"capacity repair made no progress");
+                        result.cutStatistics.newRcc+=result.cuts->definitions.size()-old;
+                        boxInitialized=false;boxCenter.reset();
+                        log.action="repair integer capacity violation with RCC";rebuild(routes,log);continue;
+                    }
+                }
+                if(lp.phase==RmpPhase::Cost && !lp.softBoxActive && *lp.artificialSum<=TOLERANCE) {
                     ++costSolves;
-                    if(o.lpReuse.enabled && o.lpReuse.cleanColumns && cleanupPasses<o.lpReuse.maxCleanupPasses &&
+                    if(!o.routeoptColumnLifecycle && o.lpReuse.enabled && o.lpReuse.cleanColumns && cleanupPasses<o.lpReuse.maxCleanupPasses &&
                        costSolves%o.lpReuse.cleanupEvery==0 && rmp.columns().size()>=o.lpReuse.cleanupMinColumns) {
                         std::size_t removed=0;
                         {Meter meter{result.lpReuse.cleanupSeconds};++result.lpReuse.cleanupCalls;
                          removed=rmp.cleanColumns(lp,o.lpReuse.minReducedCost,o.lpReuse.maxColumnsRemoved);}
                         if(removed) {
                             ++cleanupPasses;result.lpReuse.removedColumns+=removed;
+                            log.removedColumns=removed;
                             // Dense real IDs have changed. Neither LP vectors nor append-prefix mappings survive.
                             result.snapshot.reset();result.inheritableRoutes.clear();result.status=RootCgStatus::Error;
                             remember(log);resetLevel();log.columnsAfter=rmp.columns().size();
@@ -712,7 +783,11 @@ namespace RouteOpt::Application::DVRP {
                     }
                     log.heuristicProductiveRounds=productiveRounds;
                     log.heuristicProductiveSoftLimitRounds=productiveSoftLimitRounds;
-                    log.heuristicEscalationReason=RootCgDetail::heuristicEscalationReason(o.earlySupply.enabled,p.status,
+                    if(o.routeoptSchedule) {
+                        if(!log.addedColumns)log.heuristicEscalationReason="no-new-columns";
+                        else if(rmp.lpColumnCount()>(level==PricingLevel::Light?15000u:20000u))
+                            log.heuristicEscalationReason="RouteOpt-LP-column-threshold";
+                    } else log.heuristicEscalationReason=RootCgDetail::heuristicEscalationReason(o.earlySupply.enabled,p.status,
                         log.addedColumns,productiveSoftLimitRounds,o.earlySupply.maxProductiveSoftLimitRoundsPerLevel);
                     // A soft quota interrupts a still productive search; it is
                     // not evidence that this level has exhausted useful columns.
@@ -720,13 +795,42 @@ namespace RouteOpt::Application::DVRP {
                     if(o.earlySupply.restartAfterExact && lp.phase==RmpPhase::Cost &&
                        mode==DVRP_NodeSolver::Mode::Full &&
                        log.heuristicEscalationReason=="productive-soft-limit-round-limit")deferredHeuristic=true;
-                    if(!log.heuristicEscalationReason.empty()){advance();log.action="advance pricing level (no proof)";}
+                    if(!log.heuristicEscalationReason.empty() && level==PricingLevel::Heavy && lp.softBoxActive) {
+                        if(lp.softBoxMass>TOLERANCE) {
+                            boxGamma/=10.;if(boxGamma<1e-4)boxGamma=0.;
+                            if(boxGamma>0)rmp.setSoftBox(*boxCenter,boxDelta,boxGamma);else rmp.clearSoftBox();
+                            log.action="shrink RouteOpt softbox; repeat HEAVY";
+                            log.elapsedSeconds=elapsed();continue;
+                        }
+                        rmp.clearSoftBox();advance();log.action="clear softbox; solve original RMP before EXACT";
+                    }
+                    else if(!log.heuristicEscalationReason.empty()){advance();log.action="advance pricing level (no proof)";}
                     else log.action="add heuristic columns (no proof)";
+                    if(lp.softBoxActive && log.heuristicEscalationReason.empty()) {
+                        bool changed=false;
+                        if(lp.softBoxMass<=TOLERANCE && boxDelta>1){boxDelta/=2.;changed=true;}
+                        double minimum=0;for(const auto& c:candidates)minimum=std::min(minimum,c.reducedCost);
+                        // RouteOpt's average-route estimate is a CENTER heuristic,
+                        // never a pruning bound (initial expected length = 10).
+                        const double estimate=*lp.objective+double(s.customers.size()+1)/shared->averageRouteLength()*minimum;
+                        if(estimate>boxCenterScore+TOLERANCE){boxCenterScore=estimate;boxCenter=*lp.duals;changed=true;}
+                        if(changed)rmp.setSoftBox(*boxCenter,boxDelta,boxGamma);
+                    }
                     log.elapsedSeconds=elapsed();remaining();continue;
                 }
                 if (const auto stop=RootCgDetail::classifyPricingStatus(p.status)) throw Stop{*stop,p.message};
                 RootCgDetail::validatePricingResult(s,lp,p,o.pricing.backend);
                 for (const auto& k:p.starts) log.minimumReducedCosts.emplace(k.startKey,k.minimumReducedCost);
+                auto bound=RootCgDetail::computeBound(s,lp,p);
+                log.bound=bound;result.snapshot->bound=bound;
+                if(bound.phase==RmpPhase::Cost)
+                    result.retainedLowerBound=std::max(result.retainedLowerBound.value_or(0),bound.lowerBound);
+                if(o.routeoptSchedule && mode==DVRP_NodeSolver::Mode::Full && bound.phase==RmpPhase::Cost && result.incumbent &&
+                   bound.lowerBound>=result.incumbent->routeCost-(o.absoluteGapTolerance+o.relativeGapTolerance*std::max(1.,result.incumbent->routeCost))) {
+                    result.status=RootCgStatus::IntegerGapClosed;
+                    result.message="integer gap closed by full pricing bound and physical witness; LP closure not claimed";
+                    log.action=result.message;log.elapsedSeconds=elapsed();remaining();break;
+                }
                 remaining();
                 if (!p.candidates.empty()) {
                     std::vector<StageRoute> routes;
@@ -751,10 +855,6 @@ namespace RouteOpt::Application::DVRP {
                     } else log.action="add columns";
                     log.elapsedSeconds=elapsed(); remaining(); continue;
                 }
-                auto bound=RootCgDetail::computeBound(s,lp,p);
-                log.bound=bound; result.snapshot->bound=bound;
-                if(bound.phase==RmpPhase::Cost)
-                    result.retainedLowerBound=std::max(result.retainedLowerBound.value_or(0),bound.lowerBound);
                 result.status=RootCgDetail::classifyBound(lp,bound,o.absoluteGapTolerance,o.relativeGapTolerance);
                 result.message=result.status==RootCgStatus::LpConverged?"root LP gap closed (not an integer solution)":
                     result.status==RootCgStatus::LpInfeasible?"positive full Phase-I lower bound: real-route LP infeasible":
@@ -880,7 +980,13 @@ namespace RouteOpt::Application::DVRP {
                         rebuild(keep,log);continue;
                     }
                 }
+                if(result.status==RootCgStatus::LpConverged && !rmp.columns().empty()) {
+                    double length=0;for(const auto& c:rmp.columns())length+=double(c.route.customerSequence.size());
+                    if(length>0)shared->averageRouteLength()=length/double(rmp.columns().size());
+                }
                 log.action=result.message; log.elapsedSeconds=elapsed(); remaining();
+                if(o.routeoptColumnLifecycle && result.status==RootCgStatus::LpConverged)
+                    remember(log,true); // Export only the surviving closed-node pool, not every CG batch.
                 if(o.lpReuse.enabled && mode==DVRP_NodeSolver::Mode::Full && result.status==RootCgStatus::LpConverged &&
                    lp.phase==RmpPhase::Cost && o.lpReuse.maxCachedColumns>0 && model->columns().size()<=o.lpReuse.maxCachedColumns) {
                     if(o.lpReuse.inheritBasis){Meter meter{result.lpReuse.basisSeconds};result.basis=model->captureBasis();}

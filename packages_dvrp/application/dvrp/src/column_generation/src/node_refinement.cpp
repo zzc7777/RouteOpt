@@ -205,7 +205,7 @@ namespace RouteOpt::Application::DVRP {
                         if(age<std::numeric_limits<std::size_t>::max())++age;
                     }
                     observed.inactiveClosures.emplace(c.id,age);
-                    if(age>=m.inactiveClosures && (c.family==Cuts::CutFamily::Rcc?rccFull:lmFull))
+                    if(!c.requiredForFeasibility && age>=m.inactiveClosures && (c.family==Cuts::CutFamily::Rcc?rccFull:lmFull))
                         eligible.push_back({c.id,age,slack,c.family});
                 }
                 std::stable_sort(eligible.begin(),eligible.end(),[](const auto& a,const auto& b){

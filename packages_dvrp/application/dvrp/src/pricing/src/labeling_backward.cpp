@@ -41,10 +41,10 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         const double service=previous.vertex<=w.data.n()?w.data.stage.customers[previous.vertex-1].serviceTime:0.;
         const double time=std::min(finite(c.dueDate+TOLERANCE+c.serviceTime),finite(previous.time-service-length));
         const double load=finite(previous.load+c.demand);
-        if(time<meeting || time<c.readyTime+c.serviceTime || load>capacity+TOLERANCE)return {};
+        if(time<meeting || time<c.readyTime+c.serviceTime || (!w.duals.relaxCapacity && load>capacity+TOLERANCE))return {};
         Label next;next.vertex=j;next.visits=previous.visits+1;next.pendingNext=pending;
         next.time=time;next.load=load;next.cost=finite(previous.cost+length);
-        next.rc=finite(finite(previous.rc+w.weight*length)-w.costs.customers[j]-w.branchDual(j,previous.vertex));
+        next.rc=finite(finite(previous.rc+w.weight*length)-w.customerDual(j)-w.branchDual(j,previous.vertex));
         if(w.data.cuts)next.rc=finite(next.rc-w.cutDual(j,previous.vertex));
         next.visited=previous.visited;
         if(w.data.ng)next.visited &= w.data.ng->neighborhoods.at(j);
@@ -79,7 +79,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         w.budget.checkDominance();++w.stats.dominanceChecks;
         if(a.vertex!=b.vertex || a.pendingNext!=b.pendingNext || a.rc>b.rc)return false;
         if(w.budget.options.level==PricingLevel::Light)return true;
-        if(a.time<b.time || a.load>b.load)return false;
+        if(a.time<b.time || (!w.duals.relaxCapacity && a.load>b.load))return false;
         if(w.budget.options.level==PricingLevel::Heavy)return true;
         if(w.data.ng) {
             if(visitLimitCertified)++w.stats.visitComparisonsSkipped;

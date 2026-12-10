@@ -1,75 +1,83 @@
-# DVRP夜间静态瓶颈批测
+# DVRP夜间静态瓶颈批测工具
 
-> 状态：已完成（脚本及用户67次正式批次；单次筛查）
+> 状态：实现中（工具可用，完整回归未完成）
 >
-> 最后更新：2026-12-04
+> 最后更新：2026-12-09
 
-## 边界与交付
+**各轮性能报告统一放在[结果目录](../结果/README.md)，当前静态筛查见[性能测试汇总](../结果/DVRP性能测试汇总.md)。** 各轮内容分别保留，不强制合并。本文件只说明工具、命令、证据和停止规则，不逐轮复制结果表或维护“下一次跑什么”的计划。
 
-只新增测试脚本及脚本测试，复用现有冻结构建、生产CLI、独立路线核查和进程预算工具；不改生产算法、默认参数、原版或实例。用户自行夜间运行，不恢复整体goal。
+## 1. 测试范围与默认配置
 
-默认55个完整Solomon100静态实例，不含此前暂缓的R208；所有客户时间0公开、无外部起点、不使用已知上界。主轨使用CPLEX、单线程、400万标签、aligned加独立EXACT批次1000、双向启发式、ng自适应、改善域枚举和限时池MIP。六个代表实例另测aligned旧配置及相同主配置的普通标签，共67次、每次300秒/6GiB，最多约5小时35分钟求解时间。新增组件组合不是单因素消融；不自动开启稳定化/强分支/LP克隆/保守消弧。
+入口为 `packages_dvrp/application/dvrp/test/benchmark/run_dvrp_overnight.py`。测试完整100客户静态阶段：全部时间0公开、无外部起点、CPLEX、单线程、no-u，不测试动态多起点性能，也不运行原版RouteOpt。
 
-## 文件与接口
+current沿用aligned rev4、桶图/双向、ng8、单资源、软盒、K5、EXACT1000、ng自适应、枚举、池MIP和现有割调度；实际生效项以CONFIG为准，不称为原版全部加速都已开启。默认55例（不含R208）并为六代表追加core/plain，共67次；显式all56＋no-controls为完整56例current，包括R208。
 
-- `test/benchmark/run_dvrp_overnight.py`：冻结准备、串行任务、续跑、报告；调用现有`alignment_harness.build_candidate`、`run_alignment.assess`与`run_routeopt_baseline.run_process`。
-- `test/benchmark/test_run_dvrp_overnight.py`：配置、队列、续跑完整性、异常分类、独立核查和报告测试。
-- 无新增C++文件、无生产接口变化；命令不要求用户手动写配置JSON。数据流为冻结源码/程序→静态输入→生产CLI→原始日志→独立核查→summary.md/json及指标表。
+core是同源码16列/前向启发式并关闭ng自适应、枚举、池MIP的组合；plain只切为普通标签。它们不是旧提交，也不是单因素固定dual消融。
 
-## 正确性和续跑边界
+## 2. 运行命令
 
-自动新建带时间目录，也可指定新目录；成功准备后续跑只用冻结程序，已完成任务不重跑。每次保存原始日志、命令、退出码、峰值内存、配置和哈希；中断尝试保留且可重试。输入/程序/核查工具变化拒绝混批。
-
-报告区分最优、超时、资源限制、进程错误及核查失败；UB必须有独立路线见证，下界/参考及配置需核对。单例崩溃可保留并继续其他实例；错误最优声明、界冲突或监控/清理失败停止等待检查。
-
-保留完整METRICS和根割记录，摘要提示根未闭合/精确定价/LP/拼接/整数搜索；计时包含嵌套，不相加作独占百分比。未输出最终指标时明确缺失，不凭超时猜瓶颈。本次不重跑RouteOpt，不把论文口径带上界基线与本批no-u直接作速度倍率。
-
-## 运行命令
-
-在仓库根目录执行：
+仓库根目录执行完整56例、每例五分钟：
 
 ```powershell
-python -B packages_dvrp/application/dvrp/test/benchmark/run_dvrp_overnight.py
+python -B packages_dvrp/application/dvrp/test/benchmark/run_dvrp_overnight.py --cases all56 --no-controls --seconds 300
 ```
 
-第一次自动新建 `build/dvrp-overnight-时间戳`，从当前含未提交更改的源码冻结构建独立Release程序，不使用旧build目录里可能过期的exe。CPLEX路径自动从本机既有cache读取，也可传`--cplex-root`。准备和构建另需几分钟，随后67次串行，每次外部300秒、内部295秒，为输出留裕量；不增加算法预算。单线程并固定一个逻辑CPU，默认mask=1。
+### R103修复候选与用户验证入口
 
-Windows构建单独放在仓库`build/nb-随机短名`，批次的`prepare-xxx/build-location.json`记录其位置，不能删除这个构建证据目录。不要将CMake构建层层放进长时间戳目录：本机原路径长度265字符使MSBuild FileTracker在TryCompile阶段报FTK1011。只准备、不开始求解可加`--prepare-only`，之后用原目录`--resume`开始。
+仅跑指定实例，例如半小时R103并先做RMP门禁：
 
-六个代表实例C101/C201/R101/R201/RC101/RC201优先连续跑core/current/plain三种配置，再跑其余主轨。core也是当前源码，只关闭近期组合，不是旧提交程序；两个控制各只有六例，不展开全参数矩阵。每项只跑一次，是明日定位用的筛查，不当作稳定中位数。R208可以通过显式`--cases r208`另测。
+```powershell
+python -B packages_dvrp/application/dvrp/test/benchmark/run_dvrp_overnight.py --cases r103 --no-controls --seconds 1800 --validation rmp
+```
 
-保持插电、当前电源计划，避免游戏或其他求解并行。脚本运行期间请求Windows不因空闲自动睡眠，退出时恢复；不改系统电源计划，不阻止用户手动睡眠或合盖动作。尽量不要合盖，屏幕可以关闭。
+`--cases`可传逗号分隔名称；`all/all55`排除R208，`all56`包含。每例时限允许3—1800秒，默认300秒；内部预算预留最多5秒输出，所以300对应295，1800对应1795。构建与验证门禁不计入单例求解预算。默认6GiB进程硬限、CPU mask=1；56例五分钟最坏求解4小时40分钟，默认67次最坏5小时35分钟。时间上限改变会改变实验条件，不混算倍率。
 
-中断后把终端打印的真实目录填入：
+`--validation rmp`在同一冻结源码的独立测试构建中，先运行Python核查测试、RMP及cut/CG专项，失败不启动实例；不是完整回归。只准备不开始实例可加`--prepare-only`，若同时选门禁仍会运行门禁。
+
+## 3. 冻结和构建是什么意思
+
+自动新建`build/dvrp-overnight-时间戳/`，复制本次需要的当前源码（包括未提交更改）、输入、核查工具和程序；运行固定副本，不使用可能过期的旧exe。CPLEX根目录从本机cache查找，也可传`--cplex-root`。
+
+Windows编译放在短路径`build/nb-随机名/`，由`prepare-xxx/build-location.json`记录。保留此目录和批次目录，避免MSBuild长路径失败；不要为续跑手工改冻结副本或覆盖exe。通常不传`--exe`，由工具从当前源码重新准备。
+
+保护原版和实例，研究文档不在本工具性能输入保护范围内，可由另一对话编辑。若同时修改生产源码或CMake，不能把旧批次当新代码结果。
+
+## 4. 中断与续跑
 
 ```powershell
 python -B packages_dvrp/application/dvrp/test/benchmark/run_dvrp_overnight.py --output build/dvrp-overnight-实际时间戳 --resume
 ```
 
-完成的最优/超时/资源上限不重跑；Interrupted尝试保留并在新attempt目录重试。已ready的批次不重编译、不换程序。改变核查脚本、冻结程序、实例、参考值或电源计划会拒绝混批；正确性/监控失败也不能用resume绕过。硬杀Python可能留下锁，先检查其记录PID，不自动删除未知锁。没有ready的失败准备会保留原日志，下一次重新准备。
+- 必须使用终端打印的真实目录。已ready批次只用其冻结程序，不重编译、不换参数；完成的最优/超时/资源限制不重跑。
+- Ctrl+C的Interrupted尝试保留，续跑新建attempt重试；正常TimeLimit不是Interrupted。
+- 源码/核查工具、程序、输入、参考、电源方案或机器不兼容会拒绝混批；修复后另建批次，不用resume绕过错误。
+- 正确性/监控错误会停止批次，先审查；没有ready的失败准备会保留日志，重试时新建prepare，不删除旧证据。
+- 不自动删未知锁或结束其他进程；强杀Python后先核对锁内PID。
+- 插电、保持同一电源模式、避免游戏或其它求解并行。工具按GUID识别电源计划，不因中英文说明变化误判。运行期间请求防空闲睡眠，退出恢复；不改电源方案，也不阻止手动合盖/睡眠。
 
-## 如何读明早的结果
+## 5. 输出与正确性边界
 
-先发终端最后打印的 `summary.md` 和 `summary.json` 路径即可，不必复制几百行日志。
+| 位置 | 含义 |
+| --- | --- |
+| `summary.md/json` | 状态、目标/界、独立核查、CONFIG、METRICS和初步诊断队列 |
+| `runs/<实例>-current/attempt-xxx/` | 命令、退出码、进程预算、stdout/stderr及执行记录 |
+| `checkpoint.json` | 可续跑检查点和证据摘要；不能手改 |
+| `manifest.json` | 冻结源码/程序/输入/工具、机器/电源和配置哈希；HEAD不等于实际脏工作区版本 |
+| `prepare-xxx/validation-*.log` | 可选门禁构建与测试记录，只有实际通过才写验证收据 |
 
-- `summary.md`：完成数、目标/界、独立路线核查、初步瓶颈分类和分项时间。
-- `summary.json`：实际CONFIG、SOLVE、完整METRICS、ROOT_CUT/ROOT_CUT_STOP、退出码、内存和每次日志路径。
-- `runs/`：每次命令、stdout/stderr、进程和执行记录；checkpoint.json为原子检查点。
-- `manifest.json`：固定源码/程序、输入、核查工具、机器和电源配置，包含本次未提交源码的实际哈希。
+真实路线独立核查覆盖、起点、容量、时间窗、返场和成本，不用生产验证器作为自己的oracle。状态、有效界和参考表仍另行检查；audit=True只说明见证可行，不保证最优。超时不派车，不表示不可行。
 
-例如根未闭合且EXACT占大部分时间，优先查精确定价；根已闭合而节点很多，查上下界与搜索树；LP占比高则看CG轮数和供列。分类是计时线索，不是自动完成因果分析。原版对照先使用已有同口径日志，不能把不同后端/上界历史成绩直接拼成倍率。
+Error/NumericalUnresolved即使有可行见证仍停止审查；METRICS在状态审查之前解析，不再因为Error提前退出而误报缺失。真的缺失/重复指标仍拒绝。RMP的`RMP_VERIFY_RETRY`诊断和数值恢复方法见[主链导读](DVRP定价主链对齐实现与导读.md#r103校验修复2026-12-09专项验证通过)。
 
-## 方法导读与本轮验证
+`IntegerGapClosed`与`LpConverged`不同：前者可能尚未取得根LP闭合收据，但有效界与独立整数见证已经闭合整数gap。不要仅据root_lp_closed=false把最优结果当根失败。
 
-`main → configuration/tasks → prepare → execute → evaluate/report`。`prepare`冻结版本并构建；`execute`负责串行时限/内存和日志；`evaluate`调用独立路线核查，再检查配置回显及跨配置有效界；`report`只整理结果，不参与求解。所有真实路线仍须独立覆盖/容量/时间窗/成本核查，不用生产验证器作为自己的oracle。
+计时存在嵌套，不相加作独占百分比；缺项记NA，不由超时猜瓶颈。代码级原因仍须核对，不把提示队列当因果证明。
 
-本轮脚本单测27/27通过，覆盖队列、混批拒绝、配置、独立核查、进程错误、checkpoint/日志篡改、重复任务和缺失指标。最终脚本C101三配置5秒冒烟均最优827.3并独立核查通过，实际resume显示Pending 0、没有重跑；证据在`build/dvrp-overnight-smoke-20261203-02/`。冒烟复用已验证且与当前生产源码相同的冻结程序，没有为小测重新干净构建；默认命令的冻结构建复用既有工具。早期开发冒烟01保留，不混入正式结果。没有重跑生产全量回归、RouteOpt或正式55例。
+## 6. 实现与验证入口
 
-随后用户首次默认构建暴露长路径问题，早前复用exe的冒烟未覆盖该路径。已改成短构建目录并增加`--prepare-only`；新增路径回归后28项脚本测试通过。用户失败批次`build/dvrp-overnight-20261203-234209-440564/prepare-001`保留，`prepare-002`已实际完成全新Release配置/构建和ready核查（构建证据在`build/nb-ocn4cpz5`）。该准备批次未正式求解；用户随后以同一冻结exe新建235416批次并运行完成，失败/准备日志保留。
+数据流：`main → configuration/tasks → prepare → execute → evaluate/report`。prepare固定输入/程序，execute串行控制预算，evaluate调用独立核查并检查状态/配置，report不参与求解。
 
-
-## 用户正式批次结果
-
-2026-12-04已读取 `build/dvrp-overnight-20261203-235416-483567/`：67/67完成，33最优、32超时、2路线库上限；其中current主配置21/55最优。67份见证核查通过，33次最优均匹配参考；未完成不等于不可行，且部分可行上界仍很差。
-
-批次完整来源651文件与归档清理前源码一致；之后仅清理Gurobi两个文件首行注释的尾空格，快照单列哈希差异。本次归档重跑脚本28/28和CPLEX相关20/20通过；未重跑速度或全量构建矩阵。紧凑配置/哈希/67行指标保存在[结果快照](../../benchmark-reference/dvrp-checkpoint-20261204.json)，结论及后续边界见[阶段交接](../计划/阶段交接-2026-12-04.md)。这不是与原版同日配对，也不证明动态多起点性能。
+- 本脚本负责冻结、队列、进程、续跑和报告。
+- `test_run_dvrp_overnight.py`覆盖参数、核查、异常指标、证据篡改与续跑。
+- 复用`alignment_harness.build_candidate`、`run_alignment.assess`和`run_routeopt_baseline.run_process`，不修改原版源码。
+- 各轮实际通过项和性能成绩只看[统一报告](../结果/DVRP性能测试汇总.md#5-之前几轮如何变化)；旧smoke不代替新版本完整回归。

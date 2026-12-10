@@ -128,6 +128,12 @@ def assess(log, execution, stage, reference, expected_profile):
     if execution['stopReason']=='CleanupError' or execution.get('cleanupWarnings'):
         row['errors'].append('Process-tree cleanup requires review')
     try:
+        # Diagnostics are evidence even when status/optimality review fails.
+        # In particular, Error must not masquerade as missing METRICS merely
+        # because its later status check raises before reaching this parser.
+        metrics = re.findall(r'^METRICS (.*)$', log, re.M)
+        row['metrics'] = solomon.fields(metrics[0]) if len(metrics) == 1 else None
+        row['rootCuts'] = [solomon.fields(x) for x in re.findall(r'^ROOT_CUT (.*)$', log, re.M)]
         profile = one_fields(log, 'CONFIG')
         row['profile'] = profile
         if json.loads(profile.get('profile', 'null')) != expected_profile:
@@ -193,9 +199,6 @@ def assess(log, execution, stage, reference, expected_profile):
             raise ValueError('Bound exceeds reference feasible objective')
         if row['status'] == 'Infeasible':
             raise ValueError('Known feasible static instance reported infeasible')
-        metrics = re.findall(r'^METRICS (.*)$', log, re.M)
-        row['metrics'] = solomon.fields(metrics[0]) if len(metrics) == 1 else None
-        row['rootCuts'] = [solomon.fields(x) for x in re.findall(r'^ROOT_CUT (.*)$', log, re.M)]
     except (ValueError, KeyError, TypeError, AssertionError) as exc:
         # An external cutoff before final output is incomplete, not a solver claim.
         if not execution['stopReason'] or row.get('reportedStatus'):

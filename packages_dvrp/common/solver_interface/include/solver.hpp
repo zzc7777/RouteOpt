@@ -56,6 +56,11 @@ namespace RouteOpt {
         int getMipBestBound(double* value) const;
         int setEnvMIPAbsGap(double value);
         int getVTypeArray(int first, int len, char* values) const;
+#if SOLVER_TYPE == 1
+        // One cold dual-simplex refinement; all shared-environment parameters
+        // are restored, including on an API error. Does not change the model.
+        int refineLpForVerification(double remainingSeconds) const;
+#endif
 #if SOLVER_TYPE == 0
         SOLVERmodel *model; ///< Pointer to the solver model (Gurobi model).
         SOLVERenv *env; ///< Pointer to the solver environment.

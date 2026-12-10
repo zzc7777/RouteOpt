@@ -44,8 +44,11 @@ namespace RouteOpt::Application::DVRP {
         RmpLpResult solveLp();
         RmpLpResult solveLp(double timeLimitSeconds); // This call only; no model revision change.
         void enterCostPhase(); // Requires the controller's own current zero-artificial result.
+        void setSoftBox(const RmpDuals& center,double delta,double gamma);
+        void clearSoftBox(); // Remove perturbations; next LP is the original RMP.
         RmpModelSnapshot inspectModel() const; // Actual solver data, not cached coefficients.
         const std::vector<RmpColumn>& columns() const; // Invalidated by additions or cleanup.
+        std::size_t lpColumnCount() const; // Includes Phase-I and softbox columns.
         bool belongsTo(const StageData* data, const RmpEnvironment* environment) const noexcept;
 
         std::shared_ptr<const RmpBasisSnapshot> captureBasis() const;
@@ -55,6 +58,10 @@ namespace RouteOpt::Application::DVRP {
         // Removes only current zero-valued, nonbasic-at-lower, positive-RC real columns.
         // Real IDs/solver indices compact; stage RouteIds are owned elsewhere and do not change.
         std::size_t cleanColumns(const RmpLpResult&,double minReducedCost,std::size_t maxRemove);
+        // RouteOpt rm_cols.cpp policy: retain the rc quantile, remove real
+        // positive-RC columns above it; perturbation/artificial columns stay.
+        // No permanent fixing: every deleted route remains in the pricing domain.
+        std::size_t cleanColumnsRouteOpt(const RmpLpResult&,double keepFraction=.67);
 
     private:
         struct Impl;

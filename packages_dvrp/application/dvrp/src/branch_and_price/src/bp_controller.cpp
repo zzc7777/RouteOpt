@@ -49,6 +49,7 @@ void accumulate(PricingStatistics& a,const PricingStatistics& b) {
     add(a.forwardLabels,b.forwardLabels);add(a.backwardLabels,b.backwardLabels);
     add(a.backwardGroups,b.backwardGroups);add(a.backwardReuseStarts,b.backwardReuseStarts);
     add(a.joinChecks,b.joinChecks);add(a.feasibleJoins,b.feasibleJoins);
+    add(a.frontierConnections,b.frontierConnections);add(a.candidateThresholdQueries,b.candidateThresholdQueries);add(a.candidateTupleUpdates,b.candidateTupleUpdates);
     add(a.joinDuplicateCandidates,b.joinDuplicateCandidates);
     add(a.heuristicRcDuplicateCandidates,b.heuristicRcDuplicateCandidates);
     add(a.joinBucketBoundChecks,b.joinBucketBoundChecks);add(a.joinBucketBoundSkips,b.joinBucketBoundSkips);
@@ -132,7 +133,15 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
         resources=session->resources();result.stagePreparations=1;
         result.preparationSeconds=session->preparationSeconds();
         for(;;) {
-            remaining(); updateBounds();
+            remaining();
+            if(o.nodeCg.routeoptColumnLifecycle) {
+                std::vector<RouteId> keep;
+                tree->forEachOpenNode([&](const auto& open){
+                    keep.insert(keep.end(),open.payload.seedRoutes.begin(),open.payload.seedRoutes.end());
+                });
+                session->collectRoutes(keep);remaining();
+            }
+            updateBounds();
             if(result.absoluteGap&&*result.absoluteGap<=tolerance(*result.upperBound,o)) {
                 result.status=BpStatus::Optimal; result.message="integer witness and global numerical gap closed"; break;
             }
@@ -256,6 +265,16 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
             require(cg.stageId==s.stageId&&cg.context==node.payload.context&&cg.backend==result.backend&&cg.direction==result.direction,"node CG identity mismatch");
             if(cg.retainedLowerBound)tree->updateActiveBound(*cg.retainedLowerBound);
             remaining();
+            if(cg.status==RootCgStatus::IntegerGapClosed) {
+                require(cg.incumbent && cg.retainedLowerBound && cg.snapshot && cg.snapshot->bound &&
+                    !cg.snapshot->lp.softBoxActive && cg.snapshot->bound->phase==RmpPhase::Cost &&
+                    cg.snapshot->bound->stamp==cg.snapshot->lp.stamp &&
+                    *cg.retainedLowerBound>=cg.incumbent->routeCost-tolerance(cg.incumbent->routeCost,o),
+                    "invalid pricing-based integer-gap certificate");
+                log.nodeLowerBound=tree->active()->lowerBound;
+                log.action="close integer gap using physical witness and full-pricing bound";
+                tree->closeActive(false);++result.nodesPruned;logTime();continue;
+            }
             if(cg.status==RootCgStatus::LpInfeasible) {
                 infeasibilityCertificate(s,cg); log.action="prune proven Phase-I infeasibility";
                 tree->closeActive(true); ++result.nodesInfeasible; logTime(); continue;
@@ -443,7 +462,10 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
     catch(const std::bad_alloc&) { result.status=BpStatus::ResourceLimit; }
     tree.reset(); // Include destruction of remaining queued payloads in the total budget.
     result.branchTesting=branchHistory.statistics();
-    if(session)result.catalogRoutes=session->routeCount();
+    if(session) {
+        result.catalogRoutes=session->routeCount();result.peakCatalogRoutes=session->peakRouteCount();
+        result.retiredCatalogRoutes=session->retiredRouteCount();
+    }
     session.reset();
     if(resources)result.solverResources=*resources;
     result.seconds=elapsed();

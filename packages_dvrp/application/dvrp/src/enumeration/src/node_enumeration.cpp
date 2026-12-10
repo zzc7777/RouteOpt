@@ -63,7 +63,7 @@ struct CompletionBounds {
                 prefix[visits]=prefix[visits-1];suffix[visits]=suffix[visits-1];
                 for(int i=0;i<=n;++i)for(int j=1;j<=n;++j)if(i!=j&&w.arcAllowed(i,j)) {
                     w.budget.checkDominance();
-                    const double step=down(edge(i,j)-w.costs.customers[j]);
+                    const double step=down(edge(i,j)-w.customerDual(j));
                     if(std::isfinite(prefix[visits-1][i]))
                         prefix[visits][j]=std::min(prefix[visits][j],down(prefix[visits-1][i]+step));
                     if(std::isfinite(suffix[visits-1][j]))
@@ -85,7 +85,7 @@ struct CompletionBounds {
                 } else {
                     for(int used=0;used<n;++used)
                         if(std::isfinite(prefix[used][i])&&std::isfinite(suffix[n-used-1][j]))
-                            best=std::min(best,down(down(prefix[used][i]+down(edge(i,j)-w.costs.customers[j]))+suffix[n-used-1][j]));
+                            best=std::min(best,down(down(prefix[used][i]+down(edge(i,j)-w.customerDual(j)))+suffix[n-used-1][j]));
                 }
             }
             if(best>threshold){allowed[i][j]=false;++output.fixedArcs;}
@@ -260,11 +260,12 @@ EnumerationResult enumerateImprovingRoutes(std::shared_ptr<const StageData> data
         // In ng nodes, retain explicit branch-row prices but give enumeration
         // full visit memory. This temporary state is NEVER installed in the LP.
         if(lp.ng)prepared.ng=fullNgState(*lp.ng);
-        const RoundCosts costs(prepared,duals,budget);
+        auto physicalDuals=duals;physicalDuals.relaxCapacity=false;
+        const RoundCosts costs(prepared,physicalDuals,budget);
         std::vector<const StartSpec*> starts{&data->stage.originStart};
         for(const auto& start:data->stage.externalStarts)starts.push_back(&start);
         for(const auto* start:starts) {
-            budget.check();SearchWorkspace storage;Work work(prepared,*start,duals,budget,stats,&storage,&costs);
+            budget.check();SearchWorkspace storage;Work work(prepared,*start,physicalDuals,budget,stats,&storage,&costs);
             enumerateStart(work,out,options,out.reducedCostThreshold);++out.startsCompleted;
         }
         budget.check();out.status=EnumerationStatus::Complete;

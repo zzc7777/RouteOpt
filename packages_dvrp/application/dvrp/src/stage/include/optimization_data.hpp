@@ -25,7 +25,7 @@ namespace RouteOpt::Application::DVRP {
     };
     enum class RmpPhase { Feasibility, Cost };
     enum class RmpLpStatus { OptimalRmp, TimeLimit, Error };
-    enum class RmpRowKind { Customer, ExternalStart, Branch, Cut };
+    enum class RmpRowKind { Customer, ExternalStart, Branch, Cut, ExternalCapacity };
 
     struct RmpRow {
         RmpRowKind kind{};
@@ -53,6 +53,8 @@ namespace RouteOpt::Application::DVRP {
         std::shared_ptr<const CutState> cuts;
         std::map<Cuts::CutId,double> cutDuals;
         bool heuristicOnly{}; // Search vector, never an original LP/EXACT certificate.
+        bool relaxCapacity{}; // SINGLE_RESOURCE domain, not physical route feasibility.
+        std::map<int,double> capacityDuals; // <= remainingCapacity, external starts only.
     };
     struct RmpReadStatistics {
         double optimizeSeconds{}, readSeconds{}, verificationSeconds{}; // Per solve, contained in solveSeconds.
@@ -78,12 +80,15 @@ namespace RouteOpt::Application::DVRP {
         std::shared_ptr<const NgState> ng;
         RmpReadStatistics dataStatistics;
         std::shared_ptr<const CutState> cuts;
+        bool relaxCapacity{}, softBoxActive{};
+        double softBoxMass{};
     };
     struct RmpOptions {
         double timeLimitSeconds{60.0}; // Per LP, not a BP time budget.
         std::shared_ptr<const NgState> ng;
         std::shared_ptr<const CutState> cuts; // Null means OFF. Shared StageData overload required.
         bool dualSimplex{false}; // Explicit method per call; false restores automatic selection.
+        bool relaxCapacity{false};
     };
 
     struct RmpSnapshotColumn {

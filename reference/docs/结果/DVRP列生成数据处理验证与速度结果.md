@@ -6,7 +6,7 @@
 
 ## 1. 实验口径
 
-只优化当前模型的固定行信息、路线登记和 LP 列快照；不改模型、定价、分支、ng/default/CLI。接口和行为见[模块说明](DVRP列生成数据处理优化模块.md)及[方法导读](DVRP列生成数据处理流程与方法导读.md)。
+只优化当前模型的固定行信息、路线登记和 LP 列快照；不改模型、定价、分支、ng/default/CLI。接口和行为见[模块说明](../实现说明/DVRP列生成数据处理优化模块.md)及[方法导读](../实现说明/DVRP列生成数据处理流程与方法导读.md)。
 
 环境：Windows、MSVC 19.44、C++20、CPLEX 22.1；使用现有 `build/dvrp-refactor` 的全开关配置。独立旧版从 `git archive fd2b22d packages_dvrp` 解出到 `build/cg-data-20261116/baseline`，不改旧生产源码。
 

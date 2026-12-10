@@ -27,7 +27,7 @@ bool sameSelection(const BranchSelection& a,const BranchSelection& b) {
 }
 namespace BpDetail {
 void validateConverged(const StageProblem& s,const RootCgResult& r) {
-    require(r.status==RootCgStatus::LpConverged&&r.stageId==s.stageId&&r.snapshot&&r.snapshot->bound,"missing closed node LP");
+    require(r.status==RootCgStatus::LpConverged&&r.stageId==s.stageId&&r.snapshot&&r.snapshot->bound&&!r.snapshot->lp.softBoxActive,"missing closed node LP");
     require(r.context==normalizeBranches(s,r.context),"noncanonical context");
     const auto& p=r.snapshot->lp; const auto& b=*r.snapshot->bound;
     require(p.stageId==s.stageId&&p.context==r.context&&p.phase==RmpPhase::Cost&&p.status==RmpLpStatus::OptimalRmp
@@ -55,7 +55,7 @@ IntegerRecoveryResult recoverIntegerRoutes(const StageProblem& s,const RootCgRes
         std::vector<StageRoute> tentative;
         for(std::size_t j=0;j<snap.columns.size();++j) {
             if(lp.lambda[j]>0) {
-                actual[j]=routeCost(s,r.context,snap.columns[j].route,bool(lp.ng));
+                actual[j]=routeCost(s,r.context,snap.columns[j].route,bool(lp.ng),lp.relaxCapacity);
                 require(near(actual[j],snap.columns[j].cost),"cached column cost mismatch");
             }
             if(lp.lambda[j]>=1-TOLERANCE && !hasRepeatedCustomers(snap.columns[j].route))tentative.push_back(snap.columns[j].route);

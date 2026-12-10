@@ -10,7 +10,7 @@
 
 用户运行 `build/static-gap-20261202-013049`：六个完整100客户静态实例、两套程序各三次，共36次，全部报告最优；36份路线的覆盖、容量、时间窗、返场及距离核查通过，与参考值一致，未发现跨运行目标/有效界冲突。各例DVRP三次的节点、CG、标签、支配和拼接等主要工作计数一致，时间存在波动。不是55例全量或动态多外部起点结论。
 
-沿用[配对工具](DVRP静态瓶颈配对测试工具.md)的CPLEX/单线程/no-u/300秒/6GiB配置；原版固定tag，DVRP冻结包含未提交功能的工作区，不能仅以HEAD `e89da20` 表示DVRP版本。启用双向桶图/ng8/分层定价/全树RCC与Rank-1/A01—A03；A04/A05/A06/A09/A10关闭，Node记忆、不缩减。它不是所有开关全开的试验，也不替换Gurobi/给定上界主基准。
+沿用[配对工具](../实现说明/DVRP静态瓶颈配对测试工具.md)的CPLEX/单线程/no-u/300秒/6GiB配置；原版固定tag，DVRP冻结包含未提交功能的工作区，不能仅以HEAD `e89da20` 表示DVRP版本。启用双向桶图/ng8/分层定价/全树RCC与Rank-1/A01—A03；A04/A05/A06/A09/A10关闭，Node记忆、不缩减。它不是所有开关全开的试验，也不替换Gurobi/给定上界主基准。
 
 下表均为三次进程墙钟中位数，倍率为DVRP/原版；不是各组件耗时中位数的相加。
 
@@ -215,7 +215,7 @@ cmake --build build/cut-budget-20261129/compile --config Debug --target dvrp_cut
 ctest --test-dir build/cut-budget-20261129/compile -C Debug -R "dvrp_cut_(cg|bp)_" --output-on-failure -j 1
 ```
 
-Debug为26项；Release两组分别74、47项。本轮未commit/push；用户数学稿重命名保留。接口与完整工作量公式并入[设计13](../设计/M1-标准BP-DVRP/13-默认范围Rank1扩展文件与接口.md)，行为见[lm模块](DVRP节点记忆lm-SRC模块.md)及[调度导读](DVRP生产割调度流程与方法导读.md)。
+Debug为26项；Release两组分别74、47项。本轮未commit/push；用户数学稿重命名保留。接口与完整工作量公式并入[设计13](../设计/M1-标准BP-DVRP/13-默认范围Rank1扩展文件与接口.md)，行为见[lm模块](../实现说明/DVRP节点记忆lm-SRC模块.md)及[调度导读](../实现说明/DVRP生产割调度流程与方法导读.md)。
 
 ### RC101退化定位与原版对照（2026-11-29追加）
 

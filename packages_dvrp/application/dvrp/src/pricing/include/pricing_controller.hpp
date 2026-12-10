@@ -38,6 +38,8 @@ namespace RouteOpt::Application::DVRP {
         double heuristicTimeLimitSeconds{0.25}; // Soft elapsed-call quota checked during search; recovery uses hard deadline.
         std::size_t heuristicMaxLabels{5000}; // Per start. Exact ignores both soft quotas.
         bool heuristicEarlySupply{false}; // Heuristics may stop a start after collecting a negative-route batch; never a certificate.
+        bool routeoptSupply{false}; // Incremental rc_std / deferred recovery, as in RouteOpt.
+        bool frontierJoins{false}; // Collect time-frontier arcs while extending.
         SafeArcOptions safeArcs;
         std::optional<double> incumbentRouteCost; // CG supplies an independently verified STAGE UB, excluding fixed cost.
     };
@@ -63,6 +65,7 @@ namespace RouteOpt::Application::DVRP {
         double graphBuildSeconds{}, searchSeconds{};
         std::size_t forwardLabels{}, backwardLabels{}, backwardGroups{}, backwardReuseStarts{};
         std::size_t joinChecks{}, feasibleJoins{};
+        std::size_t frontierConnections{}, candidateThresholdQueries{}, candidateTupleUpdates{};
         std::size_t joinDuplicateCandidates{}; // Eligible pairs already represented by a retained ordered route.
         std::size_t heuristicRcDuplicateCandidates{}; // Heuristic supply diversity only; never EXACT pruning.
         std::size_t joinBucketBoundChecks{}, joinBucketBoundSkips{}, joinSuffixBoundSkips{}, backwardIndexReuses{};

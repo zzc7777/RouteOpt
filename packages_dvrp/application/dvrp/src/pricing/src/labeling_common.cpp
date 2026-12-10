@@ -13,6 +13,7 @@
 #include <cmath>
 #include <set>
 #include <stdexcept>
+#include <tuple>
 
 namespace RouteOpt::Application::DVRP::PricingDetail {
     namespace {
@@ -46,7 +47,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         if(comparisonsUntilCheck==0){checkSearch();comparisonsUntilCheck=64;}
         --comparisonsUntilCheck;
     }
-    bool resourceCertifiesVisitLimit(const PreparedStage& p,double maxCapacity,double earliestStart,const Budget& budget) {
+    bool resourceCertifiesVisitLimit(const PreparedStage& p,double maxCapacity,double earliestStart,const Budget& budget,bool relaxCapacity) {
         if(!budget.options.resourceCertifiedVisitDominance || budget.options.level!=PricingLevel::Exact || !p.ng || p.n()==0)
             return false;
         budget.check();
@@ -73,7 +74,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             if(i>1)backward[i]=up(backward[i-1]-minService);
             if(!std::isfinite(load[i]) || !std::isfinite(forward[i]) || !std::isfinite(backward[i]))return false;
         }
-        bool capacityCertificate=minDemand>0,timeCertificate=minService>0;
+        bool capacityCertificate=!relaxCapacity && minDemand>0,timeCertificate=minService>0;
         auto exclude=[&](std::size_t prefix,std::size_t suffix) {
             const double loadLower=down(load[prefix]+load[suffix]);
             if(!std::isfinite(loadLower))return false;
@@ -205,7 +206,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         Label source;source.time=k.startTime;
         source.rc=k.kind==StartKind::External ? -d.externalStarts.at(k.startKey):0;
         if(seedSource) {
-            visitLimitCertified=resourceCertifiesVisitLimit(data,k.remainingCapacity,k.startTime,budget);
+            visitLimitCertified=resourceCertifiesVisitLimit(data,k.remainingCapacity,k.startTime,budget,d.relaxCapacity);
             if(visitLimitCertified)++stats.certifiedVisitStarts;
             retain(source);
         }
@@ -271,11 +272,17 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         const double load=checked(previous.load+c.demand);
         const double begin=std::max(checked(*departure+length),c.readyTime);
         const double time=checked(begin+c.serviceTime);
-        if(load>start.remainingCapacity+TOLERANCE || begin>c.dueDate+TOLERANCE
-            || time>data.stage.returnDepot.deadline+TOLERANCE || time>forwardLimit)return {};
+        if((!duals.relaxCapacity && load>start.remainingCapacity+TOLERANCE) || begin>c.dueDate+TOLERANCE
+            || time>data.stage.returnDepot.deadline+TOLERANCE)return {};
+        if(time>forwardLimit) {
+            if(budget.options.frontierJoins) {
+                frontier.push_back({parent,j});++stats.frontierConnections;
+            }
+            return {};
+        }
         Label next;next.visits=previous.visits+1;next.vertex=j;next.pendingNext=pending;next.time=time;next.load=load;
         next.cost=checked(previous.cost+length);
-        next.rc=checked(checked(previous.rc+weight*length)-costs.customers[j]-branchDual(previous.vertex,j));
+        next.rc=checked(checked(previous.rc+weight*length)-customerDual(j)-branchDual(previous.vertex,j));
         if(data.cuts)next.rc=checked(next.rc-cutDual(previous.vertex,j));
         if(!lmPenalties.empty()) {
             const auto width=lmPenalties.size(),row=labels.size();
@@ -317,7 +324,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         if(safeFilter && !budget.options.safeArcs.jumpArcs && a.time!=b.time)return false;
         // Preserve the baseline's cheap resource tests BEFORE bitset operations.
         if(budget.options.level==PricingLevel::Exact) {
-            if(!(a.vertex==b.vertex && a.time<=b.time && a.load<=b.load && a.rc<=b.rc))return false;
+            if(!(a.vertex==b.vertex && a.time<=b.time && (duals.relaxCapacity || a.load<=b.load) && a.rc<=b.rc))return false;
             if(data.ng) {
                 if(visitLimitCertified)++stats.visitComparisonsSkipped;
                 else if(a.visits>b.visits)return false;
@@ -335,7 +342,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         // RouteOpt dominance.hpp: LIGHT omits resources/memory, HEAVY omits memory.
         // RF obligations stay identical at ALL levels; expansion validates the selected elementary/ng domain.
         if(a.vertex!=b.vertex || a.rc>b.rc)return false;
-        if(budget.options.level==PricingLevel::Heavy && (a.time>b.time || a.load>b.load))return false;
+        if(budget.options.level==PricingLevel::Heavy && (a.time>b.time || (!duals.relaxCapacity && a.load>b.load)))return false;
         return !hasRfMemory || (a.visited & rfMask)==(b.visited & rfMask);
     }
     std::size_t Work::retain(Label l) {
@@ -390,7 +397,14 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                 return a.rc<b.rc || (a.rc==b.rc && a.id<b.id);
             };
             FinishedLabel next{id,cost,rc};
-            if(negativeLabels.size()<budget.options.maxNegativeRoutesPerStart)negativeLabels.push_back(next);
+            if(budget.options.routeoptSupply) {
+                if(rc<negativeThreshold) {
+                    negativeLabels.push_back(next);++stats.candidateTupleUpdates;
+                    if(negativeLabels.size()>=budget.options.maxNegativeRoutesPerStart)
+                        negativeThreshold=negativeLabels[negativeLabels.size()-budget.options.maxNegativeRoutesPerStart].rc;
+                }
+            }
+            else if(negativeLabels.size()<budget.options.maxNegativeRoutesPerStart)negativeLabels.push_back(next);
             else {auto worst=std::max_element(negativeLabels.begin(),negativeLabels.end(),less);
                   if(less(next,*worst))*worst=next;}
         }
@@ -424,9 +438,9 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             const double length=routeOptDistance(previous,c.location);
             cost=checked(cost+length);load=checked(load+c.demand);
             const double begin=std::max(checked(time+length),c.readyTime);
-            require(begin<=c.dueDate+TOLERANCE && load<=start.remainingCapacity+TOLERANCE,"invalid recovered route");
+            require(begin<=c.dueDate+TOLERANCE && (duals.relaxCapacity || load<=start.remainingCapacity+TOLERANCE),"invalid recovered route");
             time=checked(begin+c.serviceTime);previous=c.location;
-            dualSum=checked(dualSum+duals.customers.at(id));
+            dualSum=checked(dualSum+customerDual(data.index.at(id)));
         }
         const double last=routeOptDistance(previous,data.stage.returnDepot.location);
         cost=checked(cost+last);
@@ -452,7 +466,11 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         if(!answer.minimumReducedCost || *answer.minimumReducedCost>=RC_TOLERANCE)return out;
         out.push_back(*answer.bestRoute); // Always retain the minimum witness, including ties.
         std::vector<PricedRoute> others;
-        for(const auto& label:negativeLabels)if(label.id!=bestLabel) {
+        auto pending=negativeLabels;
+        std::sort(pending.begin(),pending.end(),[](const auto& a,const auto& b){return std::tie(a.rc,a.id)<std::tie(b.rc,b.id);});
+        for(const auto& label:pending)if(label.id!=bestLabel) {
+            if(budget.options.routeoptSupply && (others.size()+1>=budget.options.maxNegativeRoutesPerStart ||
+                std::abs(label.rc-(others.empty()?answer.bestRoute->reducedCost:others.back().reducedCost))<TOLERANCE))continue;
             auto r=recover(label.id,label.cost,label.rc);
             if(r.reducedCost<RC_TOLERANCE)others.push_back(std::move(r));
         }

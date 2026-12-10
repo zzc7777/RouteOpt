@@ -12,7 +12,7 @@
 namespace RouteOpt::Application::DVRP {
     enum class RootCgStatus {
         LpConverged, LpInfeasible, TimeLimit, ResourceLimit,
-        IterationLimit, NumericalUnresolved, Error, HeuristicProbeFinished
+        IterationLimit, NumericalUnresolved, Error, HeuristicProbeFinished, IntegerGapClosed
     };
     enum class CutMode { Off, Rcc, LmSrc, Both };
     enum class CutScope { RootOnly, EveryNode };
@@ -97,6 +97,9 @@ namespace RouteOpt::Application::DVRP {
         bool addInitialRoutes{true};
         double absoluteGapTolerance{1e-6}, relativeGapTolerance{1e-8};
         bool useHeuristicPricing{false}; // BP opts in; standalone root/exact oracle API stays unchanged.
+        bool routeoptSchedule{false}; // Natural supply / original LP-column exits, not 32 soft rounds.
+        bool softBox{false}; // RouteOpt bounded perturbation columns, not dual averaging.
+        bool routeoptColumnLifecycle{false}; // Repeated LP cleanup; catalog only at closed-node export.
         double lightTimeLimitSeconds{0.25}, heavyTimeLimitSeconds{1};
         std::size_t lightMaxLabels{5000}, heavyMaxLabels{20000};
         EarlySupplyOptions earlySupply;
@@ -123,11 +126,13 @@ namespace RouteOpt::Application::DVRP {
     };
     struct RootCgIteration {
         std::size_t iteration{}, stageId{}, modelRevision{};
-        std::size_t columnsBefore{}, columnsAfter{}, addedColumns{};
+        std::size_t columnsBefore{}, columnsAfter{}, addedColumns{}, removedColumns{};
         RmpPhase phase{RmpPhase::Feasibility};
         RmpLpStatus lpStatus{RmpLpStatus::Error};
         std::optional<PricingStatus> pricingStatus;
         std::optional<double> objective, artificialSum;
+        bool softBoxActive{}, relaxedCapacity{};
+        double softBoxMass{};
         std::map<int, std::optional<double>> minimumReducedCosts;
         std::optional<RootCgBound> bound;
         double lpTimeLimit{}, pricingTimeLimit{}, lpSeconds{}, pricingSeconds{}, elapsedSeconds{};

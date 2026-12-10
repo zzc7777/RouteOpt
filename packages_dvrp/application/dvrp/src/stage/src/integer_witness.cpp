@@ -15,7 +15,7 @@ double finite(double x) { require(std::isfinite(x),"nonfinite arithmetic"); retu
 void loc(Location p) { finite(p.x); finite(p.y); }
 }
 namespace IntegerWitnessDetail {
-double routeCost(const StageProblem& s,const BranchContext& ctx,const StageRoute& r,bool ngWalk) {
+double routeCost(const StageProblem& s,const BranchContext& ctx,const StageRoute& r,bool ngWalk,bool relaxCapacity) {
     const StartSpec* start=&s.originStart;
     if (r.startKey) {
         auto it=std::find_if(s.externalStarts.begin(),s.externalStarts.end(),[&](const auto& k){return k.startKey==r.startKey;});
@@ -28,7 +28,7 @@ double routeCost(const StageProblem& s,const BranchContext& ctx,const StageRoute
         require(it!=s.customers.end()&&(ngWalk||seen.insert(id).second),"unknown/repeated customer");
         double d=routeOptDistance(previous,it->location);
         cost=finite(cost+d); load=finite(load+it->demand); time=std::max(finite(time+d),it->readyTime);
-        require(load<=start->remainingCapacity+TOLERANCE && time<=it->dueDate+TOLERANCE,"capacity/time window violation");
+        require((relaxCapacity || load<=start->remainingCapacity+TOLERANCE) && time<=it->dueDate+TOLERANCE,"capacity/time window violation");
         time=finite(time+it->serviceTime); previous=it->location;
     }
     double d=routeOptDistance(previous,s.returnDepot.location); cost=finite(cost+d);
@@ -81,7 +81,7 @@ IntegerWitness validateIntegerRoutes(const StageProblem& s,const BranchContext& 
 
 std::optional<IntegerWitness> captureLpIntegerWitness(const StageProblem& s,const BranchContext& context,
     const RmpLpResult& lp,const std::vector<RmpColumn>& columns) {
-    if(lp.status!=RmpLpStatus::OptimalRmp || lp.phase!=RmpPhase::Cost)return {};
+    if(lp.status!=RmpLpStatus::OptimalRmp || lp.phase!=RmpPhase::Cost || lp.softBoxActive)return {};
     require(lp.stageId==s.stageId && lp.context==context,"integer LP identity mismatch");
     require(lp.lambda.size()==columns.size(),"integer LP/column count mismatch");
     require(lp.artificialSum && std::isfinite(*lp.artificialSum),"missing/nonfinite artificial mass");

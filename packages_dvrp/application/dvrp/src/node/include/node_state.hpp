@@ -54,6 +54,9 @@ public:
     void limitCachedModel(std::size_t maxColumns);
     std::vector<RouteId> remember(const std::vector<RmpColumn>&);
     std::vector<RouteId> remember(std::span<const RmpColumn>); // Borrowed for this call only.
+    // Caller supplies ALL active/queued references. Never called implicitly by
+    // a standalone node solve, which cannot know the caller's other nodes.
+    std::size_t collectRoutes(std::span<const RouteId> keep);
     std::vector<StageRoute> seeds(const NodeState&) const;
     std::shared_ptr<const CutState> withRccCuts(const std::vector<std::vector<int>>& customerSets,
         std::shared_ptr<const CutState> previous = {});
@@ -64,16 +67,22 @@ public:
     std::shared_ptr<const CutState> withSeparatedLmSrcCuts(const LmSrcCutBatch&,const RmpLpResult&,
         std::span<const RmpColumn>,const Cuts::SeparationBudget& = {},std::size_t* workUsed = nullptr);
     std::size_t routeCount() const {return routes_.size();}
+    std::size_t peakRouteCount() const {return peakRoutes_;}
+    std::size_t retiredRouteCount() const {return retiredRoutes_;}
     double preparationSeconds() const {return preparationSeconds_;}
     std::shared_ptr<const SolverResourceStatistics> resources() const {return environment_->statistics();}
     PoolMipUsage& poolMipUsage() {return poolMipUsage_;} // Stage-local soft effort, not inherited by nodes/stages.
+    double& averageRouteLength() {return averageRouteLength_;} // RouteOpt center heuristic only, never a bound.
 private:
     double preparationSeconds_{};
+    double averageRouteLength_{10};
     std::shared_ptr<const StageData> data_;
     std::shared_ptr<RmpEnvironment> environment_;
     DVRP_PricingController pricing_;
     std::size_t maxRoutes_;
-    std::vector<StageRoute> routes_;
+    std::map<RouteId,StageRoute> routes_; // Sparse after collection; IDs are never reused.
+    RouteId nextRouteId_{};
+    std::size_t peakRoutes_{},retiredRoutes_{};
     std::map<std::pair<int,std::vector<int>>,RouteId> ids_;
     Cuts::CutId nextCutId_{1};
     PoolMipUsage poolMipUsage_;

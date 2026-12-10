@@ -12,6 +12,7 @@
 
 namespace RouteOpt::Application::DVRP::RmpDetail {
     RmpLpStatus classifyLpStatus(int rawStatus); // Internal production policy, no fake solver.
+    double verifiedRouteReducedCost(double,double,double,double);
 }
 
 using namespace RouteOpt::Application::DVRP;
@@ -369,6 +370,54 @@ namespace {
 #endif
         DVRP_RmpController good(sample()); close(*optimal(good).artificialSum,3,"new environment after failure");
     }
+    void rcVerification() {
+        using RmpDetail::verifiedRouteReducedCost;
+        // Three tiny positive <= duals, each within 1e-6, can cause a total
+        // projection >1e-6. Solver RC=0 matches raw duals, not projected ones.
+        close(verifiedRouteReducedCost(0,0,1.2e-6,0),1.2e-6,"projected zero column RC");
+        close(verifiedRouteReducedCost(2,2,2.0000012,0),2.0000012,"positive RC projection");
+        close(verifiedRouteReducedCost(0,0,0,1),0,"positive basic variable");
+        for(const auto& v:std::vector<std::vector<double>>{
+            {0,1e-3,0,0}, {0,0,-1e-3,0}, {0,0,1e-3,1},
+            {std::numeric_limits<double>::quiet_NaN(),0,0,0}}) {
+            bool rejected=false;
+            try {verifiedRouteReducedCost(v[0],v[1],v[2],v[3]);}
+            catch(const std::exception& e) {
+                rejected=true;const std::string message=e.what();
+                check(message.find("solver_rc=")!=std::string::npos &&
+                      message.find("raw_expected_rc=")!=std::string::npos &&
+                      message.find("projected_expected_rc=")!=std::string::npos,"RC diagnostic fields missing");
+            }
+            check(rejected,"invalid RC accepted");
+        }
+    }
+    void lpRefinement() {
+#if SOLVER_TYPE == 1
+        RouteOpt::Solver solver{};solver.env=nullptr;solver.model=nullptr;
+        struct Cleanup {RouteOpt::Solver& s;~Cleanup(){if(s.model)s.freeModel();if(s.env)s.freeEnv();}} cleanup{solver};
+        auto api=[&](int code){check(code==0,"CPLEX refinement API code="+std::to_string(code));};
+        api(solver.loadEnv(nullptr));api(solver.setEnvOutputFlag(0,true));
+        double cost=1,lower=0,upper=RouteOpt::SOLVER_INFINITY;
+        api(solver.newModel("refinement",1,&cost,&lower,&upper,nullptr,nullptr));
+        int begin=0,index=0;double value=1,rhs=1;char sense='G';
+        api(solver.addConstraints(1,1,&begin,&index,&value,&sense,&rhs,nullptr));
+        const std::vector<int> dp={CPXPARAM_Simplex_Tolerances_Feasibility,
+            CPXPARAM_Simplex_Tolerances_Optimality,CPXPARAM_TimeLimit};
+        const std::vector<int> ip={CPXPARAM_Emphasis_Numerical,CPXPARAM_Advance,CPXPARAM_LPMethod};
+        std::vector<double> beforeD;std::vector<int> beforeI;
+        for(int id:dp){double v{};api(CPXgetdblparam(solver.env,id,&v));beforeD.push_back(v);}
+        for(int id:ip){int v{};api(CPXgetintparam(solver.env,id,&v));beforeI.push_back(v);}
+        auto restored=[&]{
+            for(std::size_t i=0;i<dp.size();++i){double v{};api(CPXgetdblparam(solver.env,dp[i],&v));check(v==beforeD[i],"double parameter leaked");}
+            for(std::size_t i=0;i<ip.size();++i){int v{};api(CPXgetintparam(solver.env,ip[i],&v));check(v==beforeI[i],"integer parameter leaked");}
+        };
+        api(solver.refineLpForVerification(10));restored();
+        double objective{};api(solver.getObjVal(&objective));close(objective,1,"refined LP objective");
+        check(solver.refineLpForVerification(-1)!=0,"invalid recovery budget accepted");restored();
+        api(solver.refineLpForVerification(0));restored(); // optimal or time-limited, no false completion assumption.
+        api(solver.refineLpForVerification(10));restored();
+#endif
+    }
     void perCallLimit() {
         DVRP_RmpController rmp(sample(),{60}); rmp.addInitialRoutes();
         const auto first=rmp.solveLp(30);
@@ -401,7 +450,8 @@ int main(int argc, char** argv) {
         {"matrix",matrix},{"phases",phases},{"initial",initial},{"resources",resources},
         {"validation",validation},{"identity",identity},{"duplicate",duplicate},{"empty",empty},
         {"infeasible",infeasible},{"full_lp",fullLp},{"fractional",fractional},{"pricing",pricing},
-        {"size",size},{"lifecycle",lifecycle},{"status",status},{"time_limit",timeLimit},{"per_call_limit",perCallLimit}};
+        {"size",size},{"lifecycle",lifecycle},{"status",status},{"time_limit",timeLimit},{"per_call_limit",perCallLimit},
+        {"rc_verification",rcVerification},{"lp_refinement",lpRefinement}};
     try {
         bool ran=false;
         for(const auto& [name,run]:cases) if(argc==1 || name==argv[1]) { run(); ran=true; std::cout<<"PASS rmp "<<name<<'\n'; }

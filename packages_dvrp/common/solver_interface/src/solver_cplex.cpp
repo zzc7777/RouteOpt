@@ -6,6 +6,7 @@
  */
 
 #include "solver.hpp"
+#include <array>
 #include <stdexcept>
 #include <string>
 #include <vector>
@@ -15,6 +16,35 @@ namespace RouteOpt {
 #if SOLVER_TYPE == 1
 
     const char* Solver::backendName() noexcept { return "CPLEX"; }
+
+    int Solver::refineLpForVerification(double remainingSeconds) const {
+        const std::array<int,3> doubles{CPXPARAM_Simplex_Tolerances_Feasibility,
+            CPXPARAM_Simplex_Tolerances_Optimality,CPXPARAM_TimeLimit};
+        const std::array<int,3> integers{CPXPARAM_Emphasis_Numerical,CPXPARAM_Advance,CPXPARAM_LPMethod};
+        std::array<double,3> oldD{};
+        std::array<int,3> oldI{};
+        // Read everything BEFORE changing anything: failed preparation is atomic.
+        for(std::size_t i=0;i<doubles.size();++i)
+            if(const int code=CPXgetdblparam(env,doubles[i],&oldD[i]))return code;
+        for(std::size_t i=0;i<integers.size();++i)
+            if(const int code=CPXgetintparam(env,integers[i],&oldI[i]))return code;
+        const std::array<double,3> tightD{1e-9,1e-9,remainingSeconds};
+        const std::array<int,3> tightI{1,0,CPX_ALG_DUAL};
+        int code=0;
+        for(std::size_t i=0;i<doubles.size() && !code;++i)
+            code=CPXsetdblparam(env,doubles[i],tightD[i]);
+        for(std::size_t i=0;i<integers.size() && !code;++i)
+            code=CPXsetintparam(env,integers[i],tightI[i]);
+        if(!code)code=CPXlpopt(env,model);
+        // Attempt ALL restorations even if solving or another restoration failed.
+        for(std::size_t i=0;i<doubles.size();++i) {
+            const int restore=CPXsetdblparam(env,doubles[i],oldD[i]);if(!code)code=restore;
+        }
+        for(std::size_t i=0;i<integers.size();++i) {
+            const int restore=CPXsetintparam(env,integers[i],oldI[i]);if(!code)code=restore;
+        }
+        return code;
+    }
 
     int Solver::getBasis(int* columns, int* rows, bool* available) const {
         *available = false;

@@ -17,7 +17,7 @@ std::optional<IntegerWitness> captureLpIntegerWitness(const StageProblem&, const
     const RmpLpResult&, const std::vector<RmpColumn>&);
 namespace BpDetail { void validateStage(const StageProblem&); }
 namespace IntegerWitnessDetail {
-    double routeCost(const StageProblem&, const BranchContext&, const StageRoute&, bool ngWalk=false);
+    double routeCost(const StageProblem&, const BranchContext&, const StageRoute&, bool ngWalk=false,bool relaxCapacity=false);
 }
 }
 #endif
