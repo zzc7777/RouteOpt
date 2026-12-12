@@ -57,6 +57,16 @@ std::optional<double> full(const StageProblem& s,const BranchContext& ctx,const 
 }
 double coefficientAt(const RmpModelSnapshot& s,int column,int row) {for(auto [h,v]:s.columns.at(column).coefficients)if(h==row)return v;return 0;}
 void matrix() {
+    {
+        const auto sample=fractional();StageSolveSession session(sample);
+        auto m=session.makeRmp({},{});m->addInitialRoutes();
+        close(session.averageRouteLength(),10);
+        session.observeRouteLength(m->columns());
+        close(session.averageRouteLength(),1);
+        m->addRoutes({{0,{3,5}},{0,{3,8}},{0,{5,8}}});
+        session.observeRouteLength(m->columns());
+        close(session.averageRouteLength(),1.25);
+    }
     close(RmpDetail::feasibleCutDual(7.9936057773011271e-15),0);
     check(RmpDetail::feasibleCutDual(-1e-15)==-1e-15,"small negative dual was discarded");
     bool rejectedPositive=false;try{RmpDetail::feasibleCutDual(1e-3);}catch(...){rejectedPositive=true;}check(rejectedPositive,"material positive dual accepted");
@@ -73,6 +83,21 @@ void matrix() {
     check(lp.duals->cutDuals.size()==1 && lp.duals->cutDuals.begin()->second<0,"negative cut dual not exercised");
     auto& pricing=session.pricing();pricing.bindCuts(cuts);auto priced=pricing.price(*lp.duals,{});check(priced.status==PricingStatus::Complete,priced.message);
     auto b=RootCgDetail::computeBound(s,lp,priced);check(b.rowCount==3,"cut counted as mass equality");close(b.dualSum,40);check(b.lowerBound<=40 && b.lowerBound>39.999,"weighted dual bound");
+    // RC101: adding a strictly zero dual does not add any RC arithmetic.
+    // A tiny nonzero price must still be included in the rounding guard.
+    auto extra=session.withRccCuts({{3,5}},cuts);
+    auto augmented=lp;
+    augmented.cuts=augmented.duals->cuts=extra;
+    augmented.stamp.cutRevision=augmented.duals->stamp.cutRevision=extra->revision;
+    pricing.bindCuts(extra);
+    auto guard=[&](double y) {
+        augmented.duals->cutDuals[extra->definitions.back().id]=y;
+        const auto checkPrice=pricing.price(*augmented.duals,{});
+        return RootCgDetail::computeBound(s,augmented,checkPrice).rcRoundingGuard;
+    };
+    check(guard(-0.)==b.rcRoundingGuard,"zero cut inflated rc correction");
+    check(guard(-1e-15)>b.rcRoundingGuard,"tiny nonzero price excluded from correction");
+    pricing.bindCuts(cuts);
     auto stale=priced;stale.cuts=std::make_shared<const CutState>(*cuts);bool rejected=false;
     try{RootCgDetail::validatePricingResult(s,lp,stale,PricingBackend::PlainLabeling);}catch(...){rejected=true;}check(rejected,"same version different cut object accepted");
     // Non-elementary coefficients greater than RHS must enter the matrix, not be silently filtered.
@@ -104,6 +129,50 @@ void fixtures() {
         check(r.status==RootCgStatus::LpConverged && r.cuts,r.message);close(*r.snapshot->lp.objective,40);close(*r.snapshot->bound->totalRmpObjective,47);
         auto expected=full(s,{},nullptr,o.manualRccSets);check(expected.has_value(),"full cut LP infeasible");close(*expected,*r.snapshot->lp.objective);
         o.useHeuristicPricing=true;auto h=DVRP_RootCgController{}.solve(s,o);check(h.status==RootCgStatus::LpConverged,h.message);close(*h.snapshot->lp.objective,40);
+        for(const auto& it:h.iterations)check(it.requestedLpMethod==RmpLpMethod::Configured,"unrequested LP schedule");
+        // Keep the LP fractional (30, IP=40): the manual RCC above closes the
+        // integer gap and may legitimately stop before the level entry check.
+        auto scheduled=o;scheduled.routeoptSchedule=true;scheduled.manualRccSets.clear();
+        const auto aligned=DVRP_RootCgController{}.solve(s,scheduled);
+        check(aligned.status==RootCgStatus::LpConverged,aligned.message);close(*aligned.snapshot->lp.objective,30);
+        int barriers=0,primals=0;
+        for(const auto& it:aligned.iterations) {
+            if(it.phase==RmpPhase::Feasibility)check(it.requestedLpMethod==RmpLpMethod::Configured,"Phase-I method override");
+            barriers+=it.requestedLpMethod==RmpLpMethod::Barrier;
+            primals+=it.requestedLpMethod==RmpLpMethod::Primal;
+        }
+        check(barriers>=3 && primals>0,"missing level entry or column reoptimization");
+        scheduled.softBox=true;
+        const auto boxed=DVRP_RootCgController{}.solve(s,scheduled);
+        check(boxed.status==RootCgStatus::LpConverged && !boxed.snapshot->lp.softBoxActive,boxed.message);
+        close(*boxed.snapshot->lp.objective,30);
+        bool rechecked=false,exact=false;
+        for(const auto& it:boxed.iterations) {
+            if(it.action=="reoptimize before checking HEAVY perturbations")rechecked=true;
+            if(it.phase==RmpPhase::Cost && it.pricingStatus && it.pricingLevel==PricingLevel::Exact) {
+                check(rechecked && !it.softBoxActive,"EXACT used perturbed objective");exact=true;
+            }
+            if(it.softBoxActive)check(!it.bound,"softbox leaked a node proof");
+        }
+        check(exact,"missing unperturbed exact pass");
+        auto after=scheduled;after.cuts.mode=CutMode::Both;after.cuts.routeoptSchedule=true;
+        const auto added=DVRP_RootCgController{}.solve(s,after);
+        // Here the RCC closes the integer gap, unlike the no-cut fixture
+        // above. Require both independent witnesses; do not assume an LP stamp.
+        check(added.status==RootCgStatus::IntegerGapClosed && added.retainedLowerBound &&
+              added.incumbent && added.pruningUpperBound && added.cutStatistics.newRcc>0,added.message);
+        close(*added.retainedLowerBound,40);close(*added.pruningUpperBound,40);
+        close(added.incumbent->routeCost,40);
+        bool validated=false;
+        for(std::size_t i=1;i<added.iterations.size();++i) {
+            const auto& v=added.iterations[i-1];
+            if(v.action!="validate new cuts; reoptimize pricing entry")continue;
+            check(v.requestedLpMethod==RmpLpMethod::Dual && !v.pricingStatus &&
+                  added.iterations[i].requestedLpMethod==RmpLpMethod::Barrier,
+                  "cut validation and new pricing LP methods were conflated");
+            validated=true;
+        }
+        check(validated,"missing dual-simplex cut validation");
         for(auto& c:s.customers)c.dueDate=0;auto infeasible=DVRP_RootCgController{}.solve(s,o);
         check(infeasible.status==RootCgStatus::LpInfeasible && infeasible.snapshot->bound->phase==RmpPhase::Feasibility,infeasible.message);
         check(!infeasible.snapshot->bound->totalLowerBound && !infeasible.retainedLowerBound,"Phase-I proof used as distance lower bound");
@@ -112,6 +181,27 @@ void fixtures() {
     }
 }
 void phaseOne() {
+    // A=-10, B=0, C=10. The real triangle needs all three pairs at 1/2.
+    // With perturbations AB=BC=.6 is feasible; AC has positive RC and is
+    // cleaned. Tightening the box or clearing it must reopen Phase-I.
+    for(bool shrink:{false,true}) {
+        auto triangle=fractional();triangle.customers[0].location={-10,0};triangle.customers[1].location={0,0};
+        DVRP_RmpController box(triangle);
+        const std::vector<StageRoute> pairs{{0,{3,5}},{0,{5,8}},{0,{3,8}}};
+        box.addRoutes(pairs);
+        auto lp=box.solveLp();close(*lp.artificialSum,0);box.enterCostPhase();lp=box.solveLp();close(*lp.objective,40);
+        auto center=*lp.duals;center.customers={{3,0},{5,1.5},{8,0}};
+        box.setSoftBox(center,1.,.4);lp=box.solveLp();
+        check(lp.status==RmpLpStatus::OptimalRmp && lp.softBoxActive,lp.message);
+        check(box.routeOptColumnCount()==10 && box.lpColumnCount()==12,"wrong auxiliary block count");
+        check(box.cleanColumnsRouteOpt(lp,.5)==1,"expected AC to leave the perturbed LP");
+        if(shrink)box.shrinkSoftBox();else box.clearSoftBox();
+        lp=box.solveLp(30,RmpLpMethod::Primal);
+        check(lp.status==RmpLpStatus::OptimalRmp && lp.phase==RmpPhase::Feasibility &&
+              !lp.softBoxActive && *lp.artificialSum>0,"lost Phase-I after softbox cleanup: "+lp.message);
+        box.addRoutes(pairs);lp=box.solveLp();close(*lp.artificialSum,0);
+        box.enterCostPhase();lp=box.solveLp();close(*lp.objective,40);
+    }
     auto s=fractional();StageSolveSession session(s);RmpOptions o;o.cuts=session.withRccCuts({{3,5,8}});
     auto rmp=session.makeRmp({},o);rmp->addRoutes({{0,{3,5}},{0,{3,8}},{0,{5,8}}});
     auto p=rmp->solveLp();check(p.status==RmpLpStatus::OptimalRmp,p.message);close(*p.artificialSum,1);

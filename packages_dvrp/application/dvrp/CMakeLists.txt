@@ -548,7 +548,8 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
         configure_dvrp_solver_test(dvrp_cut_baseline_test)
         add_test(NAME dvrp_cut_baseline COMMAND dvrp_cut_baseline_test)
         set_tests_properties(dvrp_cut_baseline PROPERTIES TIMEOUT 1200)
-        foreach(case fixtures random boundaries limits dynamic inheritance stopped_dynamic budget root_schedule)
+        foreach(case fixtures random boundaries limits dynamic inheritance stopped_dynamic budget root_schedule
+                     routeopt_schedule_rcc routeopt_schedule_lm routeopt_schedule_transition routeopt_schedule)
             add_test(NAME dvrp_cut_bp_${case} COMMAND dvrp_cut_bp_test ${case})
             set_tests_properties(dvrp_cut_bp_${case} PROPERTIES TIMEOUT 1200)
         endforeach()
@@ -585,6 +586,7 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
         configure_dvrp_solver_test(dvrp_node_session_test)
         add_test(NAME dvrp_node_session COMMAND dvrp_node_session_test)
         add_test(NAME dvrp_node_session_lifecycle COMMAND dvrp_node_session_test lifecycle)
+        add_test(NAME dvrp_node_session_alignment COMMAND dvrp_node_session_test alignment)
         set_tests_properties(dvrp_node_session_lifecycle PROPERTIES TIMEOUT 180)
         add_executable(dvrp_refactor_test test/refactor/refactor_consistency_test.cpp ${_bp_sources})
         target_include_directories(dvrp_refactor_test PRIVATE ${_bp_includes})
@@ -704,7 +706,7 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
         add_executable(dvrp_rmp_reuse_test test/rmp/rmp_reuse_test.cpp ${_rmp_reuse_sources})
         target_include_directories(dvrp_rmp_reuse_test PRIVATE src/node/include)
         configure_dvrp_solver_test(dvrp_rmp_reuse_test)
-        foreach(case basis clone cleanup invalidation isolation reopt)
+        foreach(case basis clone cleanup invalidation isolation reopt domain)
             add_test(NAME dvrp_rmp_reuse_${case} COMMAND dvrp_rmp_reuse_test ${case})
         endforeach()
         foreach (case matrix phases initial resources validation identity duplicate empty infeasible

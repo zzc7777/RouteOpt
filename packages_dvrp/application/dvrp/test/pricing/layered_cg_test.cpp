@@ -345,9 +345,15 @@ void restartBp(){
             const auto result=DVRP_BpController{}.solve(stage,o);auditBp(stage,all,expected,result);++calls;
             for(const auto& node:result.nodes)for(const auto& it:node.iterations){restarts+=it.heuristicRestartedAfterExact;
                 if(it.heuristicRestartedAfterExact)check(restart && it.phase==RmpPhase::Cost && it.pricingLevel==PricingLevel::Exact &&
-                    it.pricingStatus==PricingStatus::Complete && it.addedColumns && !it.bound,"BP restart lacks real exact supply");}
+                    it.pricingStatus==PricingStatus::Complete && it.addedColumns &&
+                    it.columnsAfter==it.columnsBefore+it.addedColumns &&
+                    it.heuristicRestartReason=="productive-soft-limit-deferred" &&
+                    it.minimumReducedCosts.size()==stage.externalStarts.size()+1 &&
+                    it.bound && it.bound->phase==RmpPhase::Cost && it.bound->modelRevision==it.modelRevision &&
+                    it.bound->minimumReducedCost<0,"BP restart lacks real exact supply and its corrected bound");}
         }
     }
+    check(restarts>0,"BP did not exercise the deferred restart");
     std::cout<<"restart_bp_independent_mip="<<calls<<" actual_restarts="<<restarts<<'\n';
 }
 void exactBatch(){

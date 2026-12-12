@@ -7,10 +7,13 @@
 #define ROUTEOPT_DVRP_PRICING_INTERNAL_HPP
 #include "pricing_controller.hpp"
 #include "route_opt_macro.hpp"
+#include <algorithm>
 #include <chrono>
+#include <cstdint>
 #include <limits>
 #include <deque>
 #include <stdexcept>
+#include <utility>
 
 namespace RouteOpt::Application::DVRP::PricingDetail {
     struct StartArcFilter;
@@ -63,10 +66,39 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
     // shared backward labels use the whole group's max capacity/min start time.
     // Does not change the route domain or any extension/join/recovery guard.
     bool resourceCertifiesVisitLimit(const PreparedStage&,double maxCapacity,double earliestStart,const Budget&,bool relaxCapacity=false);
+    struct Label;
+    struct SearchWorkspace;
+    // RouteOpt rank1_cuts/chg_rc_getter: one immutable slot order and edge
+    // bitmap per pricing round. Only customers can seed or carry a residue.
+    struct LmPlan {
+        using Slot=std::uint32_t;
+        static constexpr Slot absent=std::numeric_limits<Slot>::max();
+        struct Rule { std::size_t definition; double penalty; int denominator; bool arc; };
+        struct Vertex {
+            std::vector<Slot> local, seeds; // Global slot -> compact index; slots with positive multipliers.
+            std::vector<unsigned char> initial; // C union memory, local indices only.
+        };
+        std::vector<Rule> rules;
+        std::vector<Vertex> vertices;
+        std::vector<std::size_t> edgeRows;
+        std::vector<std::uint64_t> edgeBits;
+        LmPlan(const PreparedStage&,const RmpDuals&,const Budget&);
+        bool retains(std::size_t cut,int from,int to) const {
+            if(!rules[cut].arc)return true; // Node retention checked by endpoint membership.
+            const auto row=edgeRows[std::size_t(from)*vertices.size()+to];
+            return (edgeBits[row+cut/64]>>(cut%64))&1;
+        }
+        unsigned char residue(const SearchWorkspace&,const Label&,std::size_t cut) const;
+        void extend(SearchWorkspace&,const Label& previous,Label& next) const;
+        bool dominates(const SearchWorkspace&,const Label& a,const Label& b) const;
+        bool concatenate(double& rc,double cutoff,const SearchWorkspace&,const Label&,
+                         const SearchWorkspace&,const Label&) const;
+    };
     // Numeric contributions belong to ONE pricing invocation, never to the graph cache.
     struct RoundCosts {
         std::vector<double> customers, rcc;
         int stride{};
+        LmPlan rank1;
         RoundCosts(const PreparedStage&,const RmpDuals&,const Budget&);
     };
     struct Label {
@@ -76,7 +108,8 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         double time{}, load{}, rc{}, cost{};
         routeOptLong visited;
         std::size_t predecessor{NO_LABEL};
-        std::size_t lmState{NO_LABEL}; // Row in the workspace's flat, stable-index residue array.
+        std::size_t lmState{},lmBegin{}; // Offsets in lmStates and lmActive; no pointers across reallocation.
+        LmPlan::Slot lmCount{};
         bool active{true}, extended{false};
     };
     struct Bucket {
@@ -99,10 +132,46 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
     struct SearchWorkspace {
         std::vector<Label> labels;
         std::vector<unsigned char> lmStates;
+        std::vector<LmPlan::Slot> lmActive;
+        std::vector<std::size_t> displaced; // Scratch for one open-bucket insertion, not a pending queue.
+        void clearLabels() { labels.clear();lmStates.clear();lmActive.clear();displaced.clear(); }
         std::vector<Bucket> buckets;
         std::vector<std::vector<std::size_t>> vertexLabels;
         std::deque<std::size_t> pending;
     };
+    // RouteOpt dominance.hpp::doDominance. The back of the ID vector is
+    // the open list's front. Neither the expansion queue nor a closed (RC-
+    // sorted) bucket participates in move-to-front.
+    template<class Search>
+    std::optional<std::size_t> insertUndominated(Search& search,SearchWorkspace& pool,
+                                                std::vector<std::size_t>& ids,Label&& next) {
+        auto& displaced=pool.displaced;
+        displaced.clear();
+        for(std::size_t i=ids.size();i>0;) {
+            const auto id=ids[--i];
+            const auto& old=pool.labels[id];
+            if(!old.active){displaced.push_back(id);continue;}
+            // All cut supplements are nonnegative. Preserve the exact RC
+            // comparisons of both DVRP predicates, and prefer old on a tie.
+            if(old.rc<=next.rc && search.dominates(old,next)) {
+                if(i+1<ids.size()) {
+                    std::move(ids.begin()+i+1,ids.end(),ids.begin()+i);
+                    ids.back()=id;
+                }
+                return {};
+            }
+            if(next.rc<=old.rc && search.dominates(next,old))displaced.push_back(id);
+        }
+        // A later rejection or a soft limit in dominates/retain must not
+        // invalidate old labels. Keep their stable IDs for predecessor chains.
+        const auto id=search.retain(std::move(next));
+        if(!displaced.empty()) {
+            for(auto old:displaced)pool.labels[old].active=false;
+            ids.erase(std::remove_if(ids.begin(),ids.end(),[&](auto old){return !pool.labels[old].active;}),ids.end());
+        }
+        ids.push_back(id);
+        return id;
+    }
     struct Work {
         const PreparedStage& data;
         const StartSpec& start;
@@ -132,14 +201,6 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         struct Crossing {std::size_t parent;int next;}; // Resources/cost are read from the prefix and immutable graph.
         std::vector<Crossing> frontier;
         std::size_t completedNegativeRoutes{}; // This start/call only; no exact-search stopping rule.
-        std::vector<double> lmPenalties;
-        std::vector<int> lmDenominators;
-        struct LmVisit { std::size_t cut; int multiplier; };
-        std::vector<std::vector<LmVisit>> lmVisits; // Existing node-memory sparse fast path.
-        std::vector<std::vector<LmVisit>> lmArcVisits; // Arc cuts at C union memory-edge endpoints.
-        std::vector<const Cuts::CutDefinition*> lmArcDefinitions; // Active-cut slots; null means Node.
-        bool lmArcRetains(std::size_t cut,int from,int to) const;
-        unsigned char residue(const Label& label,std::size_t cut) const;
         // Compiled per-start rules. RF external truth is constant (-1=true,-2=false).
         struct RfRule { int first, second; bool together; };
         std::vector<RfRule> rfRules;

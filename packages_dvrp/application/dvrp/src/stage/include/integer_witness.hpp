@@ -14,7 +14,7 @@ IntegerWitness validateIntegerRoutes(const StageProblem&, const BranchContext&, 
 // A proposal from a single CURRENT LP, not CG closure or a lower-bound certificate.
 // Invalid identity/shape throws; fractional/Phase-I/infeasible route proposals return empty.
 std::optional<IntegerWitness> captureLpIntegerWitness(const StageProblem&, const BranchContext&,
-    const RmpLpResult&, const std::vector<RmpColumn>&);
+    const RmpLpResult&, const std::vector<RmpColumn>&, bool allowUnusedSoftBox=false);
 namespace BpDetail { void validateStage(const StageProblem&); }
 namespace IntegerWitnessDetail {
     double routeCost(const StageProblem&, const BranchContext&, const StageRoute&, bool ngWalk=false,bool relaxCapacity=false);

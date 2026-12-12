@@ -17,6 +17,19 @@
 
 namespace RouteOpt::Application::DVRP {
     using namespace PricingDetail;
+    // RouteOpt exact.hpp::adjustResourceMeetPointInPricing. The factor is
+    // relative to the CURRENT split and decays only on direction changes.
+    void BidirectionalWorkspace::adjustMeeting(double fraction,bool reuse) {
+        if(!reuse){adjustment=.2;lastDirection=0;}
+        const double f=double(liveForward),b=double(liveBackward);
+        if(std::abs(f-b)>.2*std::min(f,b)) {
+            const int step=f>b?-1:1;
+            if(lastDirection==-step)adjustment*=.5;
+            lastDirection=step;
+            fraction*=1+step*adjustment;
+        }
+        balancedFraction=std::clamp(fraction,0.,1.);
+    }
     PricingDirection effectivePricingDirection(RmpPhase phase,const PricingOptions& options) {
         return options.level==PricingLevel::Exact ||
             (phase==RmpPhase::Cost && options.bidirectionalHeuristics)
@@ -91,9 +104,8 @@ namespace RouteOpt::Application::DVRP {
             require(o.direction==PricingDirection::Forward || o.direction==PricingDirection::Bidirectional,"unknown pricing direction");
             require(o.splitResource==BidirectionalSplitResource::Time || o.splitResource==BidirectionalSplitResource::Capacity,"unknown bidirectional split resource");
             require(!o.bidirectionalHeuristics ||
-                (o.direction==PricingDirection::Bidirectional && o.splitResource==BidirectionalSplitResource::Time
-                 && impl_->data.context.strategy!=BranchStrategy::RyanFoster),
-                "bidirectional heuristics require bidirectional Time pricing without RF");
+                (o.direction==PricingDirection::Bidirectional && impl_->data.context.strategy!=BranchStrategy::RyanFoster),
+                "bidirectional heuristics require bidirectional pricing without RF");
             if(o.direction==PricingDirection::Bidirectional) {
                 require(impl_->data.context.strategy!=BranchStrategy::RyanFoster,"RF + bidirectional pricing is not supported");
                 require(std::isfinite(o.meetingFraction)&&o.meetingFraction>=0&&o.meetingFraction<=1,"invalid bidirectional meeting fraction");
@@ -135,10 +147,8 @@ namespace RouteOpt::Application::DVRP {
                 filterAttempted=true;++r.statistics.safeArcBuilds;
                 filters=buildSafeArcFilters(data,d,costs,budget,r.statistics,graph,*o.incumbentRouteCost,o.safeArcs.maxWork);
             };
-            const auto oldFraction=impl_->bidirectional.balancedFraction;
-            const auto oldConfiguredFraction=impl_->bidirectional.configuredFraction;
-            const auto oldConfiguredSplitResource=impl_->bidirectional.configuredSplitResource;
-            const auto oldHasBalance=impl_->bidirectional.hasBalance;
+            std::optional<double> nextMeeting;
+            bool reuseMeeting=false;
             bool quotaReached=false;
             auto solveStart=[&](const StartSpec& start) {
                 Work w(data,start,d,budget,r.statistics,&impl_->workspace,&costs);
@@ -204,8 +214,10 @@ namespace RouteOpt::Application::DVRP {
                     }
                 }
                 const bool exact=o.level==PricingLevel::Exact;
-                const bool sameFraction=exact && bi.hasBalance && bi.configuredFraction==o.meetingFraction && bi.configuredSplitResource==o.splitResource;
-                const double fraction=exact && o.balanceBidirectional && sameFraction?bi.balancedFraction:o.meetingFraction;
+                const bool sameFraction=bi.hasBalance && bi.configuredFraction==o.meetingFraction &&
+                    bi.configuredSplitResource==o.splitResource && bi.alignedBalance==o.routeoptSupply;
+                reuseMeeting=sameFraction && o.balanceBidirectional && (exact || o.routeoptSupply);
+                const double fraction=reuseMeeting?bi.balancedFraction:o.meetingFraction;
                 const double first=std::min(s.originStart.startTime,s.returnDepot.deadline);
                 const double meeting=first+(s.returnDepot.deadline-first)*fraction;
                 r.statistics.meetingPoint=o.splitResource==BidirectionalSplitResource::Capacity?fraction*s.originStart.remainingCapacity:meeting;
@@ -213,13 +225,8 @@ namespace RouteOpt::Application::DVRP {
                 runBidirectional(data,d,costs,budget,r,impl_->workspace,bi,forward,backward,meeting,fraction,filters?&*filters:nullptr);
                 quotaReached=r.statistics.heuristicBackwardSoftStops || r.statistics.heuristicForwardSoftStops || r.statistics.heuristicJoinSoftStops;
                 budget.check();
-                if(exact && o.balanceBidirectional) {
-                    double next=fraction;
-                    if(r.statistics.forwardLabels>2*r.statistics.backwardLabels)next-=0.05;
-                    else if(r.statistics.backwardLabels>2*r.statistics.forwardLabels)next+=0.05;
-                    bi.balancedFraction=std::clamp(next,0.05,0.95);bi.configuredFraction=o.meetingFraction;
-                    bi.configuredSplitResource=o.splitResource;bi.hasBalance=true;
-                }
+                if(exact && o.balanceBidirectional && (!o.routeoptSupply || data.context.decisions.empty()))
+                    nextMeeting=fraction;
             } else {
                 solveStart(s.originStart);
                 for(const auto& start:s.externalStarts)solveStart(start);
@@ -242,10 +249,7 @@ namespace RouteOpt::Application::DVRP {
                 if(certified)++r.statistics.safeArcCertificates;
                 else {
                     ++r.statistics.safeArcFallbacks;
-                    impl_->bidirectional.balancedFraction=oldFraction;
-                    impl_->bidirectional.configuredFraction=oldConfiguredFraction;
-                    impl_->bidirectional.configuredSplitResource=oldConfiguredSplitResource;
-                    impl_->bidirectional.hasBalance=oldHasBalance;
+                    nextMeeting.reset(); // the retry owns the only successful feedback
                     auto retryOptions=o;retryOptions.safeArcs.enabled=false;
                     budget.check();retryOptions.timeLimitSeconds=o.timeLimitSeconds-std::chrono::duration<double>(Clock::now()-began).count();
                     if(retryOptions.timeLimitSeconds<=0)throw Interrupted{PricingStatus::TimeLimit,"no time for full-graph arc-filter verification"};
@@ -254,6 +258,20 @@ namespace RouteOpt::Application::DVRP {
                     r=std::move(retry);budget.check();
                     if(r.status==PricingStatus::Complete)r.message="full graph repriced after conservative arc-filter proof fallback";
                 }
+            }
+            if(nextMeeting) {
+                auto& bi=impl_->bidirectional;
+                if(o.routeoptSupply)bi.adjustMeeting(*nextMeeting,reuseMeeting);
+                else {
+                    double next=*nextMeeting;
+                    if(r.statistics.forwardLabels>2*r.statistics.backwardLabels)next-=0.05;
+                    else if(r.statistics.backwardLabels>2*r.statistics.forwardLabels)next+=0.05;
+                    bi.balancedFraction=std::clamp(next,0.05,0.95);
+                }
+                bi.configuredFraction=o.meetingFraction;
+                bi.configuredSplitResource=o.splitResource;
+                bi.alignedBalance=o.routeoptSupply;
+                bi.hasBalance=true;
             }
         }catch(const HeuristicQuotaReached&){r.status=PricingStatus::HeuristicLimit;r.message="heuristic search quota; no pricing certificate";}
         catch(const Interrupted& e){r.status=e.status;r.message=e.message;}

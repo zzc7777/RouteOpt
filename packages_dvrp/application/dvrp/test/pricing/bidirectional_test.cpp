@@ -1,6 +1,7 @@
 // Independent allowed-route enumeration and segmented-floor cut oracle.
 // No production backward propagation, join, or dominance is used by the oracle.
 #include "../cuts/cut_test_support.hpp"
+#include "bidirectional_internal.hpp"
 #include <iostream>
 using namespace CutTest;
 namespace {
@@ -107,6 +108,46 @@ RmpDuals simpleDuals(const StageProblem& s) {
     return d;
 }
 void routeoptFrontier() {
+    using RouteOpt::Application::DVRP::PricingDetail::BidirectionalWorkspace;
+    BidirectionalWorkspace feedback;
+    auto adjust=[&](unsigned f,unsigned b,double expected) {
+        feedback.liveForward=f;feedback.liveBackward=b;
+        feedback.adjustMeeting(feedback.balancedFraction,true);
+        check(std::abs(feedback.balancedFraction-expected)<1e-12,"wrong surviving-label feedback");
+    };
+    adjust(120,100,.5);    // strict threshold
+    adjust(121,100,.4);
+    adjust(200,100,.32);
+    adjust(100,150,.352);  // relative +10% after direction change
+    adjust(0,0,.352);
+    adjust(1,0,.3344);     // -5%
+    feedback.adjustMeeting(.5,false);
+    check(std::abs(feedback.balancedFraction-.4)<1e-12,"new split inherited direction decay");
+    // Late windows leave the forward customer lists empty. The backward
+    // group moves the split once; rejected calls and child probes cannot.
+    for(auto backend:backends) {
+        auto stage=sample();
+        for(auto& c:stage.customers)c.readyTime=80;
+        auto dual=simpleDuals(stage);
+        PricingOptions o;o.backend=backend;o.direction=PricingDirection::Bidirectional;
+        o.routeoptSupply=true;o.frontierJoins=true;o.balanceBidirectional=true;
+        DVRP_PricingController engine(stage);
+        auto priceAt=[&](double t) {
+            const auto r=engine.price(dual,o);
+            verify(r,universe(stage,dual.context,{}),dual);
+            check(std::abs(r.statistics.meetingPoint-t)<1e-9,"stale or non-root meeting feedback");
+        };
+        priceAt(50);
+        const auto quota=o.maxLabels;o.maxLabels=0;
+        check(engine.price(dual,o).status==PricingStatus::ResourceLimit,"expected interrupted pricing");
+        o.maxLabels=quota;
+        dual.context={7,BranchStrategy::StartDirectedArc,{ArcDecision{{3,C(3),C(5)},false}}};
+        engine.bindContext(dual.context);
+        priceAt(60);priceAt(60);
+        dual.context={};engine.bindContext(dual.context);priceAt(60);priceAt(72);
+        o.balanceBidirectional=false;priceAt(50);
+        o.balanceBidirectional=true;o.meetingFraction=.4;priceAt(40);
+    }
     std::mt19937 rng(20261208);
     for(int t=0;t<20;++t) {
         auto s=t?randomStage(rng,t):sample();
@@ -364,7 +405,12 @@ void capacitySplit() {
                     o.balanceBidirectional=false;o.bucketCount=4;o.meetingFraction=fraction;
                     o.shareBackwardLabels=share;o.bidirectionalBucketBounds=bounds;o.maxNegativeRoutesPerStart=16;
                     for(auto split:{BidirectionalSplitResource::Time,BidirectionalSplitResource::Capacity,BidirectionalSplitResource::Time}) {
-                        o.splitResource=split;const auto r=p.price(d,o);verify(r,expected);
+                        o.splitResource=split;o.frontierJoins=false;
+                        const auto r=p.price(d,o);verify(r,expected);
+                        if(split==BidirectionalSplitResource::Capacity) {
+                            o.frontierJoins=true;
+                            verify(p.price(d,o),expected);
+                        }
                         if(split==BidirectionalSplitResource::Time)
                             check(!r.statistics.capacitySplitStarts&&!r.statistics.capacityFrontierStops,"Time path was changed");
                         else {check(r.statistics.capacitySplitStarts==stage.externalStarts.size()+1,"capacity starts missing");

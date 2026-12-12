@@ -105,6 +105,12 @@ def prepare(out, cfg, cplex_arg):
     short = Path(tempfile.mkdtemp(prefix='cd-', dir=ROOT/'build'))
     b.dump(attempt/'build-location.json', dict(root=str(short)))
     print('Private build root: ' + str(short), flush=True)
+    if cfg['validation']!='none':
+        # Fail fast on isolation/anchor/audit regressions before a long build.
+        for pattern in ('test_c203_diagnostic.py','test_run_dvrp_overnight.py'):
+            command=[sys.executable,'-B','-m','unittest','discover','-s',
+                str(ROOT/'packages_dvrp/application/dvrp/test/benchmark'),'-p',pattern]
+            b.logged_command(command,attempt/('validation-python-'+pattern.removeprefix('test_')+'.log'),ROOT)
     ro, dv = short/'ro', short/'dv'
     ro.mkdir(); dv.mkdir()
     # Vendor headers and prebuilt libs are copied; executable source is replaced
@@ -188,7 +194,8 @@ def prepare(out, cfg, cplex_arg):
         check_config=['cmake','-S',str(dv/'packages_dvrp/application/dvrp'),'-B',str(tests),
             '-G','Visual Studio 17 2022','-A','x64','-DCMAKE_BUILD_TYPE=Release',
             '-DROUTEOPT_SOLVER=CPLEX','-DCPLEX_ROOT='+str(cplex),'-DBUILD_TESTING=ON',
-            '-DDVRP_BUILD_SOLVER=ON','-DDVRP_BUILD_PRICING_TESTS=ON','-DDVRP_BUILD_BP_SOLVER_TESTS=ON']
+            '-DDVRP_BUILD_SOLVER=ON','-DDVRP_BUILD_PRICING_TESTS=ON','-DDVRP_BUILD_BP_SOLVER_TESTS=ON',
+            '-DDVRP_BUILD_RMP_TESTS=ON']
         if cfg['validation']=='full':
             check_config += ['-D'+name+'=ON' for name in ('DVRP_BUILD_REFERENCE_SOLVER','DVRP_BUILD_RMP_TESTS',
                 'DVRP_BUILD_ROOT_CG_TESTS','DVRP_BUILD_BRANCHING_TESTS','DVRP_BUILD_BRANCHING_CG_TESTS',
@@ -196,7 +203,8 @@ def prepare(out, cfg, cplex_arg):
         check_build=['cmake','--build',str(tests),'--config','Release','--parallel','4']
         if cfg['validation']=='smoke':
             check_build += ['--target','dvrp_solver_profile_test','dvrp_bidirectional_test',
-                'dvrp_bidirectional_solver_test','dvrp_pricing_replay','dvrp_node_session_test']
+                'dvrp_bidirectional_solver_test','dvrp_pricing_replay','dvrp_node_session_test',
+                'dvrp_rmp_reuse_test','dvrp_cut_bp_test','dvrp_rank1_default_test']
         commands.extend([check_config,check_build]);b.dump(attempt/'build-commands.json',commands)
         print('Building user-run validation targets...',flush=True)
         b.logged_command(check_config,attempt/'validation-configure.log',short)
@@ -205,7 +213,7 @@ def prepare(out, cfg, cplex_arg):
             shutil.copy2(dlls[0],exe.parent/dlls[0].name)
         ctest=['ctest','--test-dir',str(tests),'-C','Release','--output-on-failure','-j','1']
         if cfg['validation']=='smoke':
-            ctest += ['-R',r'^dvrp_(solver_profile_.*|bidirectional_routeopt|bidirectional_solver_routeopt|node_session_lifecycle)$']
+            ctest += ['-R',r'^dvrp_(solver_profile_.*|rank1_default_separation|bidirectional_routeopt|bidirectional_solver_routeopt|node_session_(lifecycle|alignment)|rmp_reuse_domain|cut_bp_routeopt_schedule(_rcc|_lm|_transition)?)$']
         print('Running correctness gate before the 30-minute pair...',flush=True)
         b.logged_command(ctest,attempt/'validation-ctest.log',short)
         b.dump(attempt/'validation.json',dict(mode=cfg['validation'],status='passed',commands=[check_config,check_build,ctest],
@@ -381,11 +389,12 @@ def write_event_table(work,name,records):
 
 def report(out, m, rows):
     latest = {r['engine']:r for r in rows}
+    revision = (latest.get('dvrp',{}).get('profile') or {}).get('profile_revision','待记录')
     rows = list(latest.values())
     complete = len(rows)==2 and all(r['execution']['stopReason']!='Interrupted' for r in rows)
     lines = ['# '+m['config']['case'].upper()+'隔离诊断结果', '', '状态：'+('已完成运行' if complete else '准备/运行中'), '',
         f"实例：{m['config']['case']}，完整100客户静态VRPTW；CPLEX/no-u/单线程，串行各上限{m['config']['seconds']:g}秒。", '',
-        '这是加日志后的诊断时间，不替换固定性能基准。DVRP使用aligned revision 4主链候选，双方同一物理输入；车辆下界行、两阶段启动及适配实现仍有差别，轮次与对偶不一一对应。', '',
+        f'这是加日志后的诊断时间，不替换固定性能基准。DVRP使用aligned revision {revision}主链候选，双方同一物理输入；车辆下界行、两阶段启动及适配实现仍有差别，轮次与对偶不一一对应。', '',
         '| 程序 | 状态 | 秒 | UB | LB | 路线核查 | 定价调用/结束 |', '|---|---|---:|---:|---:|---|---|']
     for r in rows:
         t=r['trace'];x=r['execution']
@@ -475,7 +484,7 @@ def execute(out, m, rows):
            a.assess(log,x,stage,reference,'aligned'))
         if engine=='dvrp' and r.get('profile'):
             night.check_echo(r,'current',cfg)
-            for key,value in dict(profile_revision='4',column_lifecycle='true',routeopt_schedule='true',softbox='true',
+            for key,value in dict(profile_revision='7',rank1_search='adaptive',cut_schedule='routeopt',domain_updates='true',pool_mip='false',column_lifecycle='true',routeopt_schedule='true',softbox='true',
                 resource_mode='single',routeopt_supply='true',frontier_joins='true',batch_size='30').items():
                 if r['profile'].get(key)!=value:
                     r['errors'].append('Alignment configuration differs: '+key)

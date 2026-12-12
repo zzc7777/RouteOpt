@@ -35,7 +35,7 @@ double fullCutLp(const StageProblem& s,const RootCgResult& result) {
     api(solver.newModel("sibling_independent_lp",0,nullptr,nullptr,nullptr,nullptr,nullptr));
     std::vector<double> rhsValues(s.customers.size()+s.externalStarts.size(),1);
     std::vector<char> senses(rhsValues.size(),'E');
-    for(const auto& c:result.cuts->definitions){rhsValues.push_back(c.rhs);senses.push_back('L');}
+    if(result.cuts)for(const auto& c:result.cuts->definitions){rhsValues.push_back(c.rhs);senses.push_back('L');}
     std::vector<int> zeros(rhsValues.size());
     api(solver.addConstraints(int(zeros.size()),0,zeros.data(),nullptr,nullptr,senses.data(),rhsValues.data(),nullptr));
     std::vector<int> beg,ind;std::vector<double> val,cost;
@@ -44,7 +44,7 @@ double fullCutLp(const StageProblem& s,const RootCgResult& result) {
         auto add=[&](int x){if(x){ind.push_back(row);val.push_back(x);}++row;};
         for(const auto& c:s.customers)add(covers(r.route,c.id));
         for(const auto& k:s.externalStarts)add(r.route.startKey==k.startKey);
-        for(const auto& c:result.cuts->definitions)add(oracleCut(r.route,*result.cuts,c));
+        if(result.cuts)for(const auto& c:result.cuts->definitions)add(oracleCut(r.route,*result.cuts,c));
     }
     std::vector<double> lo(cost.size()),hi(cost.size(),RouteOpt::SOLVER_INFINITY);
     api(solver.addVars(int(cost.size()),int(ind.size()),beg.data(),ind.data(),val.data(),cost.data(),lo.data(),hi.data(),nullptr,nullptr));
@@ -245,6 +245,135 @@ void dynamic() {
         close(replay.state().cumulativeActualDistance,run.finalState.cumulativeActualDistance);
     }
 }
+enum class ScheduleCase { RccCloses, LmOnly, RccToLm };
+void routeoptCutPath(ScheduleCase scenario) {
+    using RouteOpt::Cuts::CutFamily;
+    using RouteOpt::Cuts::SeparationStatus;
+    auto s=fractional();
+    if(scenario==ScheduleCase::RccToLm) {
+        // Q covers all three demands: no subset needs a second vehicle by capacity.
+        // At the shared location service can start at 10 and 20, but not 30.
+        // The time windows alone exclude triples, so the half-pair LP violates 3-SRC.
+        s.originStart.remainingCapacity=3;
+        for(auto& c:s.customers){c.serviceTime=10;c.dueDate=25;}
+    }
+    const auto all=enumerateStage(s);
+    const auto lp=solveFullLp(all);
+    const auto oracle=solveFullMip(all);
+    check(lp.status==LpReferenceStatus::Optimal && lp.routeCost,lp.message);
+    check(oracle.solution.status==SolveStatus::Optimal && oracle.routeCost,"missing integer oracle");
+    close(*lp.routeCost,30);close(*oracle.routeCost,40);
+    for(auto strategy:strategies)for(auto backend:backends)for(bool ng:{false,true})for(bool inPlace:{false,true}) {
+        std::cerr<<"cut path: strategy="<<int(strategy)<<" backend="<<int(backend)
+                 <<" ng="<<ng<<" in_place="<<inPlace<<'\n';
+        BpOptions o(strategy,backend);
+        o.nodeCg.cuts.mode=scenario==ScheduleCase::LmOnly?CutMode::LmSrc:CutMode::Both;
+        o.nodeCg.cuts.scope=CutScope::EveryNode;
+        o.nodeCg.cuts.routeoptSchedule=true;o.nodeCg.inPlaceDomainUpdates=inPlace;
+        // Legacy work/round caps are deliberately zero: these are not the new
+        // scheduler's stopping criterion. Hard stage/library limits still apply.
+        o.nodeCg.cuts.maxRounds=o.nodeCg.cuts.maxWorkPerNode=0;
+        o.nodeCg.ng.enabled=ng;o.nodeCg.ng.initialSize=1;o.nodeCg.ng.adaptive.enabled=ng;
+        const auto r=DVRP_BpController{}.solve(s,o);verified(s,r,oracle);
+        check(r.nodes.size()==1 && r.nodes.front().lpObjective,"cut did not close the root");
+        const auto& root=r.nodes.front();
+        const auto& rounds=root.cutRounds;
+        const auto& stats=root.cutStatistics;
+        check(stats.stopReason==CutStopReason::IntegerGapClosed,"cut loop missed integer closure");
+        close(*root.lpObjective,*oracle.routeCost);close(*r.lowerBound,*oracle.routeCost);
+        check(!rounds.empty(),"cut scheduler never attempted separation");
+        if(scenario==ScheduleCase::RccCloses) {
+            // With Q=2, RCC already removes the same half-pair solution as 3-SRC.
+            check(rounds.size()==1 && rounds.front().family==CutFamily::Rcc &&
+                  stats.newRcc>0 && stats.newLm==0,"expected RCC closure before Rank-1");
+        } else {
+            check(stats.newRcc==0 && stats.newLm>0,"expected an actual lm-SRC update");
+            if(scenario==ScheduleCase::LmOnly) {
+                check(rounds.size()==1 && rounds.front().family==CutFamily::LmSrc,
+                      "lm-only schedule attempted another family");
+            } else {
+                const auto& first=rounds.front();
+                check(first.family==CutFamily::Rcc && first.status==SeparationStatus::Complete &&
+                      first.candidateCount==0 && first.updates==0,"expected a natural empty RCC round");
+                check(rounds.back().family==CutFamily::LmSrc && rounds.back().oldRevision==first.oldRevision,
+                      "empty RCC round did not transition to Rank-1 on the same LP");
+            }
+        }
+        const auto& applied=rounds.back();
+        check(applied.updates && applied.boundBefore && applied.boundAfter,"missing certified cut gain");
+        close(*applied.boundBefore,*lp.routeCost);close(*applied.boundAfter,*oracle.routeCost);
+        if(inPlace)check(r.lpReuse.domainUpdates>0 && r.lpReuse.domainFallbacks==0,"ordinary cut updates cold-built/fell back");
+        else check(r.lpReuse.domainUpdates==0,"cold control used in-place updates");
+        ++bpCalls;submitted+=stats.rounds;
+    }
+}
+void routeoptSchedule() {
+    {
+        NodeCgDetail::Rank1SupportHistory history;
+        RmpLpResult lp;lp.lambda={1e-8,.0002,0.,.8};
+        std::vector<RmpColumn> columns(4);
+        for(int t=0;t<21;++t) {
+            for(int i=0;i<4;++i)columns[i].route={0,{10*t+i}};
+            NodeCgDetail::rememberRank1Support(history,lp,columns);
+        }
+        check(history.size()==20 && history.front().size()==2 &&
+              history.front()[0].customerSequence==std::vector<int>{13} &&
+              history.front()[1].customerSequence==std::vector<int>{11} &&
+              history.back()[0].customerSequence==std::vector<int>{203},
+              "wrong Rank-1 support cutoff, ordering or eviction");
+    }
+    const auto s=fractional();const auto oracle=solveFullMip(enumerateStage(s));
+    check(oracle.solution.status==SolveStatus::Optimal && oracle.routeCost,"missing recovery oracle");
+    // Deterministic per-call soft deadlines, NOT a claim about CPLEX timing.
+    for(bool arc:{false,true}) {
+        RootCgOptions o(PricingBackend::PlainLabeling);o.cuts.mode=CutMode::LmSrc;o.cuts.routeoptSchedule=true;
+        o.cuts.nodeMemoryPricingSeconds=o.cuts.arcMemoryPricingSeconds=0;
+        o.cuts.lm.memoryMode=arc?RouteOpt::Cuts::LmMemoryMode::Arc:RouteOpt::Cuts::LmMemoryMode::Node;
+        auto r=DVRP_RootCgController{}.solve(s,o);
+        check(r.status==RootCgStatus::LpConverged && r.snapshot && r.snapshot->lp.objective,r.message);
+        check(r.incumbent && r.incumbent->routeCost>=*oracle.routeCost-1e-6,"cut recovery lost physical witness");
+        const auto applied=std::find_if(r.cutRounds.begin(),r.cutRounds.end(),[](const auto& row){return row.updates>0;});
+        check(applied!=r.cutRounds.end() && applied->logicalRound==1 && !r.cutLoop.pendingCuts,"missing finalized cut batch");
+        if(arc) {
+            check(applied->rolledBack && !applied->boundAfter && !applied->pricedRevision,"rollback counted as gain");
+            check(r.cutStatistics.roundRollbacks==1 && r.cutStatistics.stopReason==CutStopReason::CutRoundRollback,"arc soft stop did not restore checkpoint");
+            check(r.snapshot && r.snapshot->bound && r.snapshot->bound->stamp==r.snapshot->lp.stamp,"rollback reused stale proof");
+            close(*r.snapshot->lp.objective,30);
+        } else {
+            check(r.cutStatistics.arcConversions==1,"node soft stop did not convert memory");
+            check(r.cuts && std::all_of(r.cuts->definitions.begin(),r.cuts->definitions.end(),[](const auto& c){
+                return c.family!=RouteOpt::Cuts::CutFamily::LmSrc || c.memoryMode==RouteOpt::Cuts::LmMemoryMode::Arc;}),"half-converted cut state");
+            close(*r.snapshot->lp.objective,40);
+            check(!applied->rolledBack && applied->resetBaseline && applied->pricedRevision==r.cuts->revision &&
+                applied->boundAfter && *applied->pricedRevision>applied->newRevision,"conversion lost repricing evidence");
+            // Re-use a real certified LP to exercise a two-family commit with
+            // a slack-drop transition. Revision equality alone is insufficient.
+            const auto& lp=r.snapshot->lp;
+            auto submitted=std::make_shared<CutState>(*r.cuts);
+            r.cutLoop=CutLoopState{};
+            r.cutLoop.rank1Phase=true;r.cutLoop.pendingCuts=submitted;
+            r.cutRounds.assign(2,CutRoundRecord{});
+            r.cutRounds.back().family=RouteOpt::Cuts::CutFamily::LmSrc;
+            for(auto& row:r.cutRounds){row.updates=1;row.boundBefore=39.86;row.logicalRound=1;}
+            bool rejected=false;
+            try{NodeCgDetail::finishCutBatch(r,lp,41.);}
+            catch(const std::runtime_error&){rejected=true;}
+            check(rejected && !r.cutRounds.front().boundAfter,"same revision from another domain accepted");
+            NodeCgDetail::followCutBatch(r,submitted,r.cuts);
+            NodeCgDetail::finishCutBatch(r,lp,44.);
+            for(const auto& row:r.cutRounds)
+                check(row.boundAfter==r.snapshot->bound->lowerBound && row.pricedRevision==r.cuts->revision,
+                      "not all submitted families received the certified gain");
+            check(!r.cutLoop.pendingCuts,"batch still pending after closure");
+            NodeCgDetail::finishCutBatch(r,lp,44.);
+            check(!r.cutLoop.stopped && r.cutLoop.tailCounter==1,"repeated the tail-off observation");
+        }
+        close(*r.snapshot->lp.objective,fullCutLp(s,r));
+    }
+    CutLoopState state;state.rank1Phase=false;
+    check(NodeCgDetail::routeoptCutTailOff(state,10,10.01,1,{20})==CutStopReason::None && state.rank1Phase,"RCC tail did not enter Rank-1 phase");
+    check(NodeCgDetail::routeoptCutTailOff(state,10,10.01,1,{20})==CutStopReason::BoundTailOff && state.stopped,"Rank-1 tail did not stop");
+}
 void rootSchedule() {
     const auto stage=fractional();const auto oracle=solveFullMip(enumerateStage(stage));
     std::size_t checked=0;
@@ -351,6 +480,10 @@ int dynamicPerformance(int argc,char** argv) {
 }
 }
 int main(int argc,char** argv){try{if(argc>1&&std::string(argv[1])=="performance-dynamic")return dynamicPerformance(argc,argv);check(argc==2,"case required");std::string name=argv[1];
-    if(name=="fixtures")fixtures();else if(name=="random")random();else if(name=="boundaries")boundaries();else if(name=="limits")limits();else if(name=="dynamic")dynamic();else if(name=="inheritance")inheritance();else if(name=="stopped_dynamic")stoppedDynamic();else if(name=="budget")budgetScheduling();else if(name=="root_schedule")rootSchedule();else throw std::runtime_error("unknown case");
+    if(name=="routeopt_schedule_rcc")routeoptCutPath(ScheduleCase::RccCloses);
+    else if(name=="routeopt_schedule_lm")routeoptCutPath(ScheduleCase::LmOnly);
+    else if(name=="routeopt_schedule_transition")routeoptCutPath(ScheduleCase::RccToLm);
+    else if(name=="routeopt_schedule")routeoptSchedule();
+    else if(name=="fixtures")fixtures();else if(name=="random")random();else if(name=="boundaries")boundaries();else if(name=="limits")limits();else if(name=="dynamic")dynamic();else if(name=="inheritance")inheritance();else if(name=="stopped_dynamic")stoppedDynamic();else if(name=="budget")budgetScheduling();else if(name=="root_schedule")rootSchedule();else throw std::runtime_error("unknown case");
     std::cout<<"PASS "<<name<<" bp_calls="<<bpCalls<<" cut_rounds="<<submitted<<" inherited="<<inherited<<" ng_changes="<<ngChanges<<" high_cuts="<<highCuts<<" weighted_cuts="<<weightedCuts<<'\n';return 0;
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

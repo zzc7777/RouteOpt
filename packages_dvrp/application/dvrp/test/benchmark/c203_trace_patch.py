@@ -28,19 +28,54 @@ inline const char* engine="unknown";
 inline double nextProgress=5;
 inline std::function<void()> progress;
 inline unsigned replayCount=0;
+inline int capturedRank1[2]{};
+// Root-only, at most one snapshot for each memory mode. The solver never reads these files.
+template<class Data,class Lp,class Columns,class Views,class Opt,class Budget>
+inline void rank1(const Data& d,const Lp& lp,const Columns& columns,const Views& views,
+                  const Opt& o,const Budget& budget){
+    const int mode=int(o.memoryMode),n=d.n();
+    if(mode<0 || mode>1 || capturedRank1[mode]>=(mode?1:2) || !lp.context.decisions.empty())return;
+    std::ofstream f(mode?"rank1-arc.txt":(capturedRank1[mode]?"rank1-node-next.txt":"rank1-node.txt"));
+    f.exceptions(std::ios::badbit|std::ios::failbit);
+    f<<std::setprecision(17)<<n<<' '<<views.size()<<'\n';
+    for(int i=0;i<=n;++i){
+        for(int j=0;j<=n;++j)f<<(i?(j?d.distances.at(i).at(j):d.distances.at(i).at(n+1)):
+            (j?d.sourceDistances.at(d.stage.originStart.startKey).at(j):0.))<<' ';
+        f<<'\n';
+    }
+    auto seq=[&](const auto& v){f<<v.size();for(auto i:v)f<<' '<<i;f<<'\n';};
+    for(std::size_t j=0;j<views.size();++j){
+        f<<columns[j].route.startKey<<' '<<views[j].weight<<' ';seq(views[j].customers);
+    }
+    f<<"RANK1_V1 "<<mode<<' '<<o.maxBaseSize<<' '<<o.maxCandidates<<' '<<o.maxUpdates<<' '
+     <<o.maxActiveCuts<<' '<<o.maxStatesPerCustomer<<' '<<o.smallFamilyUpdates<<' '<<o.balancedSelection<<' '
+     <<o.maxMemory<<' '<<o.maxArcMemory<<' '<<o.optimizeMemory<<' '<<o.violationTolerance<<' '
+     <<o.supportTolerance<<' '<<budget.maxWork<<'\n';
+    f<<(lp.cuts?lp.cuts->definitions.size():0)<<'\n';
+    if(lp.cuts)for(const auto& c:lp.cuts->definitions){
+        f<<c.id<<' '<<int(c.family)<<' '<<c.rhs<<' '<<c.denominator<<' '<<int(c.memoryMode)<<' '<<c.requiredForFeasibility<<'\n';
+        seq(c.customers);seq(c.multipliers);seq(c.memory);f<<c.arcMemory.size();
+        for(auto [a,b]:c.arcMemory)f<<' '<<a<<' '<<b;
+        f<<'\n';
+    }
+    f<<lp.stageId<<' '<<lp.modelRevision<<' '<<lp.objective.value_or(0)<<' '<<int(lp.phase)<<' '
+     <<lp.context.nodeId<<' '<<int(lp.context.strategy)<<" 0 "<<lp.stamp.modelGeneration<<' '
+     <<lp.stamp.cutRevision<<' '<<lp.stamp.ngRevision<<' '<<lp.relaxCapacity<<'\n';
+    for(const auto& c:d.stage.customers)f<<c.id<<' ';
+    f<<'\n'<<d.stage.externalStarts.size()+1<<'\n';
+    auto start=[&](const auto& s){f<<s.startKey<<' '<<s.locationCustomerId<<' '<<s.startTime<<' '<<s.remainingCapacity<<'\n';};
+    start(d.stage.originStart);for(const auto& s:d.stage.externalStarts)start(s);
+    f<<(lp.ng?lp.ng->neighborhoods.size():0)<<'\n';
+    if(lp.ng)for(const auto& bits:lp.ng->neighborhoods)f<<bits.to_string()<<'\n';
+    f.close();++capturedRank1[mode];
+}
 inline long long treeNode=-1;
 inline double treeDepth=-1,integerSource=101;
 inline unsigned long long witnessSerial=0;
 inline std::map<std::pair<int,long long>,double> seenUpper;
 template<class Stage,class Dual,class Options>
-inline void replay(const Stage& s,const Dual& d,const Options& o) {
-    // Root/no-cut snapshots only. Reject unsupported domains, never silently
-    // omit a branch or cut and call that an identical-input replay.
-    if(int(o.level)!=2 || replayCount>=2 || !d.context.decisions.empty() ||
-       (d.cuts && !d.cuts->definitions.empty()))return;
-    std::ofstream f("pricing-replay-"+std::to_string(++replayCount)+".txt");
-    if(!f)throw std::runtime_error("cannot write pricing replay");
-    f<<std::setprecision(17)<<"DVRP_REPLAY 1\n"<<s.stageId<<' '<<std::quoted(s.instanceName)<<' '
+inline void replayInput(std::ostream& f,int version,const Stage& s,const Dual& d,const Options& o) {
+    f<<std::setprecision(17)<<"DVRP_REPLAY "<<version<<'\n'<<s.stageId<<' '<<std::quoted(s.instanceName)<<' '
      <<s.currentTime<<' '<<s.fixedCostAfterTau<<' '<<s.returnDepot.location.x<<' '<<s.returnDepot.location.y<<' '
      <<s.returnDepot.deadline<<' '<<s.customers.size()<<' '<<s.externalStarts.size()<<'\n';
     auto start=[&](const auto& k){f<<k.startKey<<' '<<int(k.kind)<<' '<<k.locationCustomerId<<' '
@@ -61,6 +96,14 @@ inline void replay(const Stage& s,const Dual& d,const Options& o) {
     f<<bool(d.ng)<<'\n';
     if(d.ng){f<<d.ng->revision<<' '<<d.ng->neighborhoods.size()<<'\n';
         for(const auto& bits:d.ng->neighborhoods)f<<bits.to_string()<<'\n';}
+}
+template<class Stage,class Dual,class Options>
+inline void replay(const Stage& s,const Dual& d,const Options& o) {
+    // Legacy root/no-cut snapshots. Cut replay is explicitly opt-in below.
+    if(int(o.level)!=2 || replayCount>=2 || !d.context.decisions.empty() ||
+       (d.cuts && !d.cuts->definitions.empty()))return;
+    std::ofstream f("pricing-replay-"+std::to_string(++replayCount)+".txt");
+    replayInput(f,1,s,d,o);
     if(!f)throw std::runtime_error("pricing replay write failed");
 }
 inline void emit(const char* event,std::initializer_list<std::pair<const char*,double>> fields={}) {
@@ -109,6 +152,111 @@ struct Exit {std::function<void()> f;~Exit() noexcept {try{f();}catch(...){}}};
 }
 '''
 
+# Only in the isolated DVRP binary. The v2 capture is written AFTER price()
+# times the search, but inspection/IO still counts against the stage clock.
+CUT_REPLAY = r'''
+#include <cstdlib>
+#include <set>
+#include <sstream>
+namespace C203Trace {
+inline bool selectedReplay(){
+    static const auto calls=[]{
+        std::set<unsigned long long> ids;
+        const char* text=std::getenv("DVRP_REPLAY_CALLS");
+        if(!text||!*text)return ids;
+        std::istringstream input(text);
+        std::string id;
+        while(std::getline(input,id,',')){
+            if(id.empty()||id.find_first_not_of("0123456789")!=std::string::npos||
+               !std::stoull(id)||!ids.insert(std::stoull(id)).second)
+                throw std::invalid_argument("DVRP_REPLAY_CALLS requires unique positive call numbers");
+        }
+        return ids;
+    }();
+    return calls.count(current)!=0;
+}
+inline std::string replayName(){return "pricing-cut-"+std::to_string(current)+".txt";}
+inline unsigned long long capturedPriceId=0;
+inline std::vector<double> rawDual,rawRc;
+template<class Data,class Dual,class Options,class Result,class Graph>
+inline bool capturePrice(const Data& data,const Dual& d,const Options& o,const Options& effective,
+                         const Result& r,const Graph& forward,const Graph& backward,double tol,double rcTol){
+    const auto& s=data.stage;
+    // This schema cannot discard a branch, external start, safe-arc mask,
+    // heuristic price, or one side of a partially populated topology cache.
+    if(treeDepth!=0 || !d.context.decisions.empty() || !d.branches.empty() || !s.externalStarts.empty() ||
+       !d.relaxCapacity || !d.ng || !d.cuts || d.cuts->definitions.empty() || d.heuristicOnly ||
+       int(o.level)!=2 || int(d.phase)!=1 || int(o.backend)!=1 || int(o.direction)!=1 ||
+       int(o.splitResource)!=0 || o.safeArcs.enabled || !o.cacheBucketGraph ||
+       !forward || !backward || r.statistics.graphCacheHits!=2 || r.statistics.graphBuilds!=0){
+        emit("pricing_capture_unsupported");return false;
+    }
+    const auto name=replayName();
+    if(std::filesystem::exists(name))throw std::runtime_error("pricing capture already exists: "+name);
+    std::ofstream f(name+".tmp");f.exceptions(std::ios::badbit|std::ios::failbit);
+    replayInput(f,2,s,d,effective);
+    f<<"CALL "<<current<<' '<<o.meetingFraction<<' '<<o.balanceBidirectional<<' '
+     <<o.bidirectionalHeuristics<<' '<<o.cacheBucketGraph<<' '<<o.safeArcs.enabled<<' '
+     <<o.safeArcs.jumpArcs<<' '<<o.safeArcs.maxWork<<' '<<bool(o.incumbentRouteCost)<<' '
+     <<o.incumbentRouteCost.value_or(0)<<' '<<tol<<' '<<rcTol<<'\n';
+    auto seq=[&](const auto& v){f<<v.size();for(auto x:v)f<<' '<<x;f<<'\n';};
+    f<<"CUTS "<<d.cuts->revision<<' '<<d.cuts->definitions.size()<<'\n';
+    for(const auto& c:d.cuts->definitions){
+        f<<c.id<<' '<<int(c.family)<<' '<<c.rhs<<' '<<c.numerator<<' '<<c.denominator<<' '
+         <<int(c.memoryMode)<<' '<<c.requiredForFeasibility<<' '<<d.cutDuals.at(c.id)<<'\n';
+        seq(c.customers);seq(c.multipliers);seq(c.memory);
+        f<<c.arcMemory.size();for(auto [a,b]:c.arcMemory)f<<' '<<a<<' '<<b;f<<'\n';
+    }
+    // Preserve the actual ordered arcs and SCC traversal, not just their sizes.
+    for(auto g:{&*forward,&*backward}){
+        f<<"GRAPH "<<g->dependencyEntries<<'\n';seq(g->lower);
+        for(const auto& bucket:g->buckets)seq(bucket.bucketArcs);
+        for(const auto& bin:g->order){f<<bin.size()<<'\n';for(const auto& component:bin)seq(component);}
+    }
+    const auto& z=r.statistics;
+    f<<"RESULT "<<int(r.status)<<' '<<r.seconds<<' '<<z.meetingPoint<<' '<<z.forwardSeconds<<' '
+     <<z.backwardSeconds<<' '<<z.joinSeconds<<' '<<z.forwardLabels<<' '<<z.backwardLabels<<' '
+     <<z.dominanceChecks<<' '<<z.joinChecks<<' '<<r.starts.size()<<' '<<r.candidates.size()<<'\n';
+    auto route=[&](const auto& p){f<<p.route.startKey<<' '<<p.cost<<' '<<p.reducedCost<<' ';seq(p.route.customerSequence);};
+    for(const auto& k:r.starts){
+        f<<k.startKey<<' '<<k.hasFeasibleRoute<<'\n';
+        if(k.hasFeasibleRoute){f<<k.minimumReducedCost.value()<<'\n';route(k.bestRoute.value());}
+    }
+    for(const auto& p:r.candidates)route(p);
+    f.close();return true;
+}
+template<class Model,class Lp>
+inline void captureModel(const Model& model,const Lp& lp,bool root,bool repricing,double softLimit){
+    if(!root || lp.softBoxActive)throw std::runtime_error("expected root Cost LP without perturbations");
+    const auto m=model.inspectModel(); // Also copies the solver prices before projection.
+    const auto& columns=model.columns();
+    if(m.stamp!=lp.stamp || m.modelRevision!=lp.modelRevision || m.cuts!=lp.cuts ||
+       m.ng!=lp.ng || m.rows.size()!=rawDual.size() || m.columns.size()!=rawRc.size())
+        throw std::runtime_error("stale pricing capture");
+    const auto name=replayName(),tmp=name+".tmp";
+    std::ofstream f(tmp,std::ios::app);f.exceptions(std::ios::badbit|std::ios::failbit);
+    f<<std::setprecision(17)<<"LP "<<lp.objective.value()<<' '<<repricing<<' '
+     <<(repricing && std::isfinite(softLimit)?softLimit:-1.)<<' '<<m.rows.size()<<' '<<columns.size()<<'\n';
+    for(const auto& row:m.rows){
+        const int h=row.lpRow;
+        f<<h<<' '<<row.key<<' '<<row.cutId.value_or(0)<<' '<<m.rhs.at(h)<<' '<<m.senses.at(h)<<' '<<rawDual.at(h)<<'\n';
+    }
+    for(const auto& col:m.columns)if(col.routeId){
+        const auto j=*col.routeId;const auto& c=columns.at(j);
+        if(c.lpColumn!=col.lpColumn || c.id!=j)throw std::runtime_error("LP column identity mismatch");
+        f<<j<<' '<<col.lpColumn<<' '<<lp.lambda.at(j)<<' '<<rawRc.at(col.lpColumn)<<' '
+         <<c.route.startKey<<' '<<col.objective<<' '<<lp.reducedCosts.at(j)<<' '<<c.route.customerSequence.size();
+        for(int id:c.route.customerSequence)f<<' '<<id;
+        f<<' '<<col.coefficients.size();for(auto [h,value]:col.coefficients)f<<' '<<h<<' '<<value;
+        f<<'\n';
+    }
+    f<<"END\n";f.close();
+    std::filesystem::rename(tmp,name);
+    emit("pricing_capture",{{"columns",double(columns.size())},{"rows",double(m.rows.size())}});
+}
+}
+'''
+
 
 def patch_tree(source, engine):
     source = Path(source).resolve()
@@ -118,7 +266,7 @@ def patch_tree(source, engine):
     header = source/'c203_trace.hpp'
     if header.exists():
         raise ValueError('Trace anchor already patched; use a fresh private source tree')
-    header.write_text(HEADER, encoding='utf-8', newline='\n')
+    header.write_text(HEADER + (CUT_REPLAY if engine == 'dvrp' else ''), encoding='utf-8', newline='\n')
     include = '#include "' + header.as_posix() + '"\n'
     patches = []
 
@@ -136,6 +284,22 @@ def patch_tree(source, engine):
 
     if engine == 'dvrp':
         root = 'packages_dvrp/application/dvrp/src/'
+        anchor = '        static_cast<Cuts::LmSrcSeparationResult&>(out)=Rank1Cuts::separate('
+        edit(root+'cuts/src/cut_controller.cpp', [
+            (anchor, '''        C203Trace::rank1(*data,lp,columns,views,o,budget);
+        C203Trace::emit("rank1_begin",{{"columns",double(views.size())},{"mode",double(o.memoryMode)},
+            {"revision",double(lp.modelRevision)},{"old",double(existing.size())},{"cap",double(o.maxUpdates)}});
+'''+anchor),
+            ('    out.statistics.work=work.used;out.statistics.accepted=out.candidates.size();',
+             '''    C203Trace::emit("rank1_end",{{"status",double(out.status)},{"selected",double(out.candidates.size())},
+            {"generated",double(out.statistics.generated)},{"full_violated",double(out.statistics.fullViolated)},
+            {"work",double(work.used)},{"nonzero",double(out.statistics.nonzeroColumns)},
+            {"high_seconds",out.statistics.highSeconds},{"memory_seconds",out.statistics.memorySeconds},
+            {"selection_seconds",out.statistics.selectionSeconds},{"verify_seconds",out.statistics.verificationSeconds},
+            {"memory_calls",double(out.statistics.memoryCalls)},{"selections",double(out.statistics.selections)},
+            {"seeds",double(out.statistics.highSeeds)},{"evaluations",double(out.statistics.highEvaluations)},
+            {"moves",double(out.statistics.highMoves)},{"permutations",double(out.statistics.highPermutations)}});
+    out.statistics.work=work.used;out.statistics.accepted=out.candidates.size();''')])
         edit(root+'pricing/src/pricing_controller.cpp', [
             ('        try {\n            auto require=', '''        C203Trace::engine="dvrp";C203Trace::current=++C203Trace::serial;
         C203Trace::nextProgress=5;
@@ -173,11 +337,26 @@ def patch_tree(source, engine):
             {"frontier_connections",double(z.frontierConnections)},
             {"threshold_queries",double(z.candidateThresholdQueries)},{"tuple_updates",double(z.candidateTupleUpdates)},
             {"bound_skips",double(z.boundSkips)},{"graph_seconds",z.graphBuildSeconds}});
+        if(C203Trace::selectedReplay() && C203Trace::capturePrice(impl_->data,d,o,replayOptions,r,
+            impl_->graph,bi.graph,RouteOpt::TOLERANCE,RouteOpt::RC_TOLERANCE))
+            C203Trace::capturedPriceId=C203Trace::current;
         return r;
+''')])
+        edit(root+'node/src/rmp_controller.cpp', [
+            ('        RmpModelSnapshot s;\n', '''        RmpModelSnapshot s;
+        if(C203Trace::capturedPriceId && C203Trace::capturedPriceId==C203Trace::current){
+            C203Trace::rawDual=p.rawDualBuffer;C203Trace::rawRc=p.rawReducedCostBuffer;
+        }
 ''')])
         edit(root+'pricing/src/labeling_common.cpp', [
             ('        if(elapsed>=options.timeLimitSeconds)\n', '        C203Trace::poll(elapsed);\n        if(elapsed>=options.timeLimitSeconds)\n')])
         edit(root+'column_generation/src/root_cg_controller.cpp', [
+            ('                log.pricingStatus=p.status; log.pricingSeconds=p.seconds;',
+             '''                if(C203Trace::capturedPriceId && C203Trace::capturedPriceId==C203Trace::current){
+                    C203Trace::captureModel(rmp,lp,result.rootNode,cutRepricing,cutPricingLimit);
+                    C203Trace::capturedPriceId=0;
+                }
+                log.pricingStatus=p.status; log.pricingSeconds=p.seconds;'''),
             ('                log.nodeId=result.context.nodeId;\n', '''                log.nodeId=result.context.nodeId;
                 C203Trace::engine="dvrp";
                 C203Trace::emit("cg_begin",{{"node",double(log.nodeId)},{"iteration",double(log.iteration)}});
@@ -186,6 +365,11 @@ def patch_tree(source, engine):
                     {"revision",double(log.modelRevision)},{"columns_before",double(log.columnsBefore)},
                     {"columns_after",double(log.columnsAfter)},{"added",double(log.addedColumns)},
                     {"removed",double(log.removedColumns)},
+                    {"domain_updated",double(log.domainUpdatedInPlace)},
+                    {"domain_fallback",double(!log.domainFallbackReason.empty())},
+                    {"root_ng_started",double(result.rootNgPreprocessStarted)},
+                    {"cut_arc_conversions",double(result.cutStatistics.arcConversions)},
+                    {"cut_round_rollbacks",double(result.cutStatistics.roundRollbacks)},
                     {"objective",log.objective.value_or(0)},{"has_objective",double(bool(log.objective))},
                     {"artificial",log.artificialSum.value_or(0)},{"lp_seconds",log.lpSeconds},
                     {"softbox",double(log.softBoxActive)},{"softbox_mass",log.softBoxMass},{"relaxed_capacity",double(log.relaxedCapacity)},

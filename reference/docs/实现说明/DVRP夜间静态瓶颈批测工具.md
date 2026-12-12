@@ -2,7 +2,7 @@
 
 > 状态：实现中（工具可用，完整回归未完成）
 >
-> 最后更新：2026-12-09
+> 最后更新：2026-12-12
 
 **各轮性能报告统一放在[结果目录](../结果/README.md)，当前静态筛查见[性能测试汇总](../结果/DVRP性能测试汇总.md)。** 各轮内容分别保留，不强制合并。本文件只说明工具、命令、证据和停止规则，不逐轮复制结果表或维护“下一次跑什么”的计划。
 
@@ -10,11 +10,20 @@
 
 入口为 `packages_dvrp/application/dvrp/test/benchmark/run_dvrp_overnight.py`。测试完整100客户静态阶段：全部时间0公开、无外部起点、CPLEX、单线程、no-u，不测试动态多起点性能，也不运行原版RouteOpt。
 
-current沿用aligned rev4、桶图/双向、ng8、单资源、软盒、K5、EXACT1000、ng自适应、枚举、池MIP和现有割调度；实际生效项以CONFIG为准，不称为原版全部加速都已开启。默认55例（不含R208）并为六代表追加core/plain，共67次；显式all56＋no-controls为完整56例current，包括R208。
+current沿用aligned rev7、桶图/双向、ng8、单资源、软盒、K5、EXACT1000、ng自适应、枚举、池MIP关闭和现有割调度；实际生效项以CONFIG为准，不称为原版全部加速都已开启。默认55例（不含R208）并为六代表追加core/plain，共67次；显式all56＋no-controls为完整56例current，包括R208。
 
 core是同源码16列/前向启发式并关闭ng自适应、枚举、池MIP的组合；plain只切为普通标签。它们不是旧提交，也不是单因素固定dual消融。
 
 ## 2. 运行命令
+
+### 对照资源和分支设置（可选，静态 Solomon）
+
+```powershell
+python -B packages_dvrp/application/dvrp/test/benchmark/run_dvrp_overnight.py --cases c101,c201,c203,c104,c204,r101,r201,rc101,rc201 --no-controls --seconds 300 --routeopt-policy
+python -B packages_dvrp/application/dvrp/test/benchmark/run_dvrp_overnight.py --cases r211 --no-controls --seconds 1800 --routeopt-policy
+```
+
+每条命令使用新批次。此选项只复现[代表实例实验](../结果/RouteOpt对齐迭代验证与速度结果.md)的 DVRP 参数，不重跑原版。按原版基准的 `family` 选择：C1/R1/RC1 检查两种资源并按容量切分，其余按时间切分且采用单资源松弛。两者均使用时间桶、聚合无向分支和非学习 BKF。输入文件名不进入生产选型。脚本在每例结束时核对 CONFIG；切换策略不能复用旧批次。
 
 仓库根目录执行完整56例、每例五分钟：
 

@@ -208,9 +208,7 @@ void enumerateStart(Work& w,EnumerationResult& out,const EnumerationOptions& opt
                 double rc=finite(front.rc+bridge+b.rc);if(rc>threshold)break;
                 if(earliest>b.time||front.load+b.load>w.start.remainingCapacity+TOLERANCE
                     ||(front.visited&b.visited).any()||(b.pendingNext!=-1&&b.pendingNext!=front.vertex))continue;
-                for(std::size_t cut=0;cut<w.lmPenalties.size();++cut)
-                    if(w.lmArcRetains(cut,front.vertex,j)&&int(w.residue(front,cut))+int(back.residue(b,cut))>=w.lmDenominators[cut])
-                        rc=finite(rc+w.lmPenalties[cut]);
+                w.costs.rank1.concatenate(rc,INF,w.workspace,front,back.memory,b);
                 collector.add(id,tail,finite(front.cost+distance+b.cost),rc);
             }
         }

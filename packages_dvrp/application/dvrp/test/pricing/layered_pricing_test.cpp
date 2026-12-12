@@ -121,6 +121,35 @@ void earlyContexts(){
         check(!recovered.candidates.empty(),"hard failure poisoned later independent pricing call");
     }
 }
+void sameBucketDominance(){
+    using namespace PricingDetail;
+    const auto s=sample();PreparedStage stage(s);auto d=duals(s,{},RmpPhase::Cost);
+    PricingOptions o;o.level=PricingLevel::Exact;Budget budget{Clock::now(),o};PricingStatistics stats;
+    Work front(stage,s.originStart,d,budget,stats);
+    SearchWorkspace storage;BackwardSearch back(front,storage,s.originStart.remainingCapacity,0);
+    auto exercise=[&](auto& search,double worseTime){
+        // Synthetic labels at the same endpoint; reverse time order for suffixes.
+        std::vector<std::size_t> ids;
+        Label a;a.vertex=1;a.rc=-5;a.time=10;a.load=1;a.visited.set(1);
+        Label b=a;b.time+=worseTime;b.rc-=1e-9; // Neither the tiny RC gain nor time can be discarded.
+        const auto x=search.insert(ids,a),y=search.insert(ids,b);
+        check(x&&y&&ids==std::vector<std::size_t>{*x,*y},"incomparable same-bucket labels lost");
+        const auto before=stats.dominanceChecks;
+        check(!search.insert(ids,a)&&ids==std::vector<std::size_t>{*y,*x}
+              &&stats.dominanceChecks==before+2,"equivalent label did not promote the old ID");
+        check(!search.insert(ids,a)&&stats.dominanceChecks==before+3,"promoted label not checked first");
+        Label required=a;required.pendingNext=2;
+        const auto z=search.insert(ids,required);check(bool(z),"different adjacency obligation lost");
+        Label better=b;better.time=a.time; // Equal RC vs b, strictly better resource.
+        const auto best=search.insert(ids,better);
+        check(best&&ids==std::vector<std::size_t>{*z,*best}&&!search.labels[*x].active
+              &&!search.labels[*y].active&&search.labels[*z].active,"multiple replacement or direction error");
+        search.labels[*best].active=false; // A cross-bin rejection may leave an inactive ID.
+        const auto again=search.insert(ids,a);
+        check(again&&ids==std::vector<std::size_t>{*z,*again},"inactive label rejected fresh candidate");
+    };
+    exercise(front,1);exercise(back,-1);
+}
 void atomicHeuristicInsert(){
     using namespace PricingDetail;
     const auto s=sample();PreparedStage stage(s);auto d=duals(s,{},RmpPhase::Cost);
@@ -381,6 +410,7 @@ void run(const std::string& name){
         }else throw std::runtime_error("unknown case");
     }
     if(name=="dominance") {
+        sameBucketDominance();
         // LIGHT at B/C keeps the cheaper prefix through A, although it exhausts Q.
         // Thus A-B/A-C cost 3/2 in rc, while the omitted B-C route has rc=-5.
         StageProblem t;t.stageId=11;t.originStart={0,StartKind::Origin,0,{0,0},0,2};t.returnDepot={{0,0},100};

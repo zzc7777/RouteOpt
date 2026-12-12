@@ -11,7 +11,11 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         std::size_t bucketCount{};
         double balancedFraction{0.5}, configuredFraction{0.5};
         BidirectionalSplitResource configuredSplitResource{BidirectionalSplitResource::Time};
-        bool hasBalance{};
+        bool hasBalance{}, alignedBalance{};
+        double adjustment{.2};
+        int lastDirection{};
+        std::size_t liveForward{}, liveBackward{};
+        void adjustMeeting(double fraction,bool reuse);
     };
     // Same compiled suffix rules/costs for all members of this search group.
     // The source-specific Work is only a provider of those immutable rules.
@@ -22,7 +26,6 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         double capacity{}, meeting{};
         bool visitLimitCertified{}; // Certified against all compatible starts, before any capacity-frontier split.
         BackwardSearch(const Work&,SearchWorkspace&,double capacity,double meeting,bool visitLimitCertified=false);
-        unsigned char residue(const Label&,std::size_t cut) const;
         std::optional<Label> extend(std::size_t child,int customer);
         bool dominates(const Label&,const Label&);
         std::size_t retain(Label);

@@ -7,6 +7,7 @@
 #include "pool_mip.hpp"
 #include <stdexcept>
 #include <span>
+#include <functional>
 namespace RouteOpt::Application::DVRP {
 using RouteId=std::size_t; // Stage catalog identity, NOT RmpColumn.id or LP column.
 struct LpReuseOptions {
@@ -18,10 +19,12 @@ struct LpReuseOptions {
 };
 struct LpReuseStatistics {
     std::size_t coldBuilds{},cloneAttempts{},clonedModels{},cloneFallbacks{};
+    std::size_t domainUpdates{}, domainFallbacks{};
     std::size_t basisAttempts{},basisRestored{},basisRejected{},cleanupCalls{},removedColumns{},modelsCached{};
     double modelSeconds{},basisSeconds{},cleanupSeconds{},addColumnsSeconds{};
     LpReuseStatistics& operator+=(const LpReuseStatistics& b) {
         coldBuilds+=b.coldBuilds;cloneAttempts+=b.cloneAttempts;clonedModels+=b.clonedModels;cloneFallbacks+=b.cloneFallbacks;
+        domainUpdates+=b.domainUpdates;domainFallbacks+=b.domainFallbacks;
         basisAttempts+=b.basisAttempts;basisRestored+=b.basisRestored;basisRejected+=b.basisRejected;
         cleanupCalls+=b.cleanupCalls;removedColumns+=b.removedColumns;modelsCached+=b.modelsCached;
         modelSeconds+=b.modelSeconds;basisSeconds+=b.basisSeconds;cleanupSeconds+=b.cleanupSeconds;addColumnsSeconds+=b.addColumnsSeconds;
@@ -37,8 +40,11 @@ struct NodeState {
     CutActivityState cutActivity;
     std::shared_ptr<const RmpBasisSnapshot> basis; // Starting information only, never LP evidence.
     std::optional<std::size_t> modelToken; // Stage-session-private, bounded one-slot cache.
+    std::optional<double> parentLpObjective;
+    bool branchSide{};
 };
 struct RouteCatalogLimit : std::runtime_error { RouteCatalogLimit():std::runtime_error("stage route catalog limit"){} };
+enum class RootNgRunState { NotStarted, Running, Completed, Interrupted };
 class StageSolveSession {
 public:
     explicit StageSolveSession(const StageProblem&,std::size_t maxRoutes=100000);
@@ -72,10 +78,32 @@ public:
     double preparationSeconds() const {return preparationSeconds_;}
     std::shared_ptr<const SolverResourceStatistics> resources() const {return environment_->statistics();}
     PoolMipUsage& poolMipUsage() {return poolMipUsage_;} // Stage-local soft effort, not inherited by nodes/stages.
-    double& averageRouteLength() {return averageRouteLength_;} // RouteOpt center heuristic only, never a bound.
+    double averageRouteLength() const {return averageRouteLength_>0?averageRouteLength_:10.;}
+    void observeRouteLength(std::span<const RmpColumn> columns) {
+        if(columns.empty())return;
+        double length=0;
+        for(const auto& col:columns)length+=double(col.route.customerSequence.size());
+        const auto mean=length/double(columns.size());
+        averageRouteLength_+=(mean-averageRouteLength_)/double(++lengthSamples_);
+    }
+    bool beginRootNg();
+    void finishRootNg(bool completed) noexcept;
+    RootNgRunState rootNgState() const noexcept {return rootNgState_;}
+    // Stage identity is the immutable data object, not a reusable numeric ID.
+    bool publishIncumbent(const IntegerWitness&,const StageData* identity);
+    std::optional<double> upperBound() const noexcept;
+    const std::optional<IntegerWitness>& incumbent() const noexcept {return incumbent_;}
+    void onIncumbent(std::function<void(const IntegerWitness&)> observer) {incumbentObserver_=std::move(observer);}
+    double recordBranchImprovement(std::size_t depth,bool side,double increase);
 private:
+    struct BranchGain {double logSum{};std::size_t count{};};
+    std::map<std::size_t,std::pair<BranchGain,BranchGain>> branchGains_;
+    std::optional<IntegerWitness> incumbent_;
+    std::function<void(const IntegerWitness&)> incumbentObserver_;
+    RootNgRunState rootNgState_{RootNgRunState::NotStarted};
     double preparationSeconds_{};
-    double averageRouteLength_{10};
+    double averageRouteLength_{};
+    std::size_t lengthSamples_{};
     std::shared_ptr<const StageData> data_;
     std::shared_ptr<RmpEnvironment> environment_;
     DVRP_PricingController pricing_;

@@ -39,9 +39,19 @@ namespace RouteOpt::Application::DVRP {
         Cuts::LmSrcSeparationOptions lm;
         CutManagementOptions management;
         RootCutScheduleOptions rootSchedule;
+        bool routeoptSchedule{false}; // call_cutting.cpp control flow; legacy budgets stay available.
+        double nodeMemoryPricingSeconds{6}, arcMemoryPricingSeconds{10};
     };
     enum class CutStopReason { None, RoundLimit, WorkLimit, UpdatesDisabled,
-        BoundTailOff, RepricingCost, NoUsableCandidate, IntegerGapClosed };
+        BoundTailOff, RepricingCost, NoUsableCandidate, IntegerGapClosed, CutRoundRollback, IncompleteSeparation };
+    struct CutLoopState {
+        bool initialized{}, rank1Phase{}, arcMemory{}, stopped{};
+        std::size_t tailCounter{};
+        double maxRepricingSeconds{}, branchImprovement{};
+        // One submission may include both families and undergo several domain rebuilds.
+        std::size_t pendingBegin{};
+        std::shared_ptr<const CutState> pendingCuts;
+    };
     struct CutRunStatistics {
         std::size_t calls{}, rounds{}, work{}, softStops{}, skipped{};
         std::size_t newRcc{}, newLm{}, memoryUpdates{}, inherited{}, active{}, maxMemory{};
@@ -56,11 +66,15 @@ namespace RouteOpt::Application::DVRP {
         // terminal reasons belonging to different nodes.
         CutStopReason stopReason{CutStopReason::None};
         bool rootScheduleUsed{};
+        std::size_t arcConversions{}, roundRollbacks{};
     };
     struct CutRoundRecord {
         Cuts::CutFamily family{Cuts::CutFamily::Rcc};
         Cuts::SeparationStatus status{Cuts::SeparationStatus::Error};
         std::size_t oldRevision{}, newRevision{}, updates{}, work{};
+        std::size_t logicalRound{};
+        std::optional<std::size_t> pricedRevision;
+        bool resetBaseline{}, rolledBack{};
         std::size_t planningWork{}, discoveryLimit{}, discoveryWork{}, commitReserve{}, commitWork{};
         double seconds{};
         std::string message;
@@ -100,6 +114,7 @@ namespace RouteOpt::Application::DVRP {
         bool routeoptSchedule{false}; // Natural supply / original LP-column exits, not 32 soft rounds.
         bool softBox{false}; // RouteOpt bounded perturbation columns, not dual averaging.
         bool routeoptColumnLifecycle{false}; // Repeated LP cleanup; catalog only at closed-node export.
+        bool inPlaceDomainUpdates{true}; // False is the cold-update correctness control.
         double lightTimeLimitSeconds{0.25}, heavyTimeLimitSeconds{1};
         std::size_t lightMaxLabels{5000}, heavyMaxLabels{20000};
         EarlySupplyOptions earlySupply;
@@ -136,6 +151,7 @@ namespace RouteOpt::Application::DVRP {
         std::map<int, std::optional<double>> minimumReducedCosts;
         std::optional<RootCgBound> bound;
         double lpTimeLimit{}, pricingTimeLimit{}, lpSeconds{}, pricingSeconds{}, elapsedSeconds{};
+        RmpLpMethod requestedLpMethod{RmpLpMethod::Configured};
         std::string action;
         std::size_t nodeId{};
         std::optional<PricingStatistics> pricingStatistics; // Empty when pricing was not called.
@@ -162,6 +178,8 @@ namespace RouteOpt::Application::DVRP {
         bool poolMipWitnessFound{}, poolMipImproved{};
         std::optional<double> poolMipFoundSeconds; // Node clock after independent verification.
         std::vector<Cuts::CutId> retiredCutIds;
+        bool domainUpdatedInPlace{};
+        std::string domainFallbackReason;
     };
     struct RootCgResult {
         std::shared_ptr<const StageData> data; // Immutable certificate identity; a stageId alone is not sufficient.
@@ -177,9 +195,11 @@ namespace RouteOpt::Application::DVRP {
         std::vector<RouteId> inheritableRoutes;
         std::size_t inheritedColumns{};
         std::shared_ptr<const NgState> ng;
+        bool rootNode{}, rootNgPreprocessStarted{};
         std::size_t ngAugmentations{}, ngMandatoryAugmentations{}, ngFullFallbacks{}, ngFilteredColumns{};
         std::size_t ngReductions{}, ngMemoryEntriesRemoved{}, ngRollbacks{}, ngRecoveryRounds{};
         std::optional<double> retainedLowerBound; // Valid INTEGER-domain bound across ng/cut rebuilds, never current-LP closure evidence.
+        std::optional<double> pruningUpperBound; // Verified GLOBAL stage UB, not a node-local feasible route.
         double seconds{};
         std::string message;
         BranchContext context;
@@ -188,6 +208,7 @@ namespace RouteOpt::Application::DVRP {
         CutRunStatistics cutStatistics;
         std::vector<CutRoundRecord> cutRounds;
         CutActivityState cutActivity;
+        CutLoopState cutLoop;
         std::shared_ptr<const RmpBasisSnapshot> basis;
         std::optional<std::size_t> modelToken;
         LpReuseStatistics lpReuse;

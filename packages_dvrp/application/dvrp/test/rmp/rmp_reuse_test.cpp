@@ -207,10 +207,50 @@ namespace {
         check(stats->modelsCreated==stats->modelsDestroyed,"reoptimization model leak");env.reset();
         check(stats->environmentsCreated==stats->environmentsDestroyed,"reoptimization environment leak");
     }
+    void domain() {
+        auto s=stage();auto data=std::make_shared<const StageData>(s);
+        auto env=std::make_shared<RmpEnvironment>();auto resources=env->statistics();
+        RouteOpt::Cuts::CutId nextId=1;
+        RouteOpt::Cuts::LmSrcSpec spec;spec.customers={1,2,3};spec.memory={1,2,3};
+        const auto cuts=appendLmSrcCuts(data,{}, {spec},nextId);
+        for(bool ngEnabled:{false,true}) {
+            RmpOptions o;if(ngEnabled)o.ng=makeNgState(data,1);
+            DVRP_RmpController warm(data,{},o,env);
+            // Only pair columns: adding the 3SRC makes this restricted pool
+            // infeasible, even though the elementary FULL problem is feasible.
+            warm.addRoutes({{0,{1,2}},{0,{1,3}},{0,{2,3}}});
+            close(*cost(warm).objective,30,"pre-cut fractional LP");
+            const auto old=warm.solveLp();const auto models=resources->modelsCreated;
+            warm.setSoftBox(*old.duals,1,.1);
+            warm.updateDomain(o.ng,cuts);
+            check(resources->modelsCreated==models,"domain update rebuilt native model");
+            auto phaseOne=optimal(warm);
+            check(phaseOne.phase==RmpPhase::Feasibility && *phaseOne.artificialSum>1e-6,"restricted infeasibility did not reopen Phase-I");
+            rejects([&]{warm.enterCostPhase();},"positive artificial authorized Cost phase");
+            warm.addInitialRoutes();const auto updated=cost(warm);
+            check(updated.stamp!=old.stamp && updated.modelRevision>old.modelRevision && !updated.softBoxActive,"stale domain evidence/softbox");
+            close(*updated.objective,40,"3SRC hand LP");auditIds(warm);
+            auto checkpoint=warm.checkpoint();
+            const std::vector<StageRoute> support{{0,{1,2}},{0,{1,3}},{0,{2,3}}};
+            auto arc=convertLmSrcToArc(data,cuts,support);
+            warm.updateDomain(o.ng,arc);close(*cost(warm).objective,40,"arc conversion changed hand LP");
+            auto coldOptions=o;coldOptions.cuts=arc;
+            DVRP_RmpController cold(data,{},coldOptions,env);cold.addRoutes(routes(s));
+            close(*cost(cold).objective,*cost(warm).objective,"in-place/cold mismatch");
+            close(*cost(*checkpoint).objective,40,"checkpoint did not preserve cut model");
+            check(checkpoint->inspectModel().stamp!=old.stamp,"checkpoint reused a solved stamp");
+            warm.updateDomain(o.ng,{});warm.addRoutes(routes(s));close(*cost(warm).objective,30,"cut retirement left stale coefficients");
+            warm.updateDomain(o.ng,cuts);close(*cost(warm).objective,40,"cut reinsertion/LP row remap");auditIds(warm);
+            auto foreign=std::make_shared<const StageData>(s);auto foreignCuts=appendLmSrcCuts(foreign,{}, {spec},nextId);
+            rejects([&]{warm.updateDomain(o.ng,foreignCuts);},"same stage ID accepted foreign cut data");
+            close(*cost(warm).objective,40,"rejected domain update damaged model");
+        }
+        check(resources->modelsCreated==resources->modelsDestroyed,"domain/checkpoint model leak");
+    }
 }
 int main(int argc,char** argv) {
     const std::vector<std::pair<std::string,std::function<void()>>> cases={{"basis",basis},{"clone",clone},
-        {"cleanup",cleanup},{"invalidation",invalidation},{"isolation",isolation},{"reopt",reopt}};
+        {"cleanup",cleanup},{"invalidation",invalidation},{"isolation",isolation},{"reopt",reopt},{"domain",domain}};
     try {bool ran=false;for(const auto& [name,run]:cases)if(argc==1 || name==argv[1]){run();ran=true;std::cout<<"PASS rmp_reuse "<<name<<'\n';}
         check(ran,"unknown test case");return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}
 }

@@ -98,6 +98,8 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
         if(left<=0)throw Stop{BpStatus::TimeLimit,"stage BP time budget exhausted"}; return left;
     };
     auto updateBounds=[&] {
+        if(session && result.incumbent && (!session->upperBound() || result.incumbent->routeCost<*session->upperBound()))
+            session->publishIncumbent(*result.incumbent,session->data().get());
         result.upperBound=result.incumbent?std::optional<double>(result.incumbent->routeCost):std::nullopt;
         result.lowerBound=tree?tree->globalLowerBound(result.upperBound):std::nullopt;
         result.totalLowerBound=result.lowerBound?std::optional<double>(finite(*result.lowerBound+s.fixedCostAfterTau)):std::nullopt;
@@ -130,6 +132,15 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
         require(result.backend!=PricingBackend::BucketGraph||o.nodeCg.pricing.bucketCount>0,"bucketCount must be positive");
         tree.emplace(); tree->addRoot(NodeState{BranchContext{0,o.strategy,{}},{}},0); result.nodesCreated=1;
         remaining();session=std::make_unique<StageSolveSession>(s,o.maxCatalogRoutes);
+        // RouteOpt updates the shared UB inside CG, not only after node return.
+        // Session owns the live ledger; result keeps the deliverable snapshot.
+        session->onIncumbent([&](const IntegerWitness& witness) {
+            if(!result.incumbent || witness.routeCost<result.incumbent->routeCost) {
+                result.incumbent=witness;
+                if(!result.firstIncumbentSeconds)result.firstIncumbentSeconds=elapsed();
+                updateBounds();
+            }
+        });
         resources=session->resources();result.stagePreparations=1;
         result.preparationSeconds=session->preparationSeconds();
         for(;;) {
@@ -184,11 +195,10 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
             // Do not let an externally supplied root witness silently bypass the
             // BP incumbent ledger. Only forward an already verified tree witness.
             options.stageIncumbent.reset();
-            if(options.pricing.safeArcs.enabled && result.incumbent)
-                options.stageIncumbent=std::make_shared<const IntegerWitness>(*result.incumbent);
             ++result.nodesSolved;
             const double cgStartSeconds=elapsed();
             auto cg=DVRP_NodeSolver{}.solve(*session,node.payload,options);
+            log.rootNgPreprocessStarted=cg.rootNgPreprocessStarted;
             require(cg.stageId==s.stageId&&cg.context==node.payload.context&&cg.backend==result.backend&&cg.direction==result.direction,"node CG identity mismatch");
             // Consume owned feasible routes BEFORE budget/status handling or allocating
             // statistics. A later fractional LP, rebuild or stop cannot erase this UB.
@@ -224,6 +234,7 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
             add(cs.managementObservations,ns.managementObservations);add(cs.managementWork,ns.managementWork);
             add(cs.managementQuotaHits,ns.managementQuotaHits);add(cs.managementCandidates,ns.managementCandidates);
             add(cs.retirementPasses,ns.retirementPasses);add(cs.retiredRcc,ns.retiredRcc);add(cs.retiredLm,ns.retiredLm);
+            add(cs.arcConversions,ns.arcConversions);add(cs.roundRollbacks,ns.roundRollbacks);
             cs.managementSeconds+=ns.managementSeconds;
             add(cs.memoryReductionAttempts,ns.memoryReductionAttempts);add(cs.memoryReductions,ns.memoryReductions);
             add(cs.memoryEntriesRemoved,ns.memoryEntriesRemoved);add(cs.memoryReductionWork,ns.memoryReductionWork);
@@ -266,10 +277,11 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
             if(cg.retainedLowerBound)tree->updateActiveBound(*cg.retainedLowerBound);
             remaining();
             if(cg.status==RootCgStatus::IntegerGapClosed) {
-                require(cg.incumbent && cg.retainedLowerBound && cg.snapshot && cg.snapshot->bound &&
+                require(result.incumbent && cg.pruningUpperBound && result.incumbent->routeCost<=*cg.pruningUpperBound &&
+                    cg.retainedLowerBound && cg.snapshot && cg.snapshot->bound &&
                     !cg.snapshot->lp.softBoxActive && cg.snapshot->bound->phase==RmpPhase::Cost &&
                     cg.snapshot->bound->stamp==cg.snapshot->lp.stamp &&
-                    *cg.retainedLowerBound>=cg.incumbent->routeCost-tolerance(cg.incumbent->routeCost,o),
+                    *cg.retainedLowerBound>=*cg.pruningUpperBound-tolerance(*cg.pruningUpperBound,o),
                     "invalid pricing-based integer-gap certificate");
                 log.nodeLowerBound=tree->active()->lowerBound;
                 log.action="close integer gap using physical witness and full-pricing bound";
@@ -441,9 +453,9 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
             }
             log.candidate=selection.selected; remaining();
             tree->replaceActive(NodeState{std::move(children.first),o.inheritParentRoutes?cg.inheritableRoutes:std::vector<RouteId>{},cg.ng,cg.cuts,node.depth+1,cg.cutActivity,
-                                          o.inheritParentRoutes?cg.basis:nullptr,o.inheritParentRoutes?cg.modelToken:std::nullopt},
+                                          o.inheritParentRoutes?cg.basis:nullptr,o.inheritParentRoutes?cg.modelToken:std::nullopt,lpObjective,false},
                                 NodeState{std::move(children.second),o.inheritParentRoutes?cg.inheritableRoutes:std::vector<RouteId>{},cg.ng,cg.cuts,node.depth+1,cg.cutActivity,
-                                          o.inheritParentRoutes?cg.basis:nullptr,o.inheritParentRoutes?cg.modelToken:std::nullopt});
+                                          o.inheritParentRoutes?cg.basis:nullptr,o.inheritParentRoutes?cg.modelToken:std::nullopt,lpObjective,true});
             add(result.nodesCreated,2); ++result.nodesSplit; log.action="branch into two restricted CG nodes"; logTime();
         }
     } catch(const Stop& e) { result.status=e.status; result.message=e.why; }

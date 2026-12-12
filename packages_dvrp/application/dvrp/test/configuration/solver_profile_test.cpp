@@ -47,7 +47,7 @@ void baseline() {
     check(!actual.profile.options.nodeCg.exactMaxNegativeRoutesPerStart,"baseline exact batch default changed");
     const auto aligned=makeSolverProfile("aligned");
     auto candidate=expected;
-    candidate.nodeCg.cuts.rootSchedule.enabled=true;
+    candidate.nodeCg.cuts.routeoptSchedule=true;
     candidate.nodeCg.pricing.bidirectionalBucketBounds=true;
     candidate.nodeCg.routeoptSchedule=candidate.nodeCg.softBox=candidate.nodeCg.rmp.relaxCapacity=true;
     candidate.nodeCg.routeoptColumnLifecycle=true;
@@ -67,6 +67,8 @@ void baseline() {
           "named profile budget override is inconsistent");
 }
 void overrides() {
+    const auto control=parse({"file.txt","--profile","aligned","--cut-schedule","legacy","--domain-updates","off"});
+    check(!control.profile.options.nodeCg.cuts.routeoptSchedule && !control.profile.options.nodeCg.inPlaceDomainUpdates,"alignment controls lost");
     const auto a=parse({"--pricing","plain","file.txt","--profile","aligned","--stage-seconds","9",
         "--stabilization","on","--softbox","off","--resource-mode","full","--pool-mip","on","--safe-arcs","on","--branch-testing","history",
         "--lp-reuse","basis","--lm-memory","arc","--shrink-memory","on","--batch-size","7","--search-cutoff","42.1"});
@@ -156,7 +158,11 @@ void rejections() {
     rejects({"file.txt","--profile","baseline","--ng-size","0"},"positive");
     rejects({"file.txt","--profile","baseline","--ng","off","--ng-adaptive","on"},"requires --ng on");
     rejects({"file.txt","--profile","baseline","--pricing-direction","forward","--bidirectional-heuristics","on"},"requires bidirectional");
-    rejects({"file.txt","--profile","baseline","--split-resource","capacity","--bidirectional-heuristics","on"},"requires bidirectional");
+    rejects({"file.txt","--profile","aligned","--split-resource","capacity"},"single requires time");
+    const auto cap=parse({"file.txt","--profile","aligned","--resource-mode","full","--split-resource","capacity"});
+    check(cap.profile.options.nodeCg.pricing.bidirectionalHeuristics &&
+          cap.profile.options.nodeCg.pricing.splitResource==BidirectionalSplitResource::Capacity,
+          "capacity split disabled full-resource bidirectional supply");
     for(const auto value:{"-1","nan","inf","1x","1e999"," "})
         rejects({"file.txt","--profile","baseline","--stage-seconds",value},"finite nonnegative");
     for(const auto value:{"-1","1.5","1x","184467440737095516160"})

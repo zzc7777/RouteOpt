@@ -4,10 +4,13 @@
  * Default size<=5 multiplier catalogue, visit-count separation and limited memory.
  * Original seed/expand/permutation ideas are bounded by the DVRP call budget.
  * Arc semantics follow fill_data.cpp/update_rc.cpp: symmetric edge memory, NOT
- * directed entry memory. Construction uses conservative carry connections, not
- * the original alternative-plan/MIP optimizer; shrink is a separate coefficient-
+ * directed entry memory. Aligned arc discovery/conversion use alternative
+ * segment plans. The carry builder remains available; shrink is a coefficient-
  * preserving rebuild operation. No solver or fixed-vehicle-count assumptions. */
 #include "lm_src_controller.hpp"
+#include "rank1_candidates.hpp"
+#include "rank1_arc_memory.hpp"
+#include "rank1_node_memory.hpp"
 #include <algorithm>
 #include <cmath>
 #include <functional>
@@ -18,6 +21,11 @@
 #include <stdexcept>
 namespace RouteOpt::Rank1Cuts {
 namespace {
+struct Elapsed {
+    double& seconds;
+    std::chrono::steady_clock::time_point start{std::chrono::steady_clock::now()};
+    ~Elapsed(){seconds+=std::chrono::duration<double>(std::chrono::steady_clock::now()-start).count();}
+};
 bool contains(const std::vector<int>& v,int i){return std::binary_search(v.begin(),v.end(),i);}
 void require(bool ok,const char* why){if(!ok)throw std::invalid_argument(why);}
 std::pair<int,int> edge(int i,int j){return {std::min(i,j),std::max(i,j)};}
@@ -91,6 +99,30 @@ int coefficient(const Cuts::CutDefinition& c,std::span<const int> seq) {
         if(value==std::numeric_limits<int>::max())throw std::overflow_error("lm coefficient overflow");++value;
     }previous=j;}
     return value;
+}
+bool extendArcMemory(Cuts::CutDefinition& cut,std::span<const Cuts::CutColumnView> support,Cuts::SeparationWork& work) {
+    require(cut.family==Cuts::CutFamily::LmSrc && cut.memoryMode==Cuts::LmMemoryMode::Arc,"expected arc cut");
+    auto selected=alignedArcMemory(cut,cut.arcMemory,support,work);
+    if(!selected || !std::includes(selected->begin(),selected->end(),cut.arcMemory.begin(),cut.arcMemory.end()))
+        return false;
+    // Adding undirected edges only joins segments. Their summed floors cannot
+    // decrease, so earlier full coefficients remain full without rescanning.
+    auto candidate=cut;
+    candidate.arcMemory=std::move(*selected);
+    for(const auto& col:support) {
+        work.check();
+        int weight=0,carry=0,from=0;
+        unsigned char residue=0;
+        for(int j:col.customers) {
+            work.check();
+            weight+=multiplier(candidate,j); // bounded by the arc search segment limit
+            carry+=advance(candidate,residue,from,j);
+            from=j;
+        }
+        if(carry!=weight/candidate.denominator)return false;
+    }
+    cut.arcMemory=std::move(candidate.arcMemory);
+    return true;
 }
 std::vector<int> buildMemory(const std::vector<int>& base,const std::vector<int>& old,
     std::span<const Cuts::CutColumnView> columns,double tolerance,Cuts::SeparationWork& work) {
@@ -272,13 +304,16 @@ Cuts::CutDefinition reduceMemory(const Cuts::CutDefinition& cut,
     work.check();return selected;
 }
 Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> columns,
-    std::span<const Cuts::CutDefinition> existing,const Cuts::LmSrcSeparationOptions& o,Cuts::SeparationWork& work) {
+    std::span<const Cuts::CutDefinition> existing,const Cuts::LmSrcSeparationOptions& o,Cuts::SeparationWork& work,
+    const std::vector<std::vector<double>>* distances) {
     using namespace Cuts;LmSrcSeparationResult result;const auto began=std::chrono::steady_clock::now();
     try {
         work.check();require(n>=0 && std::isfinite(o.violationTolerance) && o.violationTolerance>0 &&
             std::isfinite(o.supportTolerance) && o.supportTolerance>=0 && o.maxBaseSize>=3 && o.maxBaseSize<=5 &&
             (o.memoryMode==LmMemoryMode::Node || o.memoryMode==LmMemoryMode::Arc),"invalid lm separator options");
         if(!o.maxCandidates || !o.maxUpdates)throw SeparationStop{SeparationStatus::SoftLimit};
+        const bool aligned=o.routeOptCandidates && n>8 && o.maxBaseSize==5;
+        if(aligned)require(distances && distances->size()>std::size_t(n),"missing Rank-1 customer distances");
         std::map<std::vector<int>,const CutDefinition*> old;
         for(const auto& c:existing){work.check();if(c.family==CutFamily::LmSrc){validate(c,n);require(old.emplace(key(c),&c).second,"duplicate lm weighted base");}}
         auto stateVertices=[&](const CutDefinition& c) {
@@ -297,7 +332,8 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
         struct Posting {std::size_t column;int visits;};
         std::vector<std::vector<Posting>> postings(static_cast<std::size_t>(n)+1);
         std::vector<bool> positiveRepeat(static_cast<std::size_t>(n)+1,false);
-        std::vector<CutColumnView> nonzero;
+        std::vector<CutColumnView> nonzero,support;
+        std::vector<bool> inSearch(aligned?columns.size():0);
         // Validate ALL columns once, including zero weights. Keep tiny signed weights;
         // supportTolerance is only for the candidate graph and memory construction.
         for(std::size_t column=0;column<columns.size();++column) {
@@ -305,6 +341,12 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
             work.check();require(std::isfinite(col.weight) && col.weight>=-1e-6,"invalid lm LP weight");
             if(col.weight==0)++result.statistics.zeroColumns;
             else {nonzero.push_back(col);++result.statistics.nonzeroColumns;}
+            // RouteOpt updateInfo drops nearly integral columns for ARC discovery
+            // only. Never project lambda in the final limited-memory calculation.
+            const bool search=col.weight>o.supportTolerance && (!aligned || o.memoryMode==LmMemoryMode::Node ||
+                (col.weight>=1e-3 && col.weight<=1.-1e-3));
+            if(aligned)inSearch[column]=search;
+            if(aligned && col.weight>o.supportTolerance && !col.customers.empty())support.push_back(col);
             int previous=0;for(int i:col.customers){work.check();++result.statistics.inputVisits;
                 require(i>=1 && i<=n,"non-customer in lm input");
                 if(col.weight!=0) {
@@ -313,30 +355,27 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
                     else {require(list.back().visits<std::numeric_limits<int>::max(),"lm visit count overflow");++list.back().visits;
                         if(col.weight>0)positiveRepeat[i]=true;}
                 }
-                if(previous && previous!=i && col.weight>o.supportTolerance){neighbors[previous].insert(i);neighbors[i].insert(previous);}previous=i;}
+                if(previous && previous!=i && search){neighbors[previous].insert(i);neighbors[i].insert(previous);}previous=i;}
         }
+        if(aligned) {
+            std::sort(support.begin(),support.end(),[&](const auto& a,const auto& b){work.check();return a.weight>b.weight;});
+            if(o.memoryMode==LmMemoryMode::Arc)
+                std::erase_if(support,[](const auto& v){return v.weight<1e-3 || v.weight>1.-1e-3;});
+        }
+        const auto& memoryColumns=aligned?support:nonzero;
         auto less=[](const auto& a,const auto& b){return a.violation!=b.violation?a.violation>b.violation:
             memorySize(a.definition)!=memorySize(b.definition)?memorySize(a.definition)<memorySize(b.definition):
             a.definition.customers!=b.definition.customers?a.definition.customers<b.definition.customers:key(a.definition)<key(b.definition);};
         std::vector<LmSrcCandidate> pool;
         std::vector<int> visits(columns.size(),0);
         std::vector<std::size_t> touched;
-        auto checkpoint=[&](LmSrcCandidate candidate) {
-            // The previous checkpoint survives cancellation during insertion,
-            // quota selection or copying. Only a complete selection is published.
-            auto position=std::lower_bound(pool.begin(),pool.end(),candidate,
-                [&](const auto& a,const auto& b){work.check();return less(a,b);});
-            pool.insert(position,std::move(candidate));
-            const bool balanced=o.balancedSelection && o.maxBaseSize>3;
-            if(pool.size()>o.maxCandidates) {
-                std::size_t erase=pool.size()-1;
-                if(balanced) {
-                    std::size_t small=0;for(const auto& c:pool){work.check();small+=c.definition.customers.size()<=3;}
-                    const auto smallQuota=o.maxCandidates/2+o.maxCandidates%2,highQuota=o.maxCandidates/2;
-                    for(std::size_t i=pool.size();i-->0;){work.check();
-                        if(pool[i].definition.customers.size()<=3 ? small>smallQuota : pool.size()-small>highQuota){erase=i;break;}}
-                }
-                pool.erase(pool.begin()+erase);
+        const bool balanced=!aligned && o.balancedSelection && o.maxBaseSize>3;
+        auto publish=[&]() {
+            Elapsed timing{result.statistics.selectionSeconds};
+            ++result.statistics.selections;
+            if(aligned) {
+                std::sort(pool.begin(),pool.end(),[&](const auto& a,const auto& b){work.check();return less(a,b);});
+                if(pool.size()>o.maxCandidates)pool.resize(o.maxCandidates);
             }
             std::vector<LmSrcCandidate> chosen;std::size_t active=old.size();
             std::vector<bool> selected(pool.size(),false);
@@ -361,15 +400,45 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
             if(balanced) {
                 std::size_t available=old.size()<o.maxActiveCuts?std::min(o.maxUpdates,o.maxActiveCuts-old.size()):0;
                 for(const auto& c:pool){work.check();if(c.definition.id && available<o.maxUpdates)++available;}
-                take(0,available/2+available%2);take(1,available/2);
+                if(o.smallFamilyUpdates) {
+                    take(0,std::min(o.smallFamilyUpdates,o.maxUpdates));
+                    take(1,o.maxUpdates-std::min(o.smallFamilyUpdates,o.maxUpdates));
+                } else {take(0,available/2+available%2);take(1,available/2);}
             }
-            take(-1,o.maxUpdates);
+            if(!balanced || !o.smallFamilyUpdates)take(-1,o.maxUpdates);
             std::sort(chosen.begin(),chosen.end(),[&](const auto& a,const auto& b){work.check();return less(a,b);});
             work.check();result.candidates.swap(chosen);
         };
+        auto checkpoint=[&](LmSrcCandidate candidate) {
+            // The aligned search already limits each family BEFORE memory construction.
+            // Publish the first safe checkpoint, then select the batch once at the end.
+            if(aligned) {
+                pool.push_back(std::move(candidate));
+                if(pool.size()==1)publish();
+                return;
+            }
+            // The previous checkpoint survives cancellation during insertion,
+            // quota selection or copying. Only a complete selection is published.
+            auto position=std::lower_bound(pool.begin(),pool.end(),candidate,
+                [&](const auto& a,const auto& b){work.check();return less(a,b);});
+            pool.insert(position,std::move(candidate));
+            if(pool.size()>o.maxCandidates) {
+                std::size_t erase=pool.size()-1;
+                if(balanced) {
+                    std::size_t small=0;for(const auto& c:pool){work.check();small+=c.definition.customers.size()<=3;}
+                    const auto smallQuota=o.smallFamilyUpdates?std::min(o.smallFamilyUpdates,o.maxCandidates):o.maxCandidates/2+o.maxCandidates%2;
+                    const auto highQuota=o.maxCandidates-smallQuota;
+                    for(std::size_t i=pool.size();i-->0;){work.check();
+                        if(pool[i].definition.customers.size()<=3 ? small>smallQuota : pool.size()-small>highQuota){erase=i;break;}}
+                }
+                pool.erase(pool.begin()+erase);
+            }
+            publish();
+        };
         std::set<std::pair<double,std::vector<int>>> seeds;
         auto unit=[](std::vector<int> base){CutDefinition c;c.family=CutFamily::LmSrc;c.customers=std::move(base);c.rhs=int(c.customers.size()/2);return c;};
-        auto consider=[&](CutDefinition cut) {
+        std::array<std::vector<LmSrcCandidate>,4> small;
+        auto consider=[&](CutDefinition cut,bool shortlist=false) {
             work.check();++result.statistics.generated;
             const auto& base=cut.customers;
             const auto it=old.find(key(cut));const CutDefinition* prior=it==old.end()?nullptr:it->second;
@@ -386,33 +455,64 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
                 require(count<=std::numeric_limits<int>::max(),"lm weighted count overflow");
                 visits[p.column]=int(count);
             }
-            // Same column order as the full scan; omitting exact zero contributions
-            // does not project weights or change the mathematical violation.
+            // Rank small bases on the same support as the reference search.
+            // Admission below always replays the limited coefficients on the signed LP.
             std::sort(touched.begin(),touched.end(),[&](auto a,auto b){work.check();return a<b;});
-            for(auto j:touched){work.check();full+=static_cast<long double>(columns[j].weight)*(visits[j]/cut.denominator);visits[j]=0;}
+            for(auto j:touched) {
+                work.check();
+                if(!aligned || !shortlist || inSearch[j])
+                    full+=static_cast<long double>(columns[j].weight)*(visits[j]/cut.denominator);
+                visits[j]=0;
+            }
             const int rhs=cut.rhs;
-            if(o.maxBaseSize>3 && base.size()==3){seeds.emplace(double(full-rhs),base);if(seeds.size()>o.maxCandidates)seeds.erase(seeds.begin());}
+            if(!aligned && o.maxBaseSize>3 && base.size()==3){seeds.emplace(double(full-rhs),base);if(seeds.size()>o.maxCandidates)seeds.erase(seeds.begin());}
             if(full-rhs<=o.violationTolerance)return;
+            if(aligned && shortlist) {
+                small[base.size()].push_back({std::move(cut),double(full-rhs)});
+                return;
+            }
             ++result.statistics.fullViolated;
             cut.id=prior?prior->id:0;
             cut.memoryMode=prior?prior->memoryMode:o.memoryMode;
-            if(cut.memoryMode==LmMemoryMode::Node){
-                cut.arcMemory.clear();
-                cut.memory=o.optimizeMemory?
-                    selectMemory(cut,prior?prior->memory:std::vector<int>{},nonzero,o.supportTolerance,work):
-                    buildMemory(cut,prior?prior->memory:std::vector<int>{},nonzero,o.supportTolerance,work);
-                if(cut.memory.size()>o.maxMemory){++result.statistics.rejected;++result.statistics.memoryRejected;return;}
-                if(prior && prior->memory==cut.memory){++result.statistics.rejected;++result.statistics.unchangedMemory;return;}
-            }else{
-                cut.memory.clear();
-                cut.arcMemory=o.optimizeMemory?
-                    selectArcMemory(cut,prior?prior->arcMemory:std::vector<std::pair<int,int>>{},nonzero,o.supportTolerance,work):
-                    buildArcMemory(cut,prior?prior->arcMemory:std::vector<std::pair<int,int>>{},nonzero,o.supportTolerance,work);
-                if(cut.arcMemory.size()>o.maxArcMemory){++result.statistics.rejected;++result.statistics.memoryRejected;return;}
-                if(prior && prior->arcMemory==cut.arcMemory){++result.statistics.rejected;++result.statistics.unchangedMemory;return;}
+            {
+                Elapsed timing{result.statistics.memorySeconds};
+                ++result.statistics.memoryCalls;
+                if(cut.memoryMode==LmMemoryMode::Node){
+                    cut.arcMemory.clear();
+                    if(aligned && o.optimizeMemory) {
+                        auto selected=alignedNodeMemory(n,cut,prior?prior->memory:std::vector<int>{},memoryColumns,o.supportTolerance,work);
+                        if(!selected){++result.statistics.rejected;++result.statistics.memoryRejected;return;}
+                        cut.memory=std::move(*selected);
+                    } else cut.memory=o.optimizeMemory?
+                        selectMemory(cut,prior?prior->memory:std::vector<int>{},memoryColumns,o.supportTolerance,work):
+                        buildMemory(cut,prior?prior->memory:std::vector<int>{},memoryColumns,o.supportTolerance,work);
+                    if(cut.memory.size()>o.maxMemory){++result.statistics.rejected;++result.statistics.memoryRejected;return;}
+                    if(prior && prior->memory==cut.memory){++result.statistics.rejected;++result.statistics.unchangedMemory;return;}
+                }else{
+                    cut.memory.clear();
+                    const auto& previous=prior?prior->arcMemory:std::vector<std::pair<int,int>>{};
+                    if(aligned && o.optimizeMemory) {
+                        auto selected=alignedArcMemory(cut,previous,memoryColumns,work);
+                        if(!selected){++result.statistics.rejected;++result.statistics.memoryRejected;return;}
+                        cut.arcMemory=std::move(*selected);
+                    } else cut.arcMemory=o.optimizeMemory?
+                        selectArcMemory(cut,previous,memoryColumns,o.supportTolerance,work):
+                        buildArcMemory(cut,previous,memoryColumns,o.supportTolerance,work);
+                    if(cut.arcMemory.size()>o.maxArcMemory){++result.statistics.rejected;++result.statistics.memoryRejected;return;}
+                    if(prior && prior->arcMemory==cut.arcMemory){++result.statistics.rejected;++result.statistics.unchangedMemory;return;}
+                }
             }
-            long double lhs=0;for(const auto& col:nonzero){work.check();unsigned char residue=0;int count=0;
-                int previous=0;for(int j:col.customers){work.check();count+=advance(cut,residue,previous,j);previous=j;}lhs+=static_cast<long double>(col.weight)*count;}
+            long double lhs=0;
+            {
+                Elapsed timing{result.statistics.verificationSeconds};
+                for(const auto& col:nonzero) {
+                    work.check();
+                    unsigned char residue=0;
+                    int previous=0,count=0;
+                    for(int j:col.customers){work.check();count+=advance(cut,residue,previous,j);previous=j;}
+                    lhs+=static_cast<long double>(col.weight)*count;
+                }
+            }
             const double violation=static_cast<double>(lhs-rhs);
             require(std::isfinite(violation),"nonfinite lm violation");
             if(violation<=o.violationTolerance){++result.statistics.rejected;return;}
@@ -421,10 +521,10 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
         // Always revisit active bases: their memory may need strengthening even
         // if the current support graph no longer proposes that triple.
         for(const auto& [identity,c]:old)consider(*c);
-        for(int i=1;i<=n;++i) {work.check();auto c=unit({i});if(!old.contains(key(c)))consider(std::move(c));}
+        for(int i=1;i<=n;++i) {work.check();auto c=unit({i});if(!old.contains(key(c)))consider(std::move(c),true);}
         for(int i=1;i<=n;++i)for(int j=i+1;j<=n;++j) {
             work.check();
-            auto triple=[&](int k){work.check();auto c=unit({i,j,k});if(!old.contains(key(c)))consider(std::move(c));};
+            auto triple=[&](int k){work.check();auto c=unit({i,j,k});if(!old.contains(key(c)))consider(std::move(c),true);};
             if(n<=5){for(int k=j+1;k<=n;++k)triple(k);continue;}
             // The original >=2-edge test, without visiting every disconnected triple:
             // if i-j exists, k is in the union; otherwise k is in the intersection.
@@ -440,7 +540,36 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
                     if(*a<*b)++a;else if(*b<*a)++b;else {const int k=*a++;++b;triple(k);}}
             }
         }
-        if(o.maxBaseSize>3 && n>=4 && old.size()<o.maxActiveCuts) {
+        if(aligned && old.size()<o.maxActiveCuts) {
+            // generateR1C1/3 and getHighDimCuts each have their own shortlist.
+            // A plan is a weighted row; customer set alone is not its identity.
+            std::set<std::vector<int>> proposed;
+            for(auto& group:small) {
+                if(group.empty())continue;
+                const std::size_t limit=group.front().definition.customers.size()==1?100:150;
+                std::sort(group.begin(),group.end(),[&](const auto& a,const auto& b){work.check();return less(a,b);});
+                if(group.size()>limit)group.resize(limit);
+                for(auto& entry:group) {
+                    proposed.insert(key(entry.definition));
+                    consider(std::move(entry.definition));
+                }
+            }
+            std::vector<LmSrcCandidate> winners;
+            {
+                Elapsed timing{result.statistics.highSeconds};
+                winners=generateHighDimensional(n,support,*distances,o,work,result.statistics);
+            }
+            std::array<std::size_t,6> kept{};
+            for(auto& winner:winners) {
+                work.check();
+                auto& count=kept.at(winner.definition.customers.size());
+                if(count>=100)continue;
+                auto identity=key(winner.definition);
+                if(old.contains(identity) || !proposed.insert(std::move(identity)).second)continue;
+                ++count;
+                consider(std::move(winner.definition));
+            }
+        } else if(o.maxBaseSize>3 && n>=4 && old.size()<o.maxActiveCuts) {
             std::set<std::vector<int>> searched;
             auto high=[&](const std::vector<int>& base) {
                 work.check();if(!searched.insert(base).second)return;
@@ -470,6 +599,7 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
                 }
             }
         }
+        if(aligned && pool.size()>1)publish();
         work.check();result.status=SeparationStatus::Complete;
         result.message="lm-SRC heuristic complete; not a proof of no other violated cuts";
     }catch(const SeparationStop& e){result.status=e.status;

@@ -1,6 +1,8 @@
 // Independent weighted segmented-floor and integer-partition oracles.
 #include "lm_src_controller.hpp"
+#include "../../../../rank1_cuts/src/rank1_arc_memory.hpp"
 #include <algorithm>
+#include <cmath>
 #include <functional>
 #include <iostream>
 #include <map>
@@ -19,10 +21,15 @@ int weight(const Cuts::CutDefinition& c,int j) {
     return it==c.customers.end()?0:c.multipliers.empty()?1:c.multipliers[it-c.customers.begin()];
 }
 int oracle(const Cuts::CutDefinition& c,const std::vector<int>& seq,int initial=0) {
-    long long segment=initial,total=0;
-    for(int j:seq){if(std::find(c.memory.begin(),c.memory.end(),j)==c.memory.end()){
-        total+=segment/c.denominator;segment=0;
-    }else segment+=weight(c,j);}
+    long long segment=initial,total=0;int previous=0;
+    for(int j:seq){
+        const std::pair<int,int> edge{std::min(previous,j),std::max(previous,j)};
+        const bool keep=c.memoryMode==Cuts::LmMemoryMode::Node ?
+            std::find(c.memory.begin(),c.memory.end(),j)!=c.memory.end() :
+            std::find(c.arcMemory.begin(),c.arcMemory.end(),edge)!=c.arcMemory.end();
+        if(!keep){total+=segment/c.denominator;segment=0;}
+        segment+=weight(c,j);previous=j;
+    }
     return int(total+segment/c.denominator);
 }
 Cuts::CutDefinition make(const Expected& e) {
@@ -92,7 +99,177 @@ std::vector<int> independentMemory(const Cuts::CutDefinition& cut,const std::vec
 }
 std::vector<int> independentKey(const Cuts::CutDefinition& c){std::vector<int> k{c.denominator};
     for(int j:c.customers){k.push_back(j);k.push_back(weight(c,j));}return k;}
+void routeOptSeparation() {
+    // Disjoint fractional covers: weighted 4-row (2/3 violation), 5-row
+    // (1/2), a triangle needing memory through 13, an ng repeat and a
+    // second triangle. Two starts may have the same sequence; each column
+    // contributes its own weight and starts with zero residue, even empty.
+    constexpr int n=18;
+    constexpr double tiny=0x1p-40;
+    const std::vector<std::vector<int>> routes{
+        {1,2},{1,3},{1,4},{2,3,4},
+        {6,7,8,9},{5,7,8,9},{5,6,8,9},{5,6,7,9},{5,6,7,8},
+        {10,13,11},{11,12},{10,12},{13},
+        {14,15,14},{15},{14,15,14},{14},
+        {16,17},{16,17},{16,18},{17,18},{},{1,5,18}};
+    const std::vector<double> values{1./3,1./3,1./3,2./3,
+        .25,.25,.25,.25,.25, .5,.5,.5,.5, .5,.5+tiny,-tiny,2*tiny,
+        .25,.25,.5,.5,.75,0};
+    std::vector<Cuts::CutColumnView> views;
+    for(std::size_t r=0;r<routes.size();++r)views.push_back({routes[r],values.at(r)});
+    std::vector<std::vector<double>> distances(n+1,std::vector<double>(n+1));
+    for(int i=0;i<=n;++i)for(int j=0;j<=n;++j)distances[i][j]=std::abs(i-j);
+    using Mode=Cuts::LmMemoryMode;
+    using Status=Cuts::SeparationStatus;
+    for(auto mode:{Mode::Node,Mode::Arc}){
+        Cuts::LmSrcSeparationOptions o;o.routeOptCandidates=true;o.maxBaseSize=5;o.memoryMode=mode;
+        o.maxCandidates=o.maxUpdates=250;o.smallFamilyUpdates=150;o.maxActiveCuts=1998;
+        o.maxStatesPerCustomer=127;
+        Cuts::CutDefinition old{73,Cuts::CutFamily::LmSrc,{10,11,12},1,{10,11,12}};
+        if(mode==Mode::Node){old.memoryMode=Mode::Arc;old.memory.clear();old.arcMemory={{10,12},{11,12}};}
+        auto run=[&](Cuts::SeparationWork& w){
+            return Rank1Cuts::separate(n,views,{&old,1},o,w,&distances);
+        };
+        auto audit=[&](const Cuts::LmSrcSeparationResult& result,bool complete){
+            std::set<std::vector<int>> seen;
+            bool repeat=false,triangle=false,four=false,five=false,updated=false;
+            for(const auto& candidate:result.candidates){
+                const auto& c=candidate.definition;
+                check(seen.insert(independentKey(c)).second,"duplicate aligned weighted identity");
+                check(c.memoryMode==(c.id?old.memoryMode:mode),"new or inherited memory mode changed");
+                if(c.id){
+                    check(c.id==old.id && independentKey(c)==independentKey(old),"old cut identity changed");
+                    check(oracle(old,routes[9])==0 && oracle(c,routes[9])==1,"missing old memory upgrade");
+                    updated=true;
+                }
+                int total=0;for(int j:c.customers){check(j>=1 && j<=n,"start/depot in base");total+=weight(c,j);}
+                check(c.rhs==total/c.denominator,"invalid aligned rhs");
+                long double lhs=0;
+                for(std::size_t r=0;r<routes.size();++r){
+                    const int coefficient=oracle(c,routes[r]);int sum=0;
+                    for(int j:routes[r])sum+=weight(c,j);
+                    check(coefficient<=sum/c.denominator,"aligned memory coefficient exceeds full");
+                    if(values[r]>o.supportTolerance)check(coefficient==sum/c.denominator,"lost support coefficient");
+                    lhs+=static_cast<long double>(values[r])*coefficient;
+                }
+                check(lhs-c.rhs>o.violationTolerance && std::abs(lhs-c.rhs-candidate.violation)<1e-13L,
+                    "unverified aligned violation or dropped signed column");
+                repeat|=c.customers==std::vector<int>{14};
+                triangle|=c.customers==std::vector<int>{16,17,18};
+                four|=c.customers==std::vector<int>{1,2,3,4};
+                five|=c.customers==std::vector<int>{5,6,7,8,9};
+            }
+            if(complete)check(updated && repeat && triangle && four && five,"aligned family or old update missing");
+        };
+        Cuts::SeparationWork w;w.budget.maxWork=100000000;
+        const auto result=run(w);check(result.status==Status::Complete,result.message.c_str());audit(result,true);
+        const auto& s=result.statistics;
+        check(s.highSeeds && s.highEvaluations && s.highPermutations,"aligned high-order discovery bypassed");
+        for(std::size_t cap:{std::size_t(0),w.used/2,w.used-1}){
+            Cuts::SeparationWork limited;limited.budget.maxWork=cap;const auto r=run(limited);
+            check(limited.used<=cap,"aligned separator exceeded budget");
+            if(r.status==Status::Partial || r.status==Status::Complete){
+                check(!r.candidates.empty(),"empty aligned checkpoint");audit(r,r.status==Status::Complete);
+            }else check(r.status==Status::SoftLimit && r.candidates.empty(),"invalid aligned interruption");
+        }
+        Cuts::SeparationWork dead;dead.budget.deadline=std::chrono::steady_clock::now();
+        const auto stopped=run(dead);
+        check(stopped.status==Status::TimeLimit && stopped.candidates.empty(),"aligned hard deadline leak");
+        std::cout<<"aligned_seeds="<<s.highSeeds<<" evaluations="<<s.highEvaluations
+                 <<" permutations="<<s.highPermutations<<" moves="<<s.highMoves<<'\n';
+    }
+}
+void alignedArcMemoryCases() {
+    using Routes=std::vector<std::vector<int>>;
+    using Edges=std::vector<std::pair<int,int>>;
+    auto run=[](const Routes& routes,const Edges& old,Cuts::SeparationWork& work,std::size_t plan=1) {
+        auto cut=make(catalogue.at(plan));
+        cut.memoryMode=Cuts::LmMemoryMode::Arc;
+        cut.memory.clear();
+        std::vector<Cuts::CutColumnView> views;
+        for(const auto& seq:routes)views.push_back({seq,.25});
+        auto result=Rank1Cuts::alignedArcMemory(cut,old,views,work);
+        if(result) {
+            check(std::includes(result->begin(),result->end(),old.begin(),old.end()),"lost inherited arc");
+            cut.arcMemory=*result;
+            for(const auto& seq:routes) {
+                int sum=0;
+                for(int v:seq)sum+=weight(cut,v);
+                check(oracle(cut,seq)==sum/cut.denominator,"arc DP lost full coefficient");
+            }
+        }
+        return result;
+    };
+    auto expect=[&](const Routes& routes,const Edges& old,const Edges& expected,std::size_t plan=1) {
+        Cuts::SeparationWork work;
+        work.budget.maxWork=100000000;
+        const auto result=run(routes,old,work,plan);
+        check(result && *result==expected,"unexpected RouteOpt directed plan or canonical edge set");
+    };
+    expect({{1,4,2,3}}, {}, {{2,3}}); // Shorter second interval.
+    expect({{1,2,3}}, {}, {{1,2}}); // First minimum wins.
+    expect({{3,2,1}}, {{1,2},{8,9}}, {{1,2},{8,9}}); // Reuse either orientation.
+    expect({{1,2,3},{2,3,1}}, {}, {{2,3}}); // Global optimum, not two greedy choices.
+    // Prematurely folding the directions would make just one edge sufficient.
+    expect({{1,2,3},{3,2,1}}, {}, {{1,2},{2,3}});
+    expect({{1,2,1,2}}, {}, {{1,2}}); // Repeated ng visits: coefficient two.
+    expect({{2,5,3,4}}, {}, {{2,5},{3,4},{3,5}},2); // Three unit weights / 3.
+    expect({{1,4}}, {}, {{1,4}},2); // (2+1)/3.
+
+    std::vector<int> walk;
+    for(int j=0;j<15;++j)walk.push_back(1+j%2);
+    expect({walk},{},{{1,2}});
+    walk.push_back(2);
+    Cuts::SeparationWork lengthLimit;
+    check(!run({{1,2},walk},{},lengthLimit),"16-hit ng column silently omitted");
+
+    // One row, two disjoint plans of 64 directed arcs. The 129th free arc
+    // must reject the candidate before the minimum-union DP.
+    std::vector<int> path{1};
+    for(int j=4;j<=66;++j)path.push_back(j);
+    path.push_back(2);
+    for(int j=67;j<=129;++j)path.push_back(j);
+    path.push_back(3);
+    Cuts::SeparationWork arcLimit;
+    const auto boundary=run({path},{},arcLimit);
+    check(boundary && boundary->size()==64,"128 undetermined arcs should fit");
+    path.insert(path.end()-1,130);
+    check(!run({path},{},arcLimit),"129 undetermined arcs should reject");
+
+    // Each independent row doubles the number of incomparable directed unions.
+    Routes alternatives;
+    for(int i=0;i<10;++i)alternatives.push_back({1,100+2*i,2,101+2*i,3});
+    Cuts::SeparationWork labels;
+    labels.budget.maxWork=10000000;
+    const auto fitted=run(alternatives,{},labels);
+    check(fitted && fitted->size()==20,"1024 unions should fit");
+    alternatives.push_back({1,120,2,121,3});
+    check(!run(alternatives,{},labels),"more than 1024 unions should reject");
+
+    const Routes small{{1,2,3},{2,3,1}};
+    const Edges old{{8,9}};
+    Cuts::SeparationWork full;
+    const auto reference=run(small,old,full);
+    for(const auto limit:{std::size_t(0),full.used/2,full.used-1}) {
+        Cuts::SeparationWork interrupted;
+        interrupted.budget.maxWork=limit;
+        bool cancelled=false;
+        try{(void)run(small,old,interrupted);}
+        catch(const Cuts::SeparationStop& stop){cancelled=stop.status==Cuts::SeparationStatus::SoftLimit;}
+        check(cancelled && interrupted.used==limit,"arc work cancellation not propagated");
+    }
+    Cuts::SeparationWork expired;
+    expired.budget.deadline=std::chrono::steady_clock::now();
+    bool timedOut=false;
+    try{(void)run(small,old,expired);}
+    catch(const Cuts::SeparationStop& stop){timedOut=stop.status==Cuts::SeparationStatus::TimeLimit;}
+    check(timedOut && old==Edges{{8,9}},"arc deadline or inherited memory changed");
+    Cuts::SeparationWork retry;
+    check(reference && run(small,old,retry)==reference,"arc retry after cancellation differs");
+}
 void separation() {
+    alignedArcMemoryCases();
+    routeOptSeparation();
     std::mt19937 rng(20261126);std::size_t verified=0,high=0;
     for(int t=0;t<100;++t){const int n=5+t%2;
         std::vector<std::vector<int>> routes;std::vector<double> values;

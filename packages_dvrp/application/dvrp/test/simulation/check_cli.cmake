@@ -76,9 +76,21 @@ elseif (CASE STREQUAL "profiles")
             expect(0 "SUMMARY status=Completed.*actual_distance=28.*served=3" "${file}"
                 --profile ${profile} --stage-seconds 30 --root-cuts ${root_cuts})
             foreach (pattern "CONFIG schema=1 profile=\"${profile}\"" "METRICS schema=1"
-                "ROOT_CUT_STOP schema=1" "search_cutoff=NA" "root_lp_closed=true")
+                "ROOT_CUT_STOP schema=1" "search_cutoff=NA")
                 if (NOT last_output MATCHES "${pattern}")
                     message(FATAL_ERROR "missing ${pattern}")
+                endif ()
+            endforeach ()
+            # With a physical witness the aligned profile can close the integer
+            # gap before claiming LP convergence. Check each of the three stages.
+            if (profile STREQUAL "aligned")
+                set(proof "root_lp_objective=NA root_lp=NA root_status=IntegerGapClosed root_lp_closed=false")
+            else ()
+                set(proof "root_lp_objective=[0-9.]+ root_lp=[0-9.]+ root_status=LpConverged root_lp_closed=true")
+            endif ()
+            foreach (stage 0 1 2)
+                if (NOT last_output MATCHES "METRICS schema=1 stage=${stage} [^\r\n]*root_lower_bound=[0-9.]+ ${proof}")
+                    message(FATAL_ERROR "wrong root certificate: profile=${profile} stage=${stage} cuts=${root_cuts}")
                 endif ()
             endforeach ()
         endforeach ()

@@ -30,7 +30,7 @@ namespace RouteOpt::Application::DVRP {
         PricingDirection direction{PricingDirection::Forward};
         bool bidirectionalHeuristics{false}; // Cost LIGHT/HEAVY only; Phase-I remains forward.
         bool shareBackwardLabels{true};
-        BidirectionalSplitResource splitResource{BidirectionalSplitResource::Time}; // Exact bidirectional frontier only; buckets stay time-based.
+        BidirectionalSplitResource splitResource{BidirectionalSplitResource::Time}; // Bidirectional frontier only; buckets stay time-based.
         double meetingFraction{0.5};
         bool balanceBidirectional{true};
         bool bidirectionalBucketBounds{false}; // Reuse completed backward buckets; Exact/bidirectional/bucket only.

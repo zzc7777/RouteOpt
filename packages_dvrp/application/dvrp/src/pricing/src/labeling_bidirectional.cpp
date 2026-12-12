@@ -142,17 +142,18 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                                 if(!back.active)continue;
                                 const double lower=checked(front.rc+bridge+back.rc);
                                 // Carries are nonnegative. Keep positive minima, not just negative columns.
-                                if(lower>cutoff()){++w.stats.boundSkips;break;}
+                                const double threshold=cutoff();
+                                if(lower>threshold){++w.stats.boundSkips;break;}
                                 if(earliest>back.time || (!w.duals.relaxCapacity && front.load+back.load>w.start.remainingCapacity+TOLERANCE)
                                     || (back.pendingNext!=-1 && back.pendingNext!=front.vertex)
                                     || (front.visited & back.visited).any()
                                     || (w.data.ng && front.visits+back.visits>std::size_t(w.data.n())))continue;
                                 double rc=lower;
-                                for(std::size_t c=0;c<w.lmPenalties.size();++c)
-                                    if(w.lmArcRetains(c,front.vertex,j)
-                                        && int(w.residue(front,c))+int(b.residue(back,c))>=w.lmDenominators[c])
-                                        rc=checked(rc+w.lmPenalties[c]);
                                 ++w.stats.feasibleJoins;
+                                if(front.lmCount && back.lmCount &&
+                                    !w.costs.rank1.concatenate(rc,threshold,w.workspace,front,b.memory,back)) {
+                                    ++w.stats.boundSkips;continue; // Later labels can have different carries.
+                                }
                                 add({f,id,checked(front.cost+distance+back.cost),rc});
                                 if(w.budget.options.level!=PricingLevel::Exact && w.budget.options.heuristicEarlySupply
                                     && negative.size()>=w.budget.options.maxNegativeRoutesPerStart)
@@ -182,8 +183,15 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                 if(w.budget.options.frontierJoins && std::isfinite(w.forwardLimit)) {
                     for(const auto& crossing:w.frontier)connection(crossing.parent,crossing.next);
                 } else {
-                    for(std::size_t f=0;f<w.labels.size();++f)if(w.labels[f].active)
+                    // The forward load includes the endpoint i. As in the
+                    // capacity-first RouteOpt split, join at i -> j only
+                    // after i crosses the frontier. Before that the prefix
+                    // can still extend; every prefix may return directly.
+                    for(std::size_t f=0;f<w.labels.size();++f) {
+                        const auto& a=w.labels[f];
+                        if(!a.active || (w.budget.options.frontierJoins && a.load<=w.capacityFrontier))continue;
                         for(int j=1;j<=w.data.n();++j)connection(f,j);
+                    }
                 }
             }
             StartPricingResult result(std::vector<PricedRoute>& candidates) const {
@@ -234,10 +242,20 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         const bool capacitySplit=budget.options.splitResource==BidirectionalSplitResource::Capacity;
         const bool heuristic=budget.options.level!=PricingLevel::Exact;
         const bool partitionHeuristic=heuristic && !budget.options.routeoptSupply;
+        const bool measure=!heuristic && budget.options.routeoptSupply && budget.options.balanceBidirectional;
+        memory.liveForward=memory.liveBackward=0;
+        // exact.hpp::updateDominanceStatics counts surviving customer labels,
+        // not the immutable predecessor pool (which also holds displaced labels).
+        auto live=[](const SearchWorkspace& workspace,const BucketGraph* graph) {
+            std::size_t count=0;
+            if(graph)for(const auto& bin:workspace.buckets)count+=bin.labels.size();
+            else for(const auto& list:workspace.vertexLabels)count+=list.size();
+            return count;
+        };
         auto elapsed=[&] {return std::chrono::duration<double>(Clock::now()-budget.began).count();};
         for(std::size_t gi=0;gi<groups.size();++gi) {
             const auto& group=groups[gi];
-            forwardMemory.labels.clear();forwardMemory.lmStates.clear();
+            forwardMemory.clearLabels();
             budget.check();const double groupBegan=elapsed();
             if(heuristic && groupBegan>=budget.options.heuristicTimeLimitSeconds) {
                 ++result.statistics.heuristicBackwardSoftStops;break;
@@ -271,6 +289,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             }
             if(!backwardStorage)continue;
             auto& backward=*backwardStorage;
+            if(measure)memory.liveBackward+=live(memory.backward,backwardGraph);
             for(std::size_t si=0;si<group.starts.size();++si) {
                 const auto at=group.starts[si];budget.check();
                 const double startBegan=elapsed();
@@ -311,6 +330,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                     ++result.statistics.heuristicBatchStops;batchReady=true;
                 }
                 result.statistics.forwardLabels+=w.labels.size();
+                if(measure)memory.liveForward+=live(forwardMemory,forwardGraph);
                 // A partial forward/backward search still owns valid paths.
                 // Reserve the remaining start allowance for fresh-index joins.
                 if(heuristic){forwardBudget.softDeadlineSeconds=startDeadline;forwardBudget.comparisonsUntilCheck=0;}
@@ -328,7 +348,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                 answers[at]=collected.result(candidates[at]);
             }
             // Release logical records before the next group; vector capacity is reused.
-            memory.backward.labels.clear();memory.backward.lmStates.clear();
+            memory.backward.clearLabels();
         }
         if(!heuristic)result.starts=std::move(answers);
         for(auto& batch:candidates)for(auto& candidate:batch)result.candidates.push_back(std::move(candidate));

@@ -80,8 +80,11 @@ IntegerWitness validateIntegerRoutes(const StageProblem& s,const BranchContext& 
 }
 
 std::optional<IntegerWitness> captureLpIntegerWitness(const StageProblem& s,const BranchContext& context,
-    const RmpLpResult& lp,const std::vector<RmpColumn>& columns) {
-    if(lp.status!=RmpLpStatus::OptimalRmp || lp.phase!=RmpPhase::Cost || lp.softBoxActive)return {};
+    const RmpLpResult& lp,const std::vector<RmpColumn>& columns,bool allowUnusedSoftBox) {
+    if(lp.status!=RmpLpStatus::OptimalRmp || lp.phase!=RmpPhase::Cost)return {};
+    // Perturbation columns never represent vehicles. Only try the actual
+    // route set if every perturbation is unused; reprice it independently.
+    if(lp.softBoxActive && (!allowUnusedSoftBox || !(lp.maxSoftBoxValue<TOLERANCE)))return {};
     require(lp.stageId==s.stageId && lp.context==context,"integer LP identity mismatch");
     require(lp.lambda.size()==columns.size(),"integer LP/column count mismatch");
     require(lp.artificialSum && std::isfinite(*lp.artificialSum),"missing/nonfinite artificial mass");

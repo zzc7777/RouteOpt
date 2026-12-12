@@ -81,7 +81,7 @@ namespace RouteOpt::Application::DVRP {
         RmpReadStatistics dataStatistics;
         std::shared_ptr<const CutState> cuts;
         bool relaxCapacity{}, softBoxActive{};
-        double softBoxMass{};
+        double softBoxMass{}, maxSoftBoxValue{};
     };
     struct RmpOptions {
         double timeLimitSeconds{60.0}; // Per LP, not a BP time budget.

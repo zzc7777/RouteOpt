@@ -90,6 +90,79 @@ int cutCoefficient(const Cuts::CutDefinition& c,std::span<const int> local) {
     if(c.family==Cuts::CutFamily::LmSrc)return Rank1Cuts::coefficient(c,local);
     throw std::invalid_argument("unknown cut family");
 }
+std::shared_ptr<const CutState> convertLmSrcToArc(const std::shared_ptr<const StageData>& data,
+    std::shared_ptr<const CutState> previous,std::span<const StageRoute> support,const Cuts::SeparationBudget& budget) {
+    require(bool(data),"null conversion stage");
+    if(!previous)return previous;
+    validateCutState(*previous,*data);
+    Cuts::SeparationWork work{budget};
+    std::vector<std::vector<int>> local;local.reserve(support.size());
+    for(const auto& route:support) {
+        work.check();auto& seq=local.emplace_back();seq.reserve(route.customerSequence.size());
+        for(int id:route.customerSequence){work.check();seq.push_back(data->index.at(id));}
+    }
+    std::vector<Cuts::CutColumnView> views;views.reserve(local.size());
+    for(const auto& seq:local)views.push_back({seq,1.});
+    auto next=std::make_shared<CutState>(*previous);bool changed=false;
+    for(auto& c:next->definitions)if(c.family==Cuts::CutFamily::LmSrc && c.memoryMode==Cuts::LmMemoryMode::Node) {
+        const auto old=c;c.memoryMode=Cuts::LmMemoryMode::Arc;c.memory.clear();
+        c.arcMemory=Rank1Cuts::buildArcMemory(c,{},views,0,work);
+        Rank1Cuts::validate(c,data->n());
+        for(const auto& seq:local) {
+            work.check();
+            // The builder preserves the full-SRC coefficient on retained support,
+            // hence cannot lose an old limited-memory carry on that support.
+            require(Rank1Cuts::coefficient(c,seq)>=Rank1Cuts::coefficient(old,seq),"arc conversion lost a support coefficient");
+        }
+        changed=true;
+    }
+    if(!changed)return previous;
+    require(next->revision<std::numeric_limits<std::size_t>::max(),"cut revision exhausted");++next->revision;
+    validateCutState(*next,*data);work.check();return next;
+}
+std::shared_ptr<const CutState> convertLmSrcHistoryToArc(const std::shared_ptr<const StageData>& data,
+    std::shared_ptr<const CutState> previous,const std::deque<std::vector<StageRoute>>& support,
+    const Cuts::SeparationBudget& budget) {
+    require(bool(data),"null conversion stage");
+    if(!previous)return previous;
+    validateCutState(*previous,*data);
+    // RouteOpt rank1_separation_controller.cpp::convert2ArcMemory: start
+    // afresh, then solve one minimum-memory problem per historical LP and cut.
+    // Do not apply the ARC discovery filter to saved NODE support.
+    Cuts::SeparationWork work{budget};
+    try {
+        work.check();
+        auto next=std::make_shared<CutState>(*previous);
+        std::vector<Cuts::CutDefinition*> converted;
+        for(auto& c:next->definitions)if(c.family==Cuts::CutFamily::LmSrc && c.memoryMode==Cuts::LmMemoryMode::Node) {
+            c.memoryMode=Cuts::LmMemoryMode::Arc;c.memory.clear();
+            converted.push_back(&c);
+        }
+        if(converted.empty() || support.empty())return previous;
+        std::set<int> starts{data->stage.originStart.startKey};
+        for(const auto& start:data->stage.externalStarts)starts.insert(start.startKey);
+        for(const auto& batch:support) {
+            work.check();
+            std::vector<std::vector<int>> local;local.reserve(batch.size());
+            std::vector<Cuts::CutColumnView> columns;columns.reserve(batch.size());
+            for(const auto& route:batch) {
+                work.check();
+                require(starts.contains(route.startKey),"unknown start in conversion history");
+                auto& seq=local.emplace_back();seq.reserve(route.customerSequence.size());
+                for(int id:route.customerSequence){work.check();seq.push_back(data->index.at(id));}
+                columns.push_back({seq,1.}); // Only order and membership matter here.
+            }
+            for(auto* cut:converted)
+                if(!Rank1Cuts::extendArcMemory(*cut,columns,work))return previous;
+        }
+        require(next->revision<std::numeric_limits<std::size_t>::max(),"cut revision exhausted");
+        ++next->revision;
+        validateCutState(*next,*data);work.check();return next;
+    } catch(const Cuts::SeparationStop& stop) {
+        if(stop.status==Cuts::SeparationStatus::SoftLimit)return previous;
+        throw;
+    }
+}
 std::shared_ptr<const CutState> appendLmSrcCuts(std::shared_ptr<const StageData> data,
     std::shared_ptr<const CutState> previous,const std::vector<Cuts::LmSrcSpec>& specs,Cuts::CutId& nextId) {
     require(bool(data),"null lm stage data");if(previous)validateCutState(*previous,*data);
@@ -286,7 +359,7 @@ LmSrcCutBatch separateLmSrcCuts(std::shared_ptr<const StageData> data,const RmpL
         // Bind owned provenance BEFORE discovery can consume its soft work allowance.
         out.data=data;out.sourceLp=lp;out.options=o;
         for(const auto& c:columns){work.check();out.sourceColumns.push_back(c);}work.check();
-        static_cast<Cuts::LmSrcSeparationResult&>(out)=Rank1Cuts::separate(data->n(),views,existing,o,work);
+        static_cast<Cuts::LmSrcSeparationResult&>(out)=Rank1Cuts::separate(data->n(),views,existing,o,work,&data->distances);
         if(std::chrono::steady_clock::now()>=budget.deadline)throw Cuts::SeparationStop{Cuts::SeparationStatus::TimeLimit};
     }catch(const Cuts::SeparationStop& e){out.status=e.status;out.message="lm snapshot interrupted";}
      catch(const std::bad_alloc&){out.status=Cuts::SeparationStatus::ResourceLimit;out.message="lm snapshot allocation failed";}

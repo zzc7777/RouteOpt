@@ -37,6 +37,7 @@ struct BpNodeRecord {
     double inheritedLowerBound{};
     std::optional<double> nodeLowerBound, lpObjective, incumbentCost;
     std::optional<RootCgStatus> cgStatus;
+    bool rootNgPreprocessStarted{};
     std::optional<BranchCandidate> candidate;
     std::vector<RootCgIteration> iterations;
     CutRunStatistics cutStatistics;

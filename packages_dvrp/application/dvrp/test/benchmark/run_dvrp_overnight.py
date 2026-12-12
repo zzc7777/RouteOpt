@@ -31,7 +31,7 @@ SCHEMA = 2
 REPRESENTATIVES = ('c101', 'c201', 'r101', 'r201', 'rc101', 'rc201')
 DEFAULT_CASES = [x for x in b.CASES if x != 'r208']
 RECENT = ['--exact-batch-size', '1000', '--bidirectional-heuristics', 'on',
-          '--ng-adaptive', 'on', '--enumeration', 'on', '--pool-mip', 'on']
+          '--ng-adaptive', 'on', '--enumeration', 'on', '--pool-mip', 'off']
 # Explicit controls: aligned itself now enables several of the old opt-ins.
 # Never call an empty override list the former "core" after changing its defaults.
 CORE = ['--batch-size', '16', '--exact-batch-size', '16', '--bidirectional-heuristics', 'off',
@@ -41,11 +41,12 @@ TOOLS = {str(p): b.digest(p) for p in set(a.AUDIT_TOOLS) | {Path(__file__).resol
 
 
 def configuration(args, saved=None):
-    cfg = dict(cases=DEFAULT_CASES, seconds=300., memoryMiB=6144., cpuMask=1, controls=True, validation='none')
+    cfg = dict(cases=DEFAULT_CASES, seconds=300., memoryMiB=6144., cpuMask=1, controls=True, validation='none', routeoptPolicy=False)
     if saved is not None:
         cfg.update(saved)
     for attr, key in [('cases', 'cases'), ('seconds', 'seconds'), ('memory_mib', 'memoryMiB'),
-                      ('cpu_affinity_mask', 'cpuMask'), ('no_controls', 'controls'), ('validation', 'validation')]:
+                      ('cpu_affinity_mask', 'cpuMask'), ('no_controls', 'controls'), ('validation', 'validation'),
+                      ('routeopt_policy','routeoptPolicy')]:
         value = getattr(args, attr, None)
         if value is None:
             continue
@@ -67,6 +68,8 @@ def configuration(args, saved=None):
         raise ValueError('CPU affinity mask must be one positive bit')
     if cfg['validation'] not in ('none','rmp'):
         raise ValueError('validation must be none or rmp')
+    if cfg['routeoptPolicy'] and cfg['controls']:
+        raise ValueError('--routeopt-policy requires --no-controls')
     return cfg
 
 
@@ -83,9 +86,23 @@ def key(task):
     return task['case'] + '-' + task['variant']
 
 
+def policy_fields(case):
+    if case not in b.CASES:
+        raise ValueError('RouteOpt resource policy needs a known Solomon case')
+    type1 = a.family(case) == 'type1'
+    return dict(resource_mode='full' if type1 else 'single',
+                split_resource='capacity' if type1 else 'time',
+                branching='arc-undirected-aggregate', branch_testing='true', branch_bkf='true')
+
+
 def command_for(exe, fixture, task, cfg):
+    extra = []
+    if cfg.get('routeoptPolicy'):
+        p = policy_fields(task['case'])
+        extra = ['--resource-mode', p['resource_mode'], '--split-resource', p['split_resource'],
+                 '--branching', p['branching'], '--branch-testing', 'bkf']
     return [str(exe), str(fixture), '--profile', 'aligned', '--stage-seconds', str(internal_seconds(cfg)),
-            *VARIANTS[task['variant']]]
+            *VARIANTS[task['variant']], *extra]
 
 
 def internal_seconds(cfg):
@@ -95,18 +112,21 @@ def internal_seconds(cfg):
 
 def expected_echo(variant):
     enhanced = variant != 'core'
-    return dict(solver='"CPLEX"', profile_revision='4', branching='arc', pricing='plain' if variant == 'plain' else 'bucket',
+    return dict(solver='"CPLEX"', profile_revision='7', rank1_search='adaptive', branching='arc', pricing='plain' if variant == 'plain' else 'bucket',
                 pricing_direction='bidirectional', ng='true', ng_initial_size='8',
-                max_labels_per_start='4000000', cut_mode='3', root_cuts='true', search_cutoff='NA',
+                max_labels_per_start='4000000', cut_mode='3', root_cuts='false', search_cutoff='NA',
+                cut_schedule='routeopt', domain_updates='true',
                 routeopt_schedule='true', softbox='true', resource_mode='single', column_lifecycle='true',
                 routeopt_supply='true', frontier_joins='true', batch_size='30' if enhanced else '16',
                 effective_exact_batch='1000' if enhanced else '16',
                 bidirectional_heuristics=str(enhanced).lower(), ng_adaptive=str(enhanced).lower(),
-                enumeration=str(enhanced).lower(), pool_mip=str(enhanced).lower())
+                enumeration=str(enhanced).lower(), pool_mip='false')
 
 
-def check_echo(row, variant, cfg):
+def check_echo(row, variant, cfg, case=None):
     expected = expected_echo(variant)
+    if cfg.get('routeoptPolicy'):
+        expected.update(policy_fields(case))
     expected['stage_seconds'] = str(internal_seconds(cfg))
     profile = row.get('profile') or {}
     for k, value in expected.items():
@@ -219,7 +239,7 @@ def verify(out, manifest, full=False):
     if b.read_json(out/'ready.json')['manifestHash'] != b.digest(out/'manifest.json'):
         raise ValueError('Manifest changed; cannot mix batches')
     if manifest.get('schema')!=SCHEMA or manifest.get('variants')!=VARIANTS:
-        raise ValueError('Overnight protocol/configuration changed; use a NEW batch for rev4')
+        raise ValueError('Overnight protocol/configuration changed; use a NEW batch for rev7')
     if b.changed(out, manifest['frozen']):
         raise ValueError('Frozen runtime/input/evidence changed')
     a.verify_audit_tools(out/manifest['preparation'], manifest['tools'])
@@ -304,7 +324,7 @@ def evaluate(log, execution, stage, reference, task, cfg, rows):
         row.update(status='ProcessError', optimal=False)
     old_errors = len(row['errors'])
     if row.get('reportedStatus') or row.get('profile'):
-        check_echo(row, task['variant'], cfg)
+        check_echo(row, task['variant'], cfg, task['case'])
         if row.get('reportedStatus') and not row.get('metrics'):
             row['errors'].append('Missing final METRICS record')
     compare(row, rows)
@@ -348,7 +368,9 @@ def report(out, manifest, rows):
     lines = ['# 当前DVRP夜间静态瓶颈测试', '',
              f"完成 {len(ordered)}/{len(manifest['tasks'])}；状态：{counts}。原始尝试共{len(rows)}次。", '',
              '完整100客户、时间0公开、无外部起点、CPLEX/单线程/no-u。每项单次筛查，不是稳定中位数。',
-             'current=aligned rev4+EXACT1000+双向启发式+ng自适应+枚举+池MIP，桶图/单资源/软盒/K5；core=显式16列/前向启发式并关闭自适应ng/枚举/池MIP；plain=current的普通标签。',
+             ('RouteOpt 对照策略：aligned rev7，聚合无向弧与 BKF，C1/R1/RC1 使用 full + 容量分界，其余使用 single + 时间分界；均为时间桶。'
+              if manifest['config'].get('routeoptPolicy') else
+              'current=aligned rev7+EXACT1000+双向启发式+根ng自适应+枚举，桶图/单资源/软盒/K5、N1—N5及Rank-1候选对齐；不额外强制池MIP。core=显式16列/前向启发式并关闭自适应ng/枚举；plain=current的普通标签。'),
              'current/core改变多个组件，只判断组合效果；plain还会改变供列顺序，不能直接当作固定dual内核消融。',
              '不重跑RouteOpt；论文口径Gurobi/带上界时间不能与本批直接计算算法倍率。', '',
              '| 实例 | 配置 | 状态 | 秒 | UB | LB | 核查 | 初步瓶颈提示 |',
@@ -447,6 +469,8 @@ def main(argv=None):
     p.add_argument('--memory-mib', type=float)
     p.add_argument('--cpu-affinity-mask', type=int)
     p.add_argument('--no-controls', action='store_true', default=None)
+    p.add_argument('--routeopt-policy', action='store_true', default=None,
+                   help='Static paired profile: type1 full/capacity, type2 single/time, aggregated undirected branching and BKF. Requires --no-controls.')
     p.add_argument('--validation',choices=('none','rmp'),default=None,
                    help='Optional user-run Python/RMP correctness gate before solving')
     p.add_argument('--cplex-root')

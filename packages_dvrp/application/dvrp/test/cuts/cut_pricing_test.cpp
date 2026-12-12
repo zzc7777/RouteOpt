@@ -146,7 +146,8 @@ void lmDominance() {
     for(const auto& c:s.customers)d.customers[c.id]=0;
     PricingOptions o;Budget budget{Clock::now(),o};PricingStatistics st;Work w(prepared,s.originStart,d,budget,st);
     // Synthetic equal-resource labels: the old dominance would incorrectly discard b.
-    w.workspace.lmStates={1,0,0,1};Label a,b;a.vertex=b.vertex=1;a.lmState=0;b.lmState=1;a.rc=0;b.rc=6;
+    w.workspace.lmStates={1,0,0,1};w.workspace.lmActive={0,1};
+    Label a,b;a.vertex=b.vertex=1;b.lmState=2;b.lmBegin=1;a.lmCount=b.lmCount=1;a.rc=0;b.rc=6;
     check(!w.dominates(a,b),"missing lm compensation permits unsafe dominance");
     b.rc=7;check(w.dominates(a,b),"compensated exact dominance too strong");
     b.rc=-3;check(w.dominates(b,a),"sum compensation reverse");

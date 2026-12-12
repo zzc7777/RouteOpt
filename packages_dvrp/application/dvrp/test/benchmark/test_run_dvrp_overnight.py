@@ -44,6 +44,33 @@ class ConfigurationTests(unittest.TestCase):
             self.assertLess(len(first.name), 16)
             self.assertEqual(n.b.read_json(attempt/'build-location.json')['buildRoot'], str(second))
 
+    def test_static_routeopt_policy_is_opt_in_and_fixed_per_family(self):
+        with self.assertRaisesRegex(ValueError, 'no-controls'):
+            n.configuration(args(routeopt_policy=True))
+        cfg=n.configuration(args(cases='c104,r101,rc101,c203,r211,rc201',routeopt_policy=True,no_controls=True))
+        self.assertEqual(n.configuration(args(),cfg),cfg)
+        self.assertFalse(n.configuration(args())['routeoptPolicy'])
+        with self.assertRaisesRegex(ValueError, 'routeoptPolicy'):
+            n.configuration(args(routeopt_policy=False),cfg)
+        for task in n.tasks(cfg):
+            case=task['case']
+            cmd=n.command_for(Path('solver.exe'),Path('input.txt'),task,cfg)
+            opts=dict(zip(cmd[2::2],cmd[3::2]))
+            self.assertEqual(len(opts)*2,len(cmd)-2)
+            self.assertEqual(opts['--branching'],'arc-undirected-aggregate')
+            self.assertEqual(opts['--branch-testing'],'bkf')
+            short=case in ('c104','r101','rc101')
+            self.assertEqual(opts['--resource-mode'],'full' if short else 'single')
+            self.assertEqual(opts['--split-resource'],'capacity' if short else 'time')
+            echo=n.expected_echo('current')
+            echo.update(n.policy_fields(case),stage_seconds='295')
+            row=dict(profile=echo,errors=[])
+            n.check_echo(row,'current',cfg,case)
+            self.assertFalse(row['errors'])
+            echo['branch_bkf']='false'
+            n.check_echo(row,'current',cfg,case)
+            self.assertTrue(row['errors'])
+
     def test_default_55_plus_12_unique_tasks(self):
         cfg = n.configuration(args())
         self.assertEqual(len(cfg['cases']), 55)
@@ -175,12 +202,12 @@ class AuditTests(unittest.TestCase):
 
     def log(self):
         # Independent one-client feasible route: 0 -> (10,0) -> 0, cost 20.
-        profile = ('CONFIG schema=1 profile="aligned" profile_revision=4 solver="CPLEX" branching=arc pricing=bucket '
+        profile = ('CONFIG schema=1 profile="aligned" profile_revision=7 rank1_search=adaptive solver="CPLEX" branching=arc pricing=bucket '
                    'pricing_direction=bidirectional ng=true ng_initial_size=8 max_labels_per_start=4000000 '
-                   'cut_mode=3 root_cuts=true search_cutoff=NA effective_exact_batch=1000 '
+                   'cut_mode=3 root_cuts=false cut_schedule=routeopt domain_updates=true search_cutoff=NA effective_exact_batch=1000 '
                    'routeopt_schedule=true softbox=true resource_mode=single column_lifecycle=true '
                    'routeopt_supply=true frontier_joins=true batch_size=30 '
-                   'bidirectional_heuristics=true ng_adaptive=true enumeration=true pool_mip=true stage_seconds=295')
+                   'bidirectional_heuristics=true ng_adaptive=true enumeration=true pool_mip=false stage_seconds=295')
         return profile + '''
 STAGE id=0 time=0 external_starts=0 customers=[1]
 SOLVE stage=0 status=Optimal ub=20 lb=20 executed=true
@@ -210,7 +237,7 @@ METRICS schema=1 root_lp_closed=true elapsed_seconds=1 exact_seconds=0.4 nodes=1
                 self.assertFalse(row['optimal'])
 
     def test_wrong_echo_and_missing_metrics_rejected(self):
-        for log in (self.log().replace('pool_mip=true', 'pool_mip=false'),
+        for log in (self.log().replace('pool_mip=false', 'pool_mip=true'),
                     self.log().split('METRICS')[0]):
             with self.subTest(log=log):
                 row = self.evaluate(log)

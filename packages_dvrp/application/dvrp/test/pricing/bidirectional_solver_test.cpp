@@ -79,13 +79,14 @@ void routeoptParity() {
     for(int t=0;t<20;++t) {
         const auto s=t?randomStage(rng,t):sample();
         const auto all=enumerateStage(s);const auto oracle=solveFullMip(all);
-        for(auto backend:backends) {
+        for(auto backend:backends)for(bool single:{false,true}) {
             BpOptions o(BranchStrategy::StartDirectedArc,backend);
             o.nodeCg.pricing.direction=PricingDirection::Bidirectional;
             o.nodeCg.pricing.frontierJoins=o.nodeCg.pricing.routeoptSupply=true;
             o.nodeCg.pricing.bidirectionalHeuristics=true;
             o.nodeCg.useHeuristicPricing=o.nodeCg.routeoptSchedule=o.nodeCg.softBox=true;
-            o.nodeCg.rmp.relaxCapacity=true;
+            o.nodeCg.rmp.relaxCapacity=single;
+            if(!single)o.nodeCg.pricing.splitResource=BidirectionalSplitResource::Capacity;
             o.nodeCg.routeoptColumnLifecycle=true;
             o.nodeCg.pricing.maxNegativeRoutesPerStart=30;
             o.nodeCg.lightTimeLimitSeconds=o.nodeCg.heavyTimeLimitSeconds=1e30;
@@ -108,6 +109,15 @@ void routeoptParity() {
     const double expected=*raw.objective;rmp.setSoftBox(*raw.duals,1,.1);
     auto boxed=rmp.solveLp();check(boxed.status==RmpLpStatus::OptimalRmp && boxed.softBoxActive,boxed.message);
     check(!captureLpIntegerWitness(s,{},boxed,rmp.columns()),"softbox accepted as an original LP integer proposal");
+    check(boxed.maxSoftBoxValue<1e-6 && captureLpIntegerWitness(s,{},boxed,rmp.columns(),true),
+          "unused perturbations blocked independently checked integer routes");
+    auto used=boxed;used.maxSoftBoxValue=used.softBoxMass=.01;
+    check(!captureLpIntegerWitness(s,{},used,rmp.columns(),true),"positive perturbation accepted");
+    rmp.shrinkSoftBox();
+    const auto small=rmp.solveLp(30.,RmpLpMethod::Primal);
+    check(small.status==RmpLpStatus::OptimalRmp && small.softBoxActive,small.message);
+    check(small.maxSoftBoxValue<=.01+1e-6 && small.softBoxMass>=small.maxSoftBoxValue,
+          "shrink must only reduce the radius");
     rmp.clearSoftBox();auto restored=rmp.solveLp();
     check(restored.status==RmpLpStatus::OptimalRmp&&!restored.softBoxActive,restored.message);
     close(*restored.objective,expected,"clearing softbox changed original RMP");

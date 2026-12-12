@@ -63,7 +63,7 @@ bool allowed(std::string_view key) {
     static constexpr std::string_view keys[]{
         "branching","pricing","pricing-direction","stage-seconds","max-nodes",
         "max-labels","batch-size","exact-batch-size","bucket-count","ng","ng-size","cuts","cut-scope",
-        "cut-rounds","cut-work","cut-updates","lm-quota","cut-management",
+        "cut-rounds","cut-work","cut-updates","lm-quota","cut-management","cut-schedule","domain-updates",
         "stabilization","softbox","resource-mode","column-lifecycle","pool-mip","safe-arcs","branch-testing","lp-reuse","enumeration","ng-adaptive","bidirectional-heuristics",
         "lm-memory","shrink-memory","early-supply","early-batch","heuristic-pricing","heuristic-restart",
         "inherit-routes","cache-buckets","share-backward","join-bounds","visit-dominance","split-resource","node-seconds","lp-seconds","pricing-seconds","search-cutoff","root-cuts",
@@ -98,6 +98,8 @@ const char* cutStopName(CutStopReason reason) {
         case CutStopReason::RepricingCost:return "RepricingCost";
         case CutStopReason::NoUsableCandidate:return "NoUsableCandidate";
         case CutStopReason::IntegerGapClosed:return "IntegerGapClosed";
+        case CutStopReason::CutRoundRollback:return "CutRoundRollback";
+        case CutStopReason::IncompleteSeparation:return "IncompleteSeparation";
         default:return "Unknown";
     }
 }
@@ -138,7 +140,8 @@ SolverProfile makeSolverProfile(std::string_view name) {
     // One global measured candidate, never selected by instance name. Keep the
     // legacy/baseline defaults frozen; mixed/negative ablations remain opt-in.
     if(name=="aligned") {
-        o.nodeCg.cuts.rootSchedule.enabled=true;
+        o.nodeCg.cuts.rootSchedule.enabled=false;
+        o.nodeCg.cuts.routeoptSchedule=true;
         o.nodeCg.pricing.bidirectionalBucketBounds=true;
         o.nodeCg.routeoptSchedule=true;o.nodeCg.softBox=true;
         o.nodeCg.routeoptColumnLifecycle=true;
@@ -164,6 +167,13 @@ void applySolverOption(SolverProfile& profile,std::string_view key,std::string_v
         else invalid(key,"must be single or full");
         return;
     }
+    if(key=="cut-schedule") {
+        if(value=="routeopt")cg.cuts.routeoptSchedule=true;
+        else if(value=="legacy")cg.cuts.routeoptSchedule=false;
+        else invalid(key,"must be routeopt or legacy");
+        return;
+    }
+    if(key=="domain-updates"){cg.inPlaceDomainUpdates=flag(key,value);return;}
     if(!allowed(key))throw std::invalid_argument("unknown option: --"+std::string(key));
     if(key=="branching") {
         if(value=="rf")o.strategy=BranchStrategy::RyanFoster;
@@ -272,8 +282,8 @@ void validateSolverProfile(const SolverProfile& profile) {
     if(!cg.ng.initialSize)invalid("ng-size","must be positive");
     if(cg.ng.adaptive.enabled && !cg.ng.enabled)invalid("ng-adaptive","requires --ng on");
     if(p.bidirectionalHeuristics && (p.direction!=PricingDirection::Bidirectional ||
-       p.splitResource!=BidirectionalSplitResource::Time || o.strategy==BranchStrategy::RyanFoster))
-        invalid("bidirectional-heuristics","requires bidirectional time splitting and an arc strategy");
+       o.strategy==BranchStrategy::RyanFoster))
+        invalid("bidirectional-heuristics","requires bidirectional pricing and an arc strategy");
     if(cg.rmp.relaxCapacity && (p.splitResource!=BidirectionalSplitResource::Time ||
        o.strategy==BranchStrategy::RyanFoster || p.safeArcs.enabled))
         invalid("resource-mode","single requires time splitting without RF or safe-arcs; use full for those controls");
@@ -374,19 +384,29 @@ std::string solverOptionFields(const BpOptions& o) {
         << " ng_cycle_length=" << c.ng.adaptive.maxCycleLength
         << " cut_rounds=" << c.cuts.maxRounds << " cut_updates=" << c.cuts.maxUpdatesPerRound
         << " cut_work=" << c.cuts.maxWorkPerNode << " cut_library_bytes=" << c.cuts.maxLibraryBytes
+        << " cut_schedule=" << (c.cuts.routeoptSchedule?"routeopt":"legacy")
+        << " rank1_search=" << (c.cuts.routeoptSchedule && c.cuts.lm.maxBaseSize==5?"adaptive":"legacy")
+        << " domain_updates=" << truth(c.inPlaceDomainUpdates)
+        << " cut_node_pricing_seconds=" << c.cuts.nodeMemoryPricingSeconds << " cut_arc_pricing_seconds=" << c.cuts.arcMemoryPricingSeconds
         << " root_cuts=" << truth(c.cuts.rootSchedule.enabled) << " root_cut_rounds=" << c.cuts.rootSchedule.maxRounds
         << " root_cut_updates=" << c.cuts.rootSchedule.maxUpdatesPerRound << " root_cut_work=" << c.cuts.rootSchedule.maxWorkPerNode
         << " root_rcc_active=" << c.cuts.rootSchedule.maxActiveRcc << " root_lm_active=" << c.cuts.rootSchedule.maxActiveLm
         << " root_lm_states_per_customer=" << c.cuts.rootSchedule.maxLmStatesPerCustomer
         << " root_minimum_rounds=" << c.cuts.rootSchedule.minimumRounds << " root_stagnant_rounds=" << c.cuts.rootSchedule.stagnantRounds
         << " root_min_relative_gain=" << c.cuts.rootSchedule.minimumRelativeGain << " root_max_repricing_seconds=" << c.cuts.rootSchedule.maxRepricingSeconds
-        << " cut_management=" << truth(c.cuts.management.enabled) << " cut_inactive_closures=" << c.cuts.management.inactiveClosures
-        << " cut_max_removals=" << c.cuts.management.maxRemovalsPerNode
-        << " cut_dual_tolerance=" << c.cuts.management.dualTolerance << " cut_slack_tolerance=" << c.cuts.management.slackTolerance
+        << " cut_management=" << truth(c.cuts.management.enabled)
+        << " cut_management_policy=" << (c.cuts.routeoptSchedule?"near-zero-dual":"inactive-slack")
+        << " cut_dual_tolerance=" << (c.cuts.routeoptSchedule?1e-6:c.cuts.management.dualTolerance)
+        << " cut_inactive_closures=" << (c.cuts.routeoptSchedule?1:c.cuts.management.inactiveClosures);
+    if(c.cuts.routeoptSchedule)out<<" cut_max_removals=unlimited cut_slack_tolerance=NA";
+    else out<<" cut_max_removals="<<c.cuts.management.maxRemovalsPerNode
+             <<" cut_slack_tolerance="<<c.cuts.management.slackTolerance;
+    out
         << " rcc_candidates=" << c.cuts.rcc.maxCandidates << " rcc_updates=" << c.cuts.rcc.maxNewCuts
         << " rcc_active=" << c.cuts.rcc.maxActiveCuts << " rcc_violation_tolerance=" << c.cuts.rcc.violationTolerance
         << " lm_candidates=" << c.cuts.lm.maxCandidates << " lm_updates=" << c.cuts.lm.maxUpdates
         << " lm_active=" << c.cuts.lm.maxActiveCuts << " lm_memory_limit=" << c.cuts.lm.maxMemory
+        << " lm_small_family_updates=" << c.cuts.lm.smallFamilyUpdates
         << " lm_base_size=" << c.cuts.lm.maxBaseSize << " lm_optimize_memory=" << truth(c.cuts.lm.optimizeMemory)
         << " lm_states_per_customer=" << c.cuts.lm.maxStatesPerCustomer
         << " lm_balanced=" << truth(c.cuts.lm.balancedSelection) << " lm_memory=" << static_cast<int>(c.cuts.lm.memoryMode)
@@ -424,7 +444,7 @@ void writeSolverRunLog(std::ostream& out,const BpOptions& options) {
 }
 void writeEffectiveSolverProfile(std::ostream& out,const SolverProfile& profile,std::string_view backend) {
     auto text=stream();
-    text<<"CONFIG schema=1 profile="<<std::quoted(profile.name)<<" profile_revision="<<(profile.name=="aligned"?4:1)
+    text<<"CONFIG schema=1 profile="<<std::quoted(profile.name)<<" profile_revision="<<(profile.name=="aligned"?7:1)
         <<" profile_status="<<(profile.name=="aligned"?"candidate":"frozen-defaults")
         <<" solver="<<std::quoted(std::string(backend))<<" options_id="<<solverOptionsId(profile.options)
         <<' '<<solverOptionFields(profile.options)<<'\n';
@@ -432,7 +452,8 @@ void writeEffectiveSolverProfile(std::ostream& out,const SolverProfile& profile,
 }
 void writeSolverMetrics(std::ostream& out,const BpResult& result) {
     long double optimize=0,read=0,verify=0,registration=0,snapshot=0;
-    std::size_t observations=0,heuristicRestarts=0;
+    std::size_t observations=0,heuristicRestarts=0,rootNgRuns=0;
+    for(const auto& node:result.nodes)rootNgRuns+=node.rootNgPreprocessStarted?1:0;
     std::optional<std::size_t> exactBatchMin,exactBatchMax,heuristicBatchMin,heuristicBatchMax;
     for(const auto& node:result.nodes)for(const auto& it:node.iterations) {
         optimize+=it.rmpData.optimizeSeconds;read+=it.rmpData.readSeconds;verify+=it.rmpData.verificationSeconds;
@@ -474,9 +495,12 @@ void writeSolverMetrics(std::ostream& out,const BpResult& result) {
         <<" enumeration_join_checks="<<result.enumerationJoinChecks<<" enumeration_bound_prunes="<<result.enumerationBoundPrunes
         <<" ng_reductions="<<result.ngReductions<<" ng_rollbacks="<<result.ngRollbacks
         <<" ng_recovery_rounds="<<result.ngRecoveryRounds<<" ng_memory_removed="<<result.ngMemoryEntriesRemoved
+        <<" root_ng_runs="<<rootNgRuns
         <<" added_columns="<<result.addedColumns<<" inherited_columns="<<result.inheritedColumns<<" catalog_routes="<<result.catalogRoutes
         <<" catalog_peak_routes="<<result.peakCatalogRoutes<<" catalog_retired_routes="<<result.retiredCatalogRoutes
         <<" lp_cleanup_calls="<<result.lpReuse.cleanupCalls<<" lp_columns_removed="<<result.lpReuse.removedColumns
+        <<" lp_domain_updates="<<result.lpReuse.domainUpdates<<" lp_domain_fallbacks="<<result.lpReuse.domainFallbacks
+        <<" lp_cold_builds="<<result.lpReuse.coldBuilds
         <<" nodes="<<result.nodesSolved<<" labels="<<result.pricingStatistics.generatedLabels
         <<" search_cutoff="<<optionalNumber(result.searchCutoff)<<" cutoff_pruned_nodes="<<result.cutoffPrunedNodes
         <<" dominance_checks="<<result.pricingStatistics.dominanceChecks
@@ -497,6 +521,7 @@ void writeSolverMetrics(std::ostream& out,const BpResult& result) {
         <<" cut_calls="<<result.cutStatistics.calls<<" cut_rounds="<<result.cutStatistics.rounds
         <<" cut_rcc="<<result.cutStatistics.newRcc<<" cut_lm="<<result.cutStatistics.newLm
         <<" cut_retired_rcc="<<result.cutStatistics.retiredRcc<<" cut_retired_lm="<<result.cutStatistics.retiredLm
+        <<" cut_arc_conversions="<<result.cutStatistics.arcConversions<<" cut_round_rollbacks="<<result.cutStatistics.roundRollbacks
         <<" first_incumbent_seconds="<<optionalNumber(result.firstIncumbentSeconds)
         <<" lower_bound="<<optionalNumber(result.lowerBound)<<" upper_bound="<<optionalNumber(result.upperBound)
         <<" lp_detail_is_nested=true";
@@ -515,9 +540,17 @@ void writeSolverMetrics(std::ostream& out,const BpResult& result) {
             text<<"ROOT_CUT schema=1 stage="<<result.stageId<<" index="<<i
                 <<" family="<<(r.family==Cuts::CutFamily::Rcc?"rcc":"lm")<<" status="<<static_cast<int>(r.status)
                 <<" old_revision="<<r.oldRevision<<" new_revision="<<r.newRevision<<" updates="<<r.updates
+                <<" logical_round="<<r.logicalRound<<" priced_revision="<<(r.pricedRevision?std::to_string(*r.pricedRevision):"NA")
+                <<" baseline_reset="<<int(r.resetBaseline)<<" rolled_back="<<int(r.rolledBack)
                 <<" active_rcc_before="<<r.activeRccBefore<<" active_lm_before="<<r.activeLmBefore
                 <<" candidates="<<r.candidateCount<<" work="<<r.work<<" seconds="<<r.seconds
                 <<" discovery_work="<<r.discoveryWork<<" commit_work="<<r.commitWork
+                <<" discovery_seconds="<<r.discovery.seconds<<" nonzero_columns="<<r.discovery.nonzeroColumns
+                <<" high_seeds="<<r.discovery.highSeeds<<" high_evaluations="<<r.discovery.highEvaluations
+                <<" high_permutations="<<r.discovery.highPermutations<<" high_moves="<<r.discovery.highMoves
+                <<" high_seconds="<<r.discovery.highSeconds<<" memory_calls="<<r.discovery.memoryCalls
+                <<" memory_seconds="<<r.discovery.memorySeconds<<" selections="<<r.discovery.selections
+                <<" selection_seconds="<<r.discovery.selectionSeconds<<" verification_seconds="<<r.discovery.verificationSeconds
                 <<" bound_before="<<optionalNumber(r.boundBefore)<<" bound_after="<<optionalNumber(r.boundAfter)
                 <<" repricing_seconds="<<optionalNumber(r.repricingSeconds)
                 <<" effective_round_limit="<<r.effectiveMaxRounds<<" effective_work_limit="<<r.effectiveMaxWork

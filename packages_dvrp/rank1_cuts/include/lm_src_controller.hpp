@@ -14,6 +14,9 @@ bool advance(const Cuts::CutDefinition&,unsigned char& residue,int customer);
 // base weight, including on C->C. The 3-argument overload is Node-only.
 bool advance(const Cuts::CutDefinition&,unsigned char& residue,int from,int to);
 int coefficient(const Cuts::CutDefinition&,std::span<const int> sequence);
+// Extend one converted cut with one already sorted support batch. False means
+// the local arc search could not preserve all full coefficients.
+bool extendArcMemory(Cuts::CutDefinition&,std::span<const Cuts::CutColumnView>,Cuts::SeparationWork&);
 std::vector<int> buildMemory(const std::vector<int>& base,const std::vector<int>& oldMemory,
     std::span<const Cuts::CutColumnView>,double supportTolerance,Cuts::SeparationWork&);
 std::vector<int> buildMemory(const Cuts::CutDefinition&,const std::vector<int>& oldMemory,
@@ -31,6 +34,7 @@ std::vector<std::pair<int,int>> selectArcMemory(const Cuts::CutDefinition&,
 Cuts::CutDefinition reduceMemory(const Cuts::CutDefinition&,
     std::span<const Cuts::CutColumnView>,Cuts::SeparationWork&);
 Cuts::LmSrcSeparationResult separate(int customers,std::span<const Cuts::CutColumnView>,
-    std::span<const Cuts::CutDefinition> existing,const Cuts::LmSrcSeparationOptions&,Cuts::SeparationWork&);
+    std::span<const Cuts::CutDefinition> existing,const Cuts::LmSrcSeparationOptions&,Cuts::SeparationWork&,
+    const std::vector<std::vector<double>>* distances=nullptr);
 }
 #endif

@@ -161,6 +161,7 @@ namespace RouteOpt::Application::DVRP {
         std::size_t revision{};
         bool usable{true};
         bool recentOptimal{}; // Only the most recent successful solve may export a start.
+        bool domainMayNeedPhaseI{};
         // Only a validated CURRENT Phase-I result authorizes the phase transition.
         // No LP vectors/duals are retained as an internal duplicate of the public result.
         struct FeasibilityReceipt { std::size_t revision; double artificialMass; };
@@ -463,6 +464,7 @@ namespace RouteOpt::Application::DVRP {
                 verify(near(value*std::max(expected,0.),0) && near((soft.upper-value)*std::min(expected,0.),0),"softbox complementarity");
                 activity[soft.row]+=soft.sign*value;actualObjective+=soft.objective*value;
                 dualObjective+=soft.upper*std::min(expected,0.);r.softBoxMass+=std::max(0.,value);
+                r.maxSoftBoxValue=std::max(r.maxSoftBoxValue,value);
             }
             for(const auto& row:rows) {
                 const int h=row.lpRow;dualObjective+=row.rhs*dual[h];
@@ -506,6 +508,10 @@ namespace RouteOpt::Application::DVRP {
 
     const std::vector<RmpColumn>& DVRP_RmpController::columns() const { impl_->requireUsable(); return impl_->columns; }
     std::size_t DVRP_RmpController::lpColumnCount() const {impl_->requireUsable();return static_cast<std::size_t>(impl_->totalColumns());}
+    std::size_t DVRP_RmpController::routeOptColumnCount() const {
+        impl_->requireUsable();
+        return 1+impl_->columns.size()+impl_->softColumns.size();
+    }
     bool DVRP_RmpController::belongsTo(const StageData* data,const RmpEnvironment* environment) const noexcept {
         return impl_->data.get()==data && impl_->environment.get()==environment;
     }
@@ -581,6 +587,105 @@ namespace RouteOpt::Application::DVRP {
         return result;
     }
 
+    std::unique_ptr<DVRP_RmpController> DVRP_RmpController::checkpoint() const {
+        const auto& p=*impl_;p.requireUsable();
+        input(p.phase==RmpPhase::Cost && p.recentOptimal && p.softColumns.empty(),
+            "cut checkpoint requires an unperturbed Cost optimum");
+        return std::unique_ptr<DVRP_RmpController>(new DVRP_RmpController(
+            std::make_unique<Impl>(p,p.context,p.options,Impl::CloneTag{})));
+    }
+
+    std::size_t DVRP_RmpController::updateDomain(std::shared_ptr<const NgState> ng,std::shared_ptr<const CutState> cuts) {
+        auto& p=*impl_;p.requireUsable();
+        if(ng)validateNgState(*ng,*p.data);
+        if(cuts)validateCutState(*cuts,*p.data);
+        input(!cuts || p.context.strategy!=BranchStrategy::RyanFoster,"RF + cuts is not supported");
+        input(bool(ng)==bool(p.options.ng),"ng enable/disable changes the equality layout; cold-build required");
+        if(ng==p.options.ng && cuts==p.options.cuts)return 0;
+        if(cuts && p.options.cuts)for(const auto& c:cuts->definitions)
+            for(const auto& old:p.options.cuts->definitions)if(c.id==old.id)
+                input(c.family==old.family && c.customers==old.customers && c.rhs==old.rhs &&
+                    c.numerator==old.numerator && c.denominator==old.denominator && c.multipliers==old.multipliers,
+                    "CutId cannot change its base inequality");
+        std::vector<std::size_t> deleted;
+        for(const auto& c:p.columns)if(!(ng?ngRouteAllowed(c.route,*ng,p.context):routeAllowed(c.route,p.context)))deleted.push_back(c.id);
+        // Clear row-owned perturbations BEFORE rows move. Real columns and the
+        // solver basis are retained; this is not a new model or a new LP proof.
+        clearSoftBox();
+        p.removeColumns(deleted);
+        if(cuts==p.options.cuts) {
+            auto options=p.options;options.ng=std::move(ng);
+            const auto stamp=freshStamp(options);p.invalidateResult();
+            p.options=std::move(options);p.stamp=stamp;p.domainMayNeedPhaseI=p.phase==RmpPhase::Cost;
+            return deleted.size();
+        }
+        std::map<Cuts::CutId,const Cuts::CutDefinition*> definitions;
+        if(cuts)for(const auto& c:cuts->definitions)definitions.emplace(c.id,&c);
+        CutState changed;changed.data=p.data;changed.revision=cuts?cuts->revision:1;
+        std::set<Cuts::CutId> changedIds;
+        if(cuts)for(const auto& c:cuts->definitions) {
+            const Cuts::CutDefinition* old=nullptr;
+            if(p.options.cuts)for(const auto& v:p.options.cuts->definitions)if(v.id==c.id){old=&v;break;}
+            if(!old || old->family!=c.family || old->customers!=c.customers || old->multipliers!=c.multipliers ||
+                old->numerator!=c.numerator || old->denominator!=c.denominator || old->memoryMode!=c.memoryMode ||
+                old->memory!=c.memory || old->arcMemory!=c.arcMemory) {
+                changed.definitions.push_back(c);changedIds.insert(c.id);
+            }
+        }
+        std::vector<RmpRow> rows;std::map<Cuts::CutId,int> cutRows;
+        std::vector<int> removedRows;
+        for(auto row:p.rows) {
+            if(row.kind==RmpRowKind::Cut && !definitions.contains(*row.cutId)) {removedRows.push_back(row.lpRow);continue;}
+            row.lpRow=count(rows.size());
+            if(row.kind==RmpRowKind::Cut) {
+                input(row.rhs==definitions.at(*row.cutId)->rhs,"existing cut RHS changed");
+                cutRows.emplace(*row.cutId,row.lpRow);
+            }
+            rows.push_back(std::move(row));
+        }
+        const auto retained=rows.size();
+        if(cuts)for(const auto& c:cuts->definitions)if(!cutRows.contains(c.id)) {
+            RmpRow row;row.kind=RmpRowKind::Cut;row.cutId=c.id;row.lpRow=count(rows.size());row.rhs=c.rhs;row.sense='L';
+            cutRows.emplace(c.id,row.lpRow);rows.push_back(row);
+        }
+        std::vector<std::vector<std::pair<int,int>>> coefficients;coefficients.reserve(p.columns.size());
+        std::map<std::pair<int,int>,double> changes;
+        for(const auto& c:p.columns) {
+            std::vector<std::pair<int,int>> entries;
+            for(auto [oldRow,value]:p.columnCuts.at(c.id)) {
+                const auto id=*p.rows.at(oldRow).cutId;
+                if(cutRows.contains(id)) {
+                    if(changedIds.contains(id))changes[{cutRows.at(id),c.lpColumn}]=0;
+                    else entries.emplace_back(cutRows.at(id),value);
+                }
+            }
+            if(!changed.definitions.empty())for(auto [id,value]:evaluateCuts(changed,c.route)) {
+                const int row=cutRows.at(id);entries.emplace_back(row,value);changes[{row,c.lpColumn}]=value;
+            }
+            coefficients.push_back(std::move(entries));
+        }
+        std::vector<int> cr,cc;std::vector<double> cv;
+        cr.reserve(changes.size());cc.reserve(changes.size());cv.reserve(changes.size());
+        for(auto [index,value]:changes){cr.push_back(index.first);cc.push_back(index.second);cv.push_back(value);}
+        std::vector<int> begins(rows.size()-retained,0);std::vector<char> senses;std::vector<double> rhs;
+        for(std::size_t i=retained;i<rows.size();++i){senses.push_back(rows[i].sense);rhs.push_back(rows[i].rhs);}
+        auto options=p.options;options.ng=std::move(ng);options.cuts=std::move(cuts);
+        const auto stamp=freshStamp(options);
+        p.invalidateResult();
+        try {
+            if(!removedRows.empty())checked(p.owner.solver.delConstraints(count(removedRows.size()),removedRows.data()),"delete retired cut rows");
+            checked(p.owner.solver.updateModel(),"apply cut row deletions");
+            if(!begins.empty())checked(p.owner.solver.addConstraints(count(begins.size()),0,begins.data(),nullptr,nullptr,
+                senses.data(),rhs.data(),nullptr),"add cut rows in place");
+            checked(p.owner.solver.updateModel(),"update cut row layout");
+            if(!cv.empty())checked(p.owner.solver.XchangeCoeffs(cv.size(),cr.data(),cc.data(),cv.data()),"update cut coefficients in place");
+            checked(p.owner.solver.updateModel(),"commit domain update");
+            p.rows.swap(rows);p.cutRows.swap(cutRows);p.columnCuts.swap(coefficients);p.options=std::move(options);p.stamp=stamp;
+            p.domainMayNeedPhaseI=p.phase==RmpPhase::Cost;
+        } catch(...) {p.usable=false;throw;}
+        return deleted.size();
+    }
+
     std::size_t DVRP_RmpController::cleanColumns(const RmpLpResult& lp,double minReducedCost,std::size_t maxRemove) {
         auto& p=*impl_;p.requireUsable();
         finite(minReducedCost,"cleanup minimum reduced cost");input(minReducedCost>=0,"negative cleanup reduced cost");
@@ -620,16 +725,22 @@ namespace RouteOpt::Application::DVRP {
             lp.softBoxActive==p.softBoxActive && lp.lambda.size()==p.columns.size() && lp.reducedCosts.size()==p.columns.size() &&
             lp.artificialSum && *lp.artificialSum<=TOLERANCE,"RouteOpt cleanup requires this model's current Cost optimum");
         if(p.columns.empty())return 0;
-        // Unlike A10, do not require/export a basis and do not cap this at one
-        // cleanup or 1000 removals. Artificial and bounded softbox columns are
-        // not route variables and are excluded from this quantile/deletion.
-        std::vector<double> raw(p.totalColumns()),ordered;ordered.reserve(p.columns.size());
+        // rm_cols.cpp computes the quantile on all but the leading auxiliary
+        // column. Here the entire Phase-I block plays that role. Perturbations
+        // participate in the statistic, but only a real route may be removed.
+        std::vector<double> raw(p.totalColumns()),ordered;
+        ordered.reserve(p.columns.size()+p.softColumns.size());
         checked(p.owner.solver.getRC(0,count(raw.size()),raw.data()),"read RouteOpt cleanup rc");
         for(const auto& col:p.columns) {
             const double rc=raw.at(col.lpColumn);
             input(std::isfinite(rc) && near(rc,p.rawReducedCostBuffer.at(col.lpColumn))
                 && near(lp.reducedCosts.at(col.id),p.reducedCostBuffer.at(col.lpColumn)),"stale cleanup reduced costs");
             ordered.push_back(rc);
+        }
+        for(const auto& perturbation:p.softColumns) {
+            const double value=raw.at(perturbation.lp);
+            input(std::isfinite(value),"nonfinite perturbation reduced cost");
+            ordered.push_back(value);
         }
         const auto at=std::min(ordered.size()-1,static_cast<std::size_t>(ordered.size()*keepFraction));
         std::nth_element(ordered.begin(),ordered.begin()+at,ordered.end());
@@ -712,7 +823,7 @@ namespace RouteOpt::Application::DVRP {
         return solveLp(impl_->options.timeLimitSeconds);
     }
 
-    RmpLpResult DVRP_RmpController::solveLp(double timeLimitSeconds) {
+    RmpLpResult DVRP_RmpController::solveLp(double timeLimitSeconds, RmpLpMethod method) {
         if (!std::isfinite(timeLimitSeconds) || timeLimitSeconds < 0)
             throw std::invalid_argument("LP time limit must be finite and nonnegative");
         auto& p = *impl_;
@@ -721,9 +832,18 @@ namespace RouteOpt::Application::DVRP {
         try {
             p.requireUsable();
             checked(p.owner.solver.setEnvTimeLimit(timeLimitSeconds),"LP time limit");
-            // Environments are shared by serial stage models: explicitly reset
-            // BOTH modes, rather than leaving a previous model's dual setting.
-            checked(p.owner.solver.setEnvMethod(p.options.dualSimplex?SOLVER_DUAL_SIMPLEX:SOLVER_AUTOMATIC),"LP method");
+            // Every solve resets the serial stage environment. A Phase-I retry
+            // must not inherit a cost LP's barrier or reoptimization method.
+            int algorithm=p.options.dualSimplex?SOLVER_DUAL_SIMPLEX:SOLVER_AUTOMATIC;
+            if(p.phase==RmpPhase::Cost) {
+                switch(method) {
+                    case RmpLpMethod::Barrier: algorithm=SOLVER_BARRIER;break;
+                    case RmpLpMethod::Primal: algorithm=SOLVER_PRIMAL_SIMPLEX;break;
+                    case RmpLpMethod::Dual: algorithm=SOLVER_DUAL_SIMPLEX;break;
+                    case RmpLpMethod::Configured: break;
+                }
+            }
+            checked(p.owner.solver.setEnvMethod(algorithm),"LP method");
             if (p.rows.empty()) {
                 result.status = RmpLpStatus::OptimalRmp;
                 result.message = "Empty RMP: analytic optimum (no solver status)";
@@ -737,7 +857,22 @@ namespace RouteOpt::Application::DVRP {
                 result.dataStatistics.optimizeSeconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-optimizeBegin).count();
                 checked(optimizeCode,"LP optimize");
                 int raw = 0; checked(p.owner.solver.getStatus(&raw),"LP status");
+                if(p.domainMayNeedPhaseI && p.phase==RmpPhase::Cost &&
+                    Solver::classifyStatus(raw,false).termination==SolverTermination::Infeasible) {
+                    // Infeasibility of the CURRENT POOL is not a node proof.
+                    if(p.softBoxActive)clearSoftBox(); // Phase-I only contains real columns and artificials.
+                    // Reopen artificials on the same model, retaining its rows.
+                    p.restartFeasibility();p.domainMayNeedPhaseI=false;
+                    const auto left=std::max(0.,timeLimitSeconds-std::chrono::duration<double>(
+                        std::chrono::steady_clock::now()-begin).count());
+                    auto retry=solveLp(left);
+                    retry.dataStatistics.optimizeSeconds+=result.dataStatistics.optimizeSeconds;
+                    retry.dataStatistics.simplexIterations+=result.dataStatistics.simplexIterations;
+                    retry.solveSeconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-begin).count();
+                    return retry;
+                }
                 result.rawStatus = raw; result.status = RmpDetail::classifyLpStatus(raw);
+                if(result.status==RmpLpStatus::OptimalRmp)p.domainMayNeedPhaseI=false;
                 result.message = std::string(Solver::backendName())+" LP status="+std::to_string(raw);
             }
             if (result.status == RmpLpStatus::OptimalRmp) {
@@ -849,6 +984,19 @@ namespace RouteOpt::Application::DVRP {
         return s;
     }
 
+    void DVRP_RmpController::shrinkSoftBox() {
+        auto& p=*impl_;p.requireUsable();
+        input(p.phase==RmpPhase::Cost && p.softBoxActive,"softbox not active");
+        p.invalidateResult();
+        try {
+            for(auto& col:p.softColumns) {
+                col.upper/=10.;
+                checked(p.owner.solver.setColUpper(col.lp,col.upper),"shrink softbox radius");
+            }
+            checked(p.owner.solver.updateModel(),"shrink softbox");
+            p.domainMayNeedPhaseI=true; // Cleanup may have removed routes needed with tighter bounds.
+        } catch(...) {p.usable=false;throw;}
+    }
     void DVRP_RmpController::setSoftBox(const RmpDuals& center,double delta,double gamma) {
         auto& p=*impl_;p.requireUsable();
         input(p.phase==RmpPhase::Cost && center.stageId==p.stage.stageId && center.stamp==p.stamp,"softbox context");
@@ -885,7 +1033,7 @@ namespace RouteOpt::Application::DVRP {
         } catch(...) {p.usable=false;throw;}
     }
     void DVRP_RmpController::clearSoftBox() {
-        auto& p=*impl_;p.requireUsable();if(!p.softBoxActive)return;
+        auto& p=*impl_;p.requireUsable();if(p.softColumns.empty())return;
         std::vector<int> indices;for(const auto& col:p.softColumns)indices.push_back(col.lp);
         p.invalidateResult();
         try {
@@ -893,6 +1041,7 @@ namespace RouteOpt::Application::DVRP {
             checked(p.owner.solver.updateModel(),"remove softbox perturbations");
             for(auto& route:p.columns)route.lpColumn-=count(std::lower_bound(indices.begin(),indices.end(),route.lpColumn)-indices.begin());
             p.softColumns.clear();p.softBoxActive=false;
+            p.domainMayNeedPhaseI=true;
         } catch(...) {p.usable=false;throw;}
     }
 }

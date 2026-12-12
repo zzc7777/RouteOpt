@@ -1,12 +1,37 @@
 # DVRP性能主链对齐文件接口
 
-> 状态：草案（2026-12-10当前控制流程方案待确认；下方旧接口保留为历史/已落地事实）
+> 状态：实现中（rev7 已做代表实例对照；下方旧接口为历史参考，未做全量验收）
 >
-> 最后更新：2026-12-10
+> 最后更新：2026-12-12
+
+## 代表实例迭代（2026-12-12）
+
+- P01：测试 c203_trace_patch.py → 隔离副本中受选的根 EXACT → pricing_replay.cpp；test_c203_diagnostic.py 验证锚点。例：调用 588 保存实际分界、阶段、价格、ng/割、批次与 LP 行列；仅支持声明过的输入域，正常实验不抓取。
+- P02：定价内部头 pricing_internal.hpp / bidirectional_internal.hpp、统计头按需，labeling_common/backward/bidirectional 三个实现与 node_enumeration 的同一拼接入口；已有 cut_pricing_test、arc_memory_pricing_test。RoundCosts 按本轮对偶编译访问和保留，标签工作区管理活跃状态，支配与拼接读取。例：基集含 1、2，1/2 割沿 1→4→2 仅记忆连续时进位。无跨调用复用旧对偶。
+- P03：复用 pricing_internal.hpp + labeling_common/backward.cpp 与 layered_pricing_test.cpp，活动标签按检验数选择比较方向，成功登记才失活；封闭桶仍用已排序界。
+- P04：现有 bidirectional_internal.hpp 维护比例、方向和步长；labeling_bidirectional.cpp 计数，pricing_controller.cpp 在成功后发布。根节点判断沿用分支上下文，无须接入 RMP。bidirectional_test.cpp 对照 exact.hpp 的阈值、反向衰减、终止及根/子节点边界。
+- P05：root_cg_controller.hpp 的割轮批次 → node_cg_internal.hpp / node_refinement.cpp 完成同域校验 → root_cg_controller.cpp 在重新定价、删松弛割、换记忆和回滚处串接。solver_profile.cpp 追加批次号/闭合版本；cut_bp_test.cpp 验证。例：一批提交 rev1、删松弛变 rev2，认证后回填两族记录，尾停仅评一次；改弧后不跨域比较增益。
+- P06：root_cg_controller.cpp 拥有最近 20 轮历史，node_cg_internal.hpp / node_refinement.cpp 实际分离时采样；cut_controller.hpp/.cpp 调用 rank1_arc_memory.hpp 中已有构造。按轮独立维护新增记忆，转换结果或无结果交还节点，全部候选验证成功才替换；既有割测试及 rmp_reuse_test.cpp 检查。示例：支持 1→4→5→2→3 的三元割可保留 2→3，而非固定在第一次进位时记忆长段。
+- P13：既有 rmp_controller.hpp/.cpp 接收单次 RmpLpMethod，root_cg_controller.hpp/.cpp 记下请求；例：成本阶段 LIGHT 首轮 Barrier、加列后 Primal、切换 HEAVY 后 Barrier。重新开 Phase-I 恢复默认；求解器可内部选择实际路径。cut_cg_test.cpp 检查请求序列和完整 LP。
+- P14：在 node_cg_internal.hpp / node_refinement.cpp 中由节点独占 SoftBox，优化数据与 RMP 返回最大单列扰动；rmp_controller.hpp/.cpp 提供只缩半径的 shrinkSoftBox，root_cg_controller.cpp 决定下一次重解。例：首轮宽度 6、未用扰动，下一轮先写零中心与宽度 3；本轮识别的更优中心只能再下一轮写入。cut_cg_test、bidirectional_solver_test 针对闭合与多起点回归。
+- P15：root_cg_controller.cpp 区分 Full/HeuristicProbe；integer_witness.hpp/.cpp 的提议收集允许显式传入「忽略未使用的扰动列」，默认仍拒绝扰动 LP，实列必须独立通过 validateIntegerRoutes。node_state.hpp 保存阶段均长计数，同一次闭合只采样一次，不含人工列。例：三条实列 λ=1 且扰动为 0，仍按真实成本与服务顺序复核；若有一个扰动正权超过容差则跳过。复用 cut_cg_test、bidirectional_solver_test。
+- P16：RMP 保留物理列数，另给 root_cg_controller.cpp 按原版计数的清列判断。cleanColumnsRouteOpt 取实列和扰动列的 rc 分位数，遍历删除时只看实列。例：100 个人工列、9800 条实列、200 个扰动项，LP 物理列 10100，比较用 10001，取分位数用 10000。实际加列和 id 不受影响。
+- P16b 控制只在 build 下的副本中调整 root_cg_controller.cpp：价格层首次比较本节点上轮目标、触发阈值后先用 Primal 重求再读取 rc。重求仍走 solveLp 的预算、状态及独立检验，不新建全局状态。用 F10a 的 C204 为对照，检查清理次数、总加列、LP 和 EXACT 耗时。
+- P17：node_refinement.cpp 的 manageCuts 接收同域 LP 与闭合凭证，按原版阈值收集行 ID；root_cg_controller.cpp 发布新割状态、完成旧批统计、Dual 重解与 EXACT 重新认证。例：零对偶的普通行删除，保留对偶 −1e-6 及受保护行；若删行后没有额外负列即完成，否则照常列生成。旧 A02 年龄策略不变。
+- 资源分界：solver_profile.cpp → pricing_controller.cpp → labeling_common.cpp 已有容量前缀和反向资源域，labeling_bidirectional.cpp 按前缀越界处拼接，LP 无新字段。Q=10、分界 5、首客户需求 6 时必须保留其返场和到下一点的可能。时间和容量相等时均可继续扩展；同一分组反向用最大资源，每次拼接仍检查本起点。复用 solver_profile、bidirectional、layered_pricing、bidirectional_solver 测试。
+- 割后 LP：root_cg_controller.cpp 在 cutAwaitingValidation 上选择单次方法，按 slack 结果回到初始定价；用 cut_cg_test 对照。
+- 测试入口：run_dvrp_overnight.py 的 command_for 从 task.case 和固定的 family 映射得资源、分界；check_echo 校验相同字段与无上界，test_run_dvrp_overnight.py 覆盖两类、续跑和错误配置。例：r101→full/capacity，r211→single/time，均为 arc-undirected-aggregate 与 bkf；求解入口参数仍可独立传入。
+
+## D0/D1：Rank-1 候选对齐（2026-12-12）
+
+独立测试入口保存 LP 及阶段距离；对照程序分别调用原版和 DVRP，不互相链接。生产调用：
+`separateLmSrcCuts` 借用本阶段只读距离和列 → `Rank1Cuts::separate` 校验、重访旧割 → 新内部头 `rank1_candidates.hpp` 用局部客户号生成带乘子的候选 → 按模式构造记忆、带符号列复核、状态限额 → `commitLmSrcBatch`。例如 3 条权重 0.5 的两两覆盖路线，三元割的完整违反量为 0.5，记忆构造后还须重新计算。
+
+邻域和查找缓存仅活一轮；DVRP 的客户号与起点键分开，不能把起点放进基集。另一个内部头 `rank1_node_memory.hpp` 单独封装 EASY 节点记忆计划和 15% 必需中间点筛选。`rank1_arc_memory.hpp` 在已有弧记忆基础上，为每条路线生成可行段方案，再跨路线求最小并集；超出规模就跳过候选，不改旧割。此处不替换割轮中的 Node→Arc 转换。保留 1–8 客户的高维穷举测试路径。对照检查小实例、两种记忆、超时和 R211；不改变定价证明、割轮终止或树搜索。
 
 ## 当前方案（2026-12-10控制流程对齐）
 
-唯一任务边界见[计划N1—N5](../计划/RouteOpt定价主链实质对齐计划.md)，本节为本轮接口草案，不表示已经实现。下方12月8日及P0—P5/§14历史步骤不自动授权继续。
+唯一任务边界见[计划N1—N5](../计划/RouteOpt定价主链实质对齐计划.md)。接口现已落代码，待用户验证；下方12月8日及P0—P5/§14历史步骤不自动授权继续。
 
 ### 文件与调用链
 
@@ -42,6 +67,8 @@ BP给出阶段/节点角色、分支、继承ng/cuts、UB查询与合法见证�
 例：根CG第10秒发现成本1500的物理可行方案，账本立即采用，后续CG读取1500，不等第13秒节点返回；某个孩子的强制弧与这套路线冲突时，它仍可拿1500作全局剪枝阈值，但不能拿这套路线终结或派车。下一动态阶段的客户/起点变化后，该见证不能直接沿用。
 
 ### 配置与证据
+
+本轮实际新增生产hpp/cpp均为0；公开接口在既有文件增加`StageSolveSession::beginRootNg/finishRootNg/publishIncumbent/upperBound`、`DVRP_RmpController::updateDomain/checkpoint`和`convertLmSrcToArc`，CG仍只有一条节点循环。冷更新对照用`RootCgOptions::inPlaceDomainUpdates=false`或`--domain-updates off`；旧割调度用`--cut-schedule legacy`。测试复用已有4个C++文件和Python工具，不新建测试框架。`aligned`升级revision 5，脚本不额外强制打开pool-MIP，生产CLI仍可显式`--pool-mip on`。
 
 原版触发常量逐项登记出处和对应字段，不主观猜数。更新CONFIG/profile版本及脚本预期，不能仍按固定revision 4审核新程序；检查夜间脚本`RECENT`的pool-MIP强制开启项。主候选和额外池MIP控制明确分列，不隐式变更旧冻结批次。
 

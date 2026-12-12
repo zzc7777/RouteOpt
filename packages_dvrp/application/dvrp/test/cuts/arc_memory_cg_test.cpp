@@ -147,11 +147,12 @@ void random() {
 
 void lifecycle() {
     const auto stage=fractional();const auto expected=solveFullMip(enumerateStage(stage));
-    for(auto backend:backends)for(auto direction:directions)for(bool ng:{false,true}) {
+    for(auto backend:backends)for(auto direction:directions)for(bool ng:{false,true})for(bool inPlace:{false,true}) {
         StageSolveSession session(stage);const auto parent=session.withLmSrcCuts({fullArcSpec(stage)});
         const auto original=parent->definitions.front();
         NodeState node;node.context={0,BranchStrategy::StartDirectedArc,{}};node.cuts=parent;
         RootCgOptions o(backend);configure(o,direction,ng,true);o.cuts.maxRounds=0;
+        o.inPlaceDomainUpdates=inPlace;
         auto result=DVRP_NodeSolver{}.solve(session,node,o);++cgCalls;
         check(result.status==RootCgStatus::LpConverged && result.snapshot && result.snapshot->bound,result.message);
         check(result.cutStatistics.memoryReductionAttempts==1 && result.cutStatistics.memoryReductions==1,
@@ -167,8 +168,13 @@ void lifecycle() {
         auto action=std::find_if(result.iterations.begin(),result.iterations.end(),[](const auto& i){
             return i.action=="shrink cut memory and rebuild Phase-I";});
         check(action!=result.iterations.end(),"missing actual shrink rebuild action");
-        check(std::any_of(action+1,result.iterations.end(),[](const auto& i){return i.phase==RmpPhase::Feasibility;}),
-              "shrink did not rerun Phase-I");
+        // Weaker memory preserves this LP's feasible solution. Cold rebuilds
+        // must solve Phase-I; a real in-place update must re-solve Cost.
+        check(action->domainUpdatedInPlace==inPlace && action->domainFallbackReason.empty(),"unexpected shrink update path");
+        const auto next=action+1;
+        check(next!=result.iterations.end() && next->lpStatus==RmpLpStatus::OptimalRmp &&
+              next->phase==(inPlace?RmpPhase::Cost:RmpPhase::Feasibility),"wrong LP phase after shrink");
+        if(inPlace)check(next->modelRevision>action->modelRevision,"in-place shrink reused the old LP revision");
         check(std::any_of(action+1,result.iterations.end(),[](const auto& i){return i.pricingLevel==PricingLevel::Exact && i.pricingStatus==PricingStatus::Complete;}),
               "shrink did not re-establish EXACT evidence");
         BpDetail::validateConverged(stage,result);

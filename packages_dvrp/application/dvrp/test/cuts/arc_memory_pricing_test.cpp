@@ -122,6 +122,8 @@ void transformAudit(bool relaxed) {
     auto d=duals(s,{},prepared.ng,cuts,3);for(auto& [id,value]:d.customers)value=0;
     PricingOptions o;Budget budget{Clock::now(),o};PricingStatistics stats;
     Work w(prepared,s.originStart,d,budget,stats);
+    const auto& plan=w.costs.rank1;
+    check(plan.rules.size()==cuts->definitions.size(),"nonzero dual lost from prepared Rank-1 slots");
     for(std::size_t p=0;p<w.labels.size();++p)for(int j=1;j<=data->n();++j)if(auto next=w.extend(p,j))w.retain(*next);
     SearchWorkspace storage;BackwardSearch b(w,storage,0,0);
     for(std::size_t p=0;p<b.labels.size();++p)for(int j=1;j<=data->n();++j)if(auto next=b.extend(p,j))b.retain(*next);
@@ -130,37 +132,82 @@ void transformAudit(bool relaxed) {
     for(std::size_t p=1;p<w.labels.size();++p){front[p]=front[w.labels[p].predecessor];front[p].push_back(w.labels[p].vertex);fi.emplace(front[p],p);}
     for(std::size_t p=1;p<b.labels.size();++p){back[p]={b.labels[p].vertex};const auto& tail=back[b.labels[p].predecessor];back[p].insert(back[p].end(),tail.begin(),tail.end());bi.emplace(back[p],p);}
     auto audit=[&](const auto& sequences,const auto& labels,bool reverse) {
+        const auto& mem=reverse?storage:w.workspace;
         for(std::size_t p=0;p<labels.size();++p){const StageRoute route{s.originStart.startKey,original(s,sequences[p])};double rc=0;
-            for(std::size_t c=0;c<cuts->definitions.size();++c){const auto& cut=cuts->definitions[c];rc-=d.cutDuals.at(cut.id)*oracleCut(route,*cuts,cut);
+            const auto& l=labels[p];std::set<std::size_t> active;
+            for(std::size_t k=0;k<l.lmCount;++k)active.insert(mem.lmActive.at(l.lmBegin+k));
+            check(active.size()==l.lmCount,"duplicate active residue slot");
+            for(std::size_t c=0;c<plan.rules.size();++c){const auto& cut=cuts->definitions.at(plan.rules[c].definition);rc-=d.cutDuals.at(cut.id)*oracleCut(route,*cuts,cut);
                 const int expected=segmentResidue(route,*cuts,cut,reverse);
-                check(expected==int(reverse?b.residue(labels[p],c):w.residue(labels[p],c)),"arc/node segment transform differs");++transforms;}
+                check(expected==plan.residue(mem,l,c) && active.contains(c)==(expected!=0),"arc/node sparse segment transform differs");++transforms;}
             close(labels[p].rc,rc,"directional label cut cost differs from independent floor");}
     };audit(front,w.labels,false);audit(back,b.labels,true);
     for(const auto& [sequence,p]:fi)for(std::size_t split=0;split<=sequence.size();++split) {
         const std::vector<int> prefix(sequence.begin(),sequence.begin()+split),suffix(sequence.begin()+split,sequence.end());
         const auto& f=w.labels[fi.at(prefix)];const auto& tail=b.labels[bi.at(suffix)];double rc=f.rc+tail.rc;
-        for(std::size_t c=0;c<cuts->definitions.size();++c){const auto& cut=cuts->definitions[c];bool keep=true;
-            if(cut.memoryMode==Cuts::LmMemoryMode::Arc){keep=false;if(!prefix.empty()&&!suffix.empty()){
-                // Literal linear edge equality; do not call lmArcRetains.
-                for(const auto& edge:cut.arcMemory)keep|=(edge.first==prefix.back()&&edge.second==suffix.front())||(edge.second==prefix.back()&&edge.first==suffix.front());}}
-            if(keep && int(w.residue(f,c))+int(b.residue(tail,c))>=cut.denominator)rc-=d.cutDuals.at(cut.id);
+        check(plan.concatenate(rc,w.labels[p].rc,w.workspace,f,storage,tail),"equal-cost witness pruned");
+        close(rc,w.labels[p].rc,"prefix/bridge/suffix transform differs");
+        if(rc>f.rc+tail.rc) {
+            double lower=f.rc+tail.rc;
+            check(!plan.concatenate(lower,rc-.5,w.workspace,f,storage,tail),"carry cutoff ignored");
         }
-        close(rc,w.labels[p].rc,"prefix/bridge/suffix transform differs");++joins;
+        ++joins;
     }
     // The same one-carry compensation is required in both directions. Test all
     // residue pairs for every active weighted template without other resource differences.
-    w.workspace.lmStates.assign(2*w.lmPenalties.size(),0);storage.lmStates.assign(2*w.lmPenalties.size(),0);
-    Label a,c;a.vertex=c.vertex=1;a.lmState=0;c.lmState=1;
-    for(std::size_t cut=0;cut<w.lmPenalties.size();++cut)for(int x=0;x<w.lmDenominators[cut];++x)for(int y=0;y<w.lmDenominators[cut];++y){
-        std::fill(w.workspace.lmStates.begin(),w.workspace.lmStates.end(),0);std::fill(storage.lmStates.begin(),storage.lmStates.end(),0);
-        w.workspace.lmStates[cut]=storage.lmStates[cut]=static_cast<unsigned char>(x);
-        w.workspace.lmStates[w.lmPenalties.size()+cut]=storage.lmStates[w.lmPenalties.size()+cut]=static_cast<unsigned char>(y);
-        a.rc=0;c.rc=x>y?w.lmPenalties[cut]:0;
-        check(w.dominates(a,c)&&b.dominates(a,c),"valid arc-memory compensated dominance rejected");++dominanceChecks;
-        if(x>y){c.rc-=.01;check(!w.dominates(a,c)&&!b.dominates(a,c),"arc-memory compensation omitted");++dominanceChecks;}
+    for(std::size_t cut=0;cut<plan.rules.size();++cut) {
+        const auto& rule=plan.rules[cut];
+        Label a,c;a.vertex=c.vertex=cuts->definitions.at(rule.definition).customers.front();
+        const auto& v=plan.vertices.at(a.vertex);
+        c.lmState=v.initial.size();c.lmBegin=1;
+        for(int x=0;x<rule.denominator;++x)for(int y=0;y<rule.denominator;++y){
+            a.lmCount=x!=0;c.lmCount=y!=0;
+            for(auto* mem:{&w.workspace,&storage}) {
+                mem->lmStates.assign(2*c.lmState,0);
+                mem->lmActive.assign(2,static_cast<LmPlan::Slot>(cut));
+                mem->lmStates.at(v.local.at(cut))=static_cast<unsigned char>(x);
+                mem->lmStates.at(c.lmState+v.local.at(cut))=static_cast<unsigned char>(y);
+            }
+            a.rc=0;c.rc=x>y?rule.penalty:0;
+            check(w.dominates(a,c)&&b.dominates(a,c),"valid arc-memory compensated dominance rejected");++dominanceChecks;
+            if(x>y){c.rc-=.01;check(!w.dominates(a,c)&&!b.dominates(a,c),"arc-memory compensation omitted");++dominanceChecks;}
+        }
     }
 }
-void transformsCase(){transformAudit(false);transformAudit(true);check(transforms>1000&&joins>1000&&dominanceChecks>100,"transform coverage did not execute");}
+void multiwordMemory() {
+    // >128 nonzero slots at customer 1. Route 1->2->19 tests an unweighted
+    // intermediate endpoint, reversed edge lookup and a tiny final carry.
+    auto s=sample();s.externalStarts.clear();s.customers.clear();
+    for(int i=1;i<=20;++i)s.customers.push_back({i,{0,0},1,0,90,0});
+    auto data=std::make_shared<const StageData>(s);
+    std::vector<Cuts::LmSrcSpec> specs;
+    for(int i=3;i<19;++i)for(int j=i+1;j<=19;++j) {
+        auto& spec=specs.emplace_back();spec.customers={1,i,j};spec.memoryMode=Cuts::LmMemoryMode::Arc;
+        spec.arcMemory={{2,1}};
+        if(i%2==0)spec.arcMemory.emplace_back(19,2);
+    }
+    Cuts::CutId next=1;const auto cuts=appendLmSrcCuts(data,{},specs,next);
+    auto d=duals(s,{},nullptr,cuts,1);
+    for(auto& [id,x]:d.customers)x=0;
+    for(auto& [id,x]:d.cutDuals)x=-1.;
+    d.cutDuals.begin()->second=0;d.cutDuals.rbegin()->second=-1e-10;
+    PricingOptions o;Budget budget{Clock::now(),o};PricingStatistics stats;
+    PreparedStage prepared(data,{});prepared.cuts=cuts;
+    Work w(prepared,s.originStart,d,budget,stats);
+    const auto& plan=w.costs.rank1;
+    const auto first=w.retain(w.extend(0,1).value());
+    check(w.labels[first].lmCount==135 && plan.rules.size()==135,"multiword slot count");
+    check(w.extend(first,20)->lmCount==0,"leaving all memory did not reset trial");
+    const auto middle=w.retain(w.extend(first,2).value());
+    const auto full=w.retain(w.extend(middle,19).value());
+    SearchWorkspace mem;BackwardSearch back(w,mem,3,0);
+    const auto last=back.retain(back.extend(0,19).value());
+    double joined=0;
+    check(plan.concatenate(joined,INF,w.workspace,w.labels[middle],mem,back.labels[last]),"multiword join rejected");
+    // Carries for i=4,6,...,18; the last one has magnitude 1e-10.
+    check(w.labels[full].rc==7.+1e-10 && joined==w.labels[full].rc,"multiword arc or tiny dual lost");
+}
+void transformsCase(){transformAudit(false);transformAudit(true);multiwordMemory();check(transforms>1000&&joins>1000&&dominanceChecks>100,"transform coverage did not execute");}
 void isolation() {
     const auto s=five();auto data=std::make_shared<const StageData>(s);const auto first=memoryCuts(data,1),second=memoryCuts(data,0),third=memoryCuts(data,3);
     DVRP_PricingController p(data);PricingOptions o;o.backend=PricingBackend::BucketGraph;o.direction=PricingDirection::Bidirectional;o.balanceBidirectional=false;

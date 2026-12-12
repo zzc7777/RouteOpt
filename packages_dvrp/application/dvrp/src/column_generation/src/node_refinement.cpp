@@ -11,14 +11,70 @@
 
 namespace RouteOpt::Application::DVRP {
     namespace NodeCgDetail {
+        void SoftBox::start(DVRP_RmpController& rmp,const RmpLpResult& lp) {
+            center=*lp.duals;
+            std::size_t rows=0;
+            const auto clear=[&](auto& y) {
+                rows+=y.size();
+                for(auto& item:y)item.second=0.;
+            };
+            clear(center.customers);clear(center.externalStarts);clear(center.capacityDuals);
+            clear(center.branches);clear(center.cutDuals);
+            // cg.cpp: the two initial costs are BOTH the incumbent at entry,
+            // not the freshly read dual +/- delta. The first center is zero.
+            delta=(previousNodeLp>TOLERANCE?previousNodeLp:std::max(0.,*lp.objective)/10.)
+                  /std::max(std::size_t(1),rows);
+            if(rows)rmp.setSoftBox(center,entryPrice,gamma);
+            initialized=true;
+        }
+
+        void SoftBox::afterPricing(DVRP_RmpController& rmp,const RmpLpResult& lp,bool added,double rcCorrection) {
+            // Apply the preceding center and only then score this dual. No LP
+            // solve between read and insertion, so the old stamp stays valid.
+            if(delta>1.) {
+                const bool unused=lp.maxSoftBoxValue<=TOLERANCE;
+                if(unused)delta/=2.;
+                if(improved || unused) {
+                    rmp.setSoftBox(center,delta,gamma);
+                    improved=false;
+                }
+            }
+            if(added && *lp.objective+rcCorrection>score+TOLERANCE) {
+                score=*lp.objective+rcCorrection;
+                center=*lp.duals;
+                improved=true;
+            }
+        }
+
         namespace {
             void require(bool ok, const char* why) {
                 if(!ok)throw std::runtime_error(std::string("root CG: ")+why);
             }
             CutOptions effectiveCutOptions(const CutOptions& input,const RootCgResult& result) {
                 auto o=input;
+                if(input.routeoptSchedule) {
+                    // Frozen RouteOpt macros, NOT the former 12/32/128/24 policy.
+                    o.rootSchedule.enabled=false;
+                    o.maxRounds=std::numeric_limits<std::size_t>::max();
+                    o.maxWorkPerNode=std::numeric_limits<std::size_t>::max()/8;
+                    o.maxUpdatesPerRound=250; // Legacy small-domain reference.
+                    o.rcc.maxNewCuts=o.rcc.maxCandidates=100; // rounded_cap_cuts MAX_NUM_OF_CUTS.
+                    o.rcc.maxActiveCuts=std::numeric_limits<std::size_t>::max()/8;
+                    o.lm.maxUpdates=250;o.lm.maxCandidates=250;o.lm.smallFamilyUpdates=150;
+                    o.lm.maxActiveCuts=2048-50; // pricing capacity minus MIN_CUTS_ADDED_PER_ROUND.
+                    if(result.data->n()>8 && o.lm.maxBaseSize==5) {
+                        // 150/100 limit per-family discovery, not the final merged list.
+                        o.lm.routeOptCandidates=true;
+                        o.lm.balancedSelection=false;o.lm.smallFamilyUpdates=0;
+                        o.maxUpdatesPerRound=o.lm.maxCandidates=o.lm.maxUpdates=o.lm.maxActiveCuts;
+                    }
+                    o.lm.maxStatesPerCustomer=127; // MAX_POSSIBLE_NUM_R1CS_FOR_VERTEX - 1.
+                    o.lm.maxMemory=result.data->n();
+                    o.lm.maxArcMemory=std::size_t(result.data->n())*(result.data->n()+1)/2;
+                    o.lm.memoryMode=result.cutLoop.arcMemory?Cuts::LmMemoryMode::Arc:o.lm.memoryMode;
+                }
                 // Restriction-free root, independent of its numeric node ID.
-                if(input.rootSchedule.enabled && result.context.decisions.empty()) {
+                if(!input.routeoptSchedule && input.rootSchedule.enabled && result.rootNode) {
                     const auto& p=input.rootSchedule;
                     o.maxRounds=p.maxRounds;o.maxUpdatesPerRound=p.maxUpdatesPerRound;o.maxWorkPerNode=p.maxWorkPerNode;
                     o.rcc.maxActiveCuts=p.maxActiveRcc;o.lm.maxActiveCuts=p.maxActiveLm;
@@ -46,7 +102,6 @@ namespace RouteOpt::Application::DVRP {
                         it->boundAfter=result.snapshot->bound->lowerBound;
                         it->repricingSeconds=std::max(0.,cgWorkSeconds(result)-it->cgWorkSecondsBefore);
                     }
-                    break;
                 }
             }
             CutStopReason scheduleStop(const CutOptions& o,const RootCgResult& result,double absoluteGapTolerance,double relativeGapTolerance) {
@@ -76,6 +131,73 @@ namespace RouteOpt::Application::DVRP {
                 return CutStopReason::None;
             }
         }
+    CutStopReason routeoptCutTailOff(CutLoopState& state,double before,double after,double seconds,std::optional<double> upper) {
+        require(std::isfinite(before)&&std::isfinite(after)&&std::isfinite(seconds)&&seconds>=0,"invalid cut round evidence");
+        const double gain=after-before,ratio=state.arcMemory?.1:.2;
+        CutStopReason stop=CutStopReason::None;
+        if(gain<TOLERANCE*std::max(1.,std::abs(after)))stop=CutStopReason::BoundTailOff;
+        else {
+            if(state.branchImprovement>TOLERANCE) {
+                const double reference=state.maxRepricingSeconds==0?std::numeric_limits<float>::max():state.maxRepricingSeconds;
+                if(seconds>gain/ratio/state.branchImprovement*reference || gain<ratio*state.branchImprovement || seconds>60)
+                    stop=CutStopReason::RepricingCost;
+            }
+            // call_cutting.cpp: NOMINAL=.1, RELATIVE=.04, GAP=.1, tolerance count=3.
+            if(gain<.1)state.tailCounter=3;
+            else if(upper && *upper>0 && *upper>after && 1-after/(*upper)<=.1 && gain/(*upper-after)<.04)
+                ++state.tailCounter;
+            if(state.tailCounter>=3)stop=CutStopReason::BoundTailOff;
+        }
+        state.maxRepricingSeconds=std::max(state.maxRepricingSeconds,seconds);
+        if(stop!=CutStopReason::None) {
+            state.tailCounter=0;
+            if(!state.rank1Phase){state.rank1Phase=true;return CutStopReason::None;}
+            state.stopped=true;
+        }
+        return stop;
+    }
+    void followCutBatch(RootCgResult& result,const std::shared_ptr<const CutState>& from,
+                        const std::shared_ptr<const CutState>& to,bool resetBaseline) {
+        auto& state=result.cutLoop;
+        if(!state.pendingCuts)return; // Outside a RouteOpt separation batch.
+        require(state.pendingCuts==from,"cut batch transition from unrelated domain");
+        for(auto i=state.pendingBegin;i<result.cutRounds.size();++i) {
+            auto& r=result.cutRounds[i];
+            r.resetBaseline|=resetBaseline;
+            r.rolledBack=!to;
+        }
+        state.pendingCuts=to;
+    }
+    void finishCutBatch(RootCgResult& result,const RmpLpResult& lp,std::optional<double> upper) {
+        auto& state=result.cutLoop;
+        if(!state.pendingCuts)return;
+        require(result.status==RootCgStatus::LpConverged && result.snapshot && result.snapshot->bound &&
+            result.cuts==state.pendingCuts && lp.cuts==result.cuts && lp.phase==RmpPhase::Cost &&
+            lp.status==RmpLpStatus::OptimalRmp && lp.objective && result.snapshot->lp.cuts==lp.cuts &&
+            result.snapshot->lp.stamp==lp.stamp && result.snapshot->lp.modelRevision==lp.modelRevision &&
+            result.snapshot->lp.objective==lp.objective && result.snapshot->bound->cuts==lp.cuts &&
+            result.snapshot->bound->stageId==lp.stageId && result.snapshot->bound->phase==lp.phase &&
+            result.snapshot->bound->modelRevision==lp.modelRevision && result.snapshot->bound->stamp==lp.stamp &&
+            result.snapshot->bound->context==lp.context && result.snapshot->bound->rmpObjective==*lp.objective,
+            "cut round requires exact closure of the repriced domain");
+        const auto& first=result.cutRounds.at(state.pendingBegin);
+        const auto seconds=std::max(0.,cgWorkSeconds(result)-first.cgWorkSecondsBefore);
+        const double after=result.snapshot->bound->lowerBound;
+        for(auto i=state.pendingBegin;i<result.cutRounds.size();++i) {
+            auto& r=result.cutRounds[i];
+            r.pricedRevision=lp.cuts->revision;
+            if(r.updates){r.boundAfter=after;r.repricingSeconds=seconds;}
+        }
+        state.pendingCuts.reset();
+        // RouteOpt restarts old_val at -infinity after conversion. A closed
+        // converted round sets the new reference, not a cross-memory gain.
+        if(first.resetBaseline) {
+            state.maxRepricingSeconds=std::max(state.maxRepricingSeconds,seconds);
+            return;
+        }
+        const auto stop=routeoptCutTailOff(state,first.boundBefore.value(),after,seconds,upper);
+        if(stop!=CutStopReason::None)result.cutStatistics.stopReason=stop;
+    }
     NgRefinement nextNg(const StageProblem& s,const NodeState* node,const RootCgOptions& o,
         const RmpLpResult& lp,const RootCgBound& bound,const std::vector<RmpColumn>& columns,
         RootCgResult& result,RootCgIteration& log,NgProgress& progress,
@@ -118,6 +240,8 @@ namespace RouteOpt::Application::DVRP {
             require(o.mode==CutMode::Off || o.mode==CutMode::Rcc || o.mode==CutMode::LmSrc || o.mode==CutMode::Both,"unknown cut mode");
             require(o.scope==CutScope::RootOnly || o.scope==CutScope::EveryNode,"unknown cut scope");
             if(o.mode==CutMode::Off)return;
+            require(!o.routeoptSchedule || (std::isfinite(o.nodeMemoryPricingSeconds)&&o.nodeMemoryPricingSeconds>=0 &&
+                std::isfinite(o.arcMemoryPricingSeconds)&&o.arcMemoryPricingSeconds>=0),"invalid cut repricing limits");
             const auto& p=o.rootSchedule;
             require(!p.enabled || (p.minimumRounds<=p.maxRounds && p.stagnantRounds>0 &&
                 std::isfinite(p.minimumRelativeGain) && p.minimumRelativeGain>=0 &&
@@ -170,6 +294,20 @@ namespace RouteOpt::Application::DVRP {
             } accounting{stats,work,begin};
             try {
                 const auto& definitions=lp.cuts->definitions;
+                if(input.routeoptSchedule) {
+                    // BbNode::findNonActiveCuts, not the pre-pricing slack test.
+                    std::vector<Cuts::CutId> ids;
+                    for(const auto& c:definitions) {
+                        work.check();
+                        if(!c.requiredForFeasibility && std::abs(lp.duals->cutDuals.at(c.id))<1e-6)
+                            ids.push_back(c.id);
+                    }
+                    const auto next=ids.empty()?nullptr:removeCuts(session.data(),lp.cuts,ids);
+                    work.check();
+                    ++stats.managementObservations;stats.managementCandidates+=ids.size();
+                    result.cutActivity={};
+                    return next;
+                }
                 std::vector<long double> lhs(definitions.size(),0);
                 for(std::size_t j=0;j<columns.size();++j) {
                     work.check();const double weight=lp.lambda[j];
@@ -263,12 +401,140 @@ namespace RouteOpt::Application::DVRP {
                 throw Stop{RootCgStatus::TimeLimit,"cut memory reduction time limit"};
             }
         }
+    // call_cutting.cpp::getSols and Rank1SeparationController: collect only
+    // actual node-memory Rank-1 calls, before the next RMP replaces columns.
+    void rememberRank1Support(Rank1SupportHistory& history,const RmpLpResult& lp,std::span<const RmpColumn> columns) {
+        require(columns.size()==lp.lambda.size(),"Rank-1 support and LP columns disagree");
+        std::vector<std::size_t> positive;
+        for(std::size_t i=0;i<lp.lambda.size();++i)
+            if(lp.lambda[i]>1e-8)positive.push_back(i);
+        std::stable_sort(positive.begin(),positive.end(),[&](auto a,auto b){return lp.lambda[a]>lp.lambda[b];});
+        std::vector<StageRoute> support;
+        support.reserve(positive.size());
+        for(auto i:positive)support.push_back(columns[i].route);
+        history.push_back(std::move(support));
+        if(history.size()>20)history.pop_front(); // SOL_KEEPER_LIMIT
+    }
+        static std::shared_ptr<const CutState> routeoptNextCuts(StageSolveSession& session,const RmpLpResult& lp,
+            std::span<const RmpColumn> columns,const CutOptions& input,Clock::time_point deadline,RootCgResult& result,
+            double absoluteGapTolerance,double relativeGapTolerance,Rank1SupportHistory* history) {
+            auto& state=result.cutLoop;auto& stats=result.cutStatistics;
+            if(!state.initialized) {
+                state.initialized=true;state.rank1Phase=!result.rootNode;
+                state.arcMemory=input.lm.memoryMode==Cuts::LmMemoryMode::Arc ||
+                    (result.rootNode && session.averageRouteLength()>30);
+                if(lp.cuts)for(const auto& c:lp.cuts->definitions)
+                    state.arcMemory|=c.family==Cuts::CutFamily::LmSrc && c.memoryMode==Cuts::LmMemoryMode::Arc;
+            }
+            const auto o=effectiveCutOptions(input,result);
+            stats.rootScheduleUsed=false;
+            if(state.stopped)return {};
+            if(const auto upper=session.upperBound();upper && result.snapshot && result.snapshot->bound &&
+                result.snapshot->bound->lowerBound>=*upper-(absoluteGapTolerance+relativeGapTolerance*std::max(1.,*upper))) {
+                stats.stopReason=CutStopReason::IntegerGapClosed;state.stopped=true;return {};
+            }
+            stats.stopReason=CutStopReason::None;
+            auto budget=[&] {Cuts::SeparationBudget b;b.deadline=deadline;
+                b.maxWork=std::numeric_limits<std::size_t>::max()/8;b.maxLibraryBytes=o.maxLibraryBytes;return b;};
+            // Pure RCC first at the root. A natural empty round enters the
+            // Rank-1 phase immediately, as SET_TAIL_OFF -> CUTTING does upstream.
+            for(;;) {
+                std::vector<Cuts::CutFamily> families;
+                if(o.mode==CutMode::Rcc || o.mode==CutMode::Both)families.push_back(Cuts::CutFamily::Rcc);
+                if((state.rank1Phase || o.mode==CutMode::LmSrc) && (o.mode==CutMode::LmSrc || o.mode==CutMode::Both))
+                    families.push_back(Cuts::CutFamily::LmSrc);
+                std::vector<std::shared_ptr<const CutState>> batches;
+                const auto recordBegin=result.cutRounds.size();
+                bool incomplete=false;
+                for(auto family:families) {
+                    auto& record=result.cutRounds.emplace_back();record.family=family;
+                    record.oldRevision=record.newRevision=lp.cuts?lp.cuts->revision:0;
+                    record.boundBefore=result.snapshot->bound->lowerBound;record.cgWorkSecondsBefore=cgWorkSeconds(result);
+                    record.effectiveMaxRounds=o.maxRounds;record.effectiveMaxUpdates=o.maxUpdatesPerRound;
+                    record.effectiveMaxWork=o.maxWorkPerNode;record.effectiveMaxActiveRcc=o.rcc.maxActiveCuts;
+                    record.effectiveMaxActiveLm=o.lm.maxActiveCuts;record.effectiveStatesPerCustomer=o.lm.maxStatesPerCustomer;
+                    if(lp.cuts)for(const auto& c:lp.cuts->definitions)
+                        (c.family==Cuts::CutFamily::Rcc?record.activeRccBefore:record.activeLmBefore)++;
+                    ++stats.calls;const auto began=Clock::now();
+                    auto accept=[&](auto batch,auto commit) {
+                        record.status=batch.status;record.message=batch.message;record.discovery=batch.statistics;
+                        record.discoveryWork=batch.statistics.work;record.candidateCount=batch.candidates.size();
+                        record.discoveryLimit=budget().maxWork;
+                        if(Cuts::usableLmBatch(batch.status) && !batch.candidates.empty()) {
+                            auto next=commit(batch,&record.commitWork);
+                            record.updates=batch.candidates.size();batches.push_back(std::move(next));
+                        }
+                    };
+                    try {
+                        if(family==Cuts::CutFamily::Rcc) {
+                            auto batch=separateRccCuts(session.data(),lp,columns,o.rcc,budget());
+                            accept(std::move(batch),[&](const auto& b,std::size_t* used){return session.withSeparatedRccCuts(b,lp,columns,budget(),used);});
+                        } else {
+                            if(history && result.rootNode && !state.arcMemory)
+                                rememberRank1Support(*history,lp,columns);
+                            auto batch=separateLmSrcCuts(session.data(),lp,columns,o.lm,budget());
+                            accept(std::move(batch),[&](const auto& b,std::size_t* used){return session.withSeparatedLmSrcCuts(b,lp,columns,budget(),used);});
+                        }
+                    } catch(const Cuts::SeparationStop& e) {record.status=e.status;record.message="cut transaction interrupted";}
+                      catch(const std::bad_alloc&){record.status=Cuts::SeparationStatus::ResourceLimit;record.message="cut transaction allocation failed";}
+                      catch(const std::exception& e){record.status=Cuts::SeparationStatus::Error;record.message=e.what();}
+                    record.work=record.discoveryWork+record.commitWork;stats.work+=record.work;
+                    record.seconds=std::chrono::duration<double>(Clock::now()-began).count();stats.seconds+=record.seconds;
+                    if(record.status==Cuts::SeparationStatus::TimeLimit)throw Stop{RootCgStatus::TimeLimit,record.message};
+                    if(record.status==Cuts::SeparationStatus::ResourceLimit)throw Stop{RootCgStatus::ResourceLimit,record.message};
+                    if(record.status==Cuts::SeparationStatus::Error)throw Stop{RootCgStatus::Error,record.message};
+                    if(record.status==Cuts::SeparationStatus::SoftLimit || record.status==Cuts::SeparationStatus::Partial) {
+                        incomplete=true;++stats.softStops;
+                    }
+                    if(record.status==Cuts::SeparationStatus::Skipped)++stats.skipped;
+                }
+                if(!batches.empty()) {
+                    auto next=std::make_shared<CutState>();next->data=session.data();
+                    if(lp.cuts)*next=*lp.cuts;
+                    require(next->revision<std::numeric_limits<std::size_t>::max(),"cut revision exhausted");++next->revision;
+                    for(const auto& batch:batches)for(const auto& c:batch->definitions) {
+                        auto old=std::find_if(next->definitions.begin(),next->definitions.end(),[&](const auto& v){return v.id==c.id;});
+                        // Each family owns only its definitions; never replace a
+                        // sibling-family update with the source batch's old row.
+                        const Cuts::CutDefinition* source=nullptr;
+                        if(lp.cuts)for(const auto& v:lp.cuts->definitions)if(v.id==c.id){source=&v;break;}
+                        const bool changed=!source || c.memory!=source->memory || c.arcMemory!=source->arcMemory || c.memoryMode!=source->memoryMode;
+                        if(!changed)continue;
+                        if(old==next->definitions.end()) {next->definitions.push_back(c);(c.family==Cuts::CutFamily::Rcc?stats.newRcc:stats.newLm)++;}
+                        else {*old=c;++stats.memoryUpdates;}
+                    }
+                    validateCutState(*next,*session.data());
+                    require(!state.pendingCuts,"unclosed cut batch");
+                    state.pendingBegin=recordBegin;
+                    state.pendingCuts=next;
+                    ++stats.rounds;
+                    for(auto i=recordBegin;i<result.cutRounds.size();++i) {
+                        auto& r=result.cutRounds[i];
+                        r.logicalRound=stats.rounds;
+                        if(r.updates)r.newRevision=next->revision;
+                    }
+                    return next;
+                }
+                if(incomplete) {
+                    stats.stopReason=CutStopReason::IncompleteSeparation;
+                    // Cuts are optional strengthening, not pricing. The current
+                    // exact LP remains certified; stop separation explicitly,
+                    // without asserting that no violated cut exists.
+                    state.stopped=true;return {};
+                }
+                if(!state.rank1Phase && (o.mode==CutMode::Both || o.mode==CutMode::LmSrc)) {
+                    state.rank1Phase=true;state.tailCounter=0;continue;
+                }
+                stats.stopReason=CutStopReason::NoUsableCandidate;state.stopped=true;return {};
+            }
+        }
         // Candidate discovery and atomic commit share a per-node work counter and hard deadline.
         // Only a verified lm checkpoint can survive a SOFT discovery interruption.
         // Every committed state must be repriced, regardless of discovery completeness.
         std::shared_ptr<const CutState> nextCuts(StageSolveSession& session,const RmpLpResult& lp,
             std::span<const RmpColumn> columns,const CutOptions& input,Clock::time_point deadline,RootCgResult& result,
-            double absoluteGapTolerance,double relativeGapTolerance) {
+            double absoluteGapTolerance,double relativeGapTolerance,Rank1SupportHistory* history) {
+            if(input.routeoptSchedule)return routeoptNextCuts(session,lp,columns,input,deadline,result,absoluteGapTolerance,relativeGapTolerance,history);
             const auto o=effectiveCutOptions(input,result);
             auto& stats=result.cutStatistics;
             stats.rootScheduleUsed=o.rootSchedule.enabled && result.context.decisions.empty();

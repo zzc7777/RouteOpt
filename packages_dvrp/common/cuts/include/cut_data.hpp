@@ -56,6 +56,8 @@ struct SeparationStatistics {
     std::size_t libraryPolls{}, libraryAllocations{}, libraryPeakBytes{}, libraryLiveBlocks{};
     std::size_t inputVisits{}, zeroColumns{}, nonzeroColumns{}, coefficientEntries{}, skippedSingletons{};
     std::size_t fullViolated{}, memoryRejected{}, unchangedMemory{}, activeQuotaRejected{}, stateQuotaRejected{};
+    std::size_t highSeeds{}, highEvaluations{}, highPermutations{}, highMoves{}, memoryCalls{}, selections{};
+    double highSeconds{}, memorySeconds{}, selectionSeconds{}, verificationSeconds{};
     double seconds{};
 };
 struct RccSeparationResult {
@@ -83,6 +85,8 @@ struct LmSrcSeparationOptions {
     // Zero preserves the legacy unlimited per-customer selection policy. Count
     // base plus remembered vertices (arc mode: both endpoints), once per cut.
     std::size_t maxStatesPerCustomer{};
+    std::size_t smallFamilyUpdates{}; // 0 = legacy balanced split; RouteOpt 3-row quota = 150.
+    bool routeOptCandidates{}; // Aligned large-stage search; requires the stage's customer distances.
 };
 struct LmSrcCandidate { CutDefinition definition; double violation{}; };
 struct LmSrcSeparationResult {

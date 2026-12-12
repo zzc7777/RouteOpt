@@ -85,7 +85,49 @@ void lifecycle() {
         check(result.inheritedColumns>0 && result.peakCatalogRoutes>0,"lifecycle bypassed inheritance");
     }
 }
+void alignment() {
+    for(auto backend:{PricingBackend::PlainLabeling,PricingBackend::BucketGraph}) {
+        StageSolveSession session(sample());RootCgOptions o(backend);
+        o.ng.enabled=o.ng.adaptive.enabled=true;o.ng.initialSize=3;
+        NodeState root{{73,BranchStrategy::StartDirectedArc,{}}};
+        bool returned=false,notified=false;
+        session.onIncumbent([&](const IntegerWitness& w){check(!returned,"incumbent delayed until node return");
+            check(w.routeCost>0,"invalid ledger witness");notified=true;});
+        const auto r=DVRP_NodeSolver{}.solve(session,root,o);returned=true;
+        check(r.status==RootCgStatus::LpConverged && r.rootNode && r.rootNgPreprocessStarted,"root role inferred from numeric ID");
+        check(notified && session.upperBound() && session.rootNgState()==RootNgRunState::Completed,"root/UB state not published");
+        session.onIncumbent({});
+        NodeState child=root;child.depth=1;child.ng=r.ng;child.seedRoutes=r.inheritableRoutes;
+        for(int sibling:{2,1}) {child.context.nodeId=sibling;
+            auto c=DVRP_NodeSolver{}.solve(session,child,o);
+            check(c.status==RootCgStatus::LpConverged && !c.rootNode && !c.rootNgPreprocessStarted && c.ngReductions==0,"child repeated root preprocessing");}
+        const auto again=DVRP_NodeSolver{}.solve(session,root,o);
+        check(!again.rootNgPreprocessStarted,"same session restarted completed root preprocessing");
+        auto global=validateIntegerRoutes(sample(),{},{{0,{3,8}},{0,{17}}});
+        session.publishIncumbent(global,session.data().get());
+        NodeState singles=child;singles.context.decisions.clear();singles.context.nodeId=200;
+        for(int i:{3,8,17})for(int j:{3,8,17})if(i!=j)
+            singles.context.decisions.push_back(ArcDecision{{0,{ArcEndpointKind::Customer,i},{ArcEndpointKind::Customer,j}},false});
+        o.routeoptSchedule=true;check(!o.pricing.safeArcs.enabled,"safe-arcs test control");
+        const auto pruned=DVRP_NodeSolver{}.solve(session,singles,o);
+        check(pruned.status==RootCgStatus::IntegerGapClosed && pruned.pruningUpperBound && *pruned.pruningUpperBound==40,
+            "sibling UB unavailable for full-pricing pruning with safeArcs off");
+        check(pruned.incumbent && pruned.incumbent->routeCost==60,"sibling route was asserted feasible in restricted node");
+        StageSolveSession next(sample());check(next.rootNgState()==RootNgRunState::NotStarted,"stage ng history leaked");
+        check(next.beginRootNg(),"fresh stage root blocked");next.finishRootNg(false);
+        check(next.rootNgState()==RootNgRunState::Interrupted,"interrupted root marked complete");
+        check(next.beginRootNg(),"interrupted root cannot explicitly retry");next.finishRootNg(true);
+        check(!next.beginRootNg(),"completed root started again");
+        auto w=*session.incumbent();bool rejected=false;
+        try{next.publishIncumbent(w,session.data().get());}catch(const std::invalid_argument&){rejected=true;}
+        check(rejected && !next.upperBound(),"numeric stage ID reused stale witness");
+        w.routeCost+=1;rejected=false;
+        try{session.publishIncumbent(w,session.data().get());}catch(const std::invalid_argument&){rejected=true;}
+        check(rejected,"altered witness entered ledger");
+    }
+}
 int main(int argc,char** argv){try{
+    if(argc==2 && std::string(argv[1])=="alignment"){alignment();std::cout<<"N1/N5 alignment checks passed\n";return 0;}
     if(argc==2 && std::string(argv[1])=="lifecycle"){lifecycle();std::cout<<"K5 lifecycle checks passed\n";return 0;}
     {auto s=sample();s.customers.clear();for(int i=1;i<=1003;++i)s.customers.push_back({i,{1,0},1,0,90,0});
         DVRP_RmpController large(s);check(large.inspectModel().rows.size()==1003,"pricing bitset limit leaked into RMP");}

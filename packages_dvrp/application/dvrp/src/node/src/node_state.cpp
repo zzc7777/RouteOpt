@@ -6,7 +6,46 @@
 #include <atomic>
 #include <algorithm>
 #include <limits>
+#include <cmath>
 namespace RouteOpt::Application::DVRP {
+bool StageSolveSession::publishIncumbent(const IntegerWitness& witness,const StageData* identity) {
+    if(identity!=data_.get())throw std::invalid_argument("foreign stage incumbent identity");
+    // Reverify against actual stage resources and the witness's own partition.
+    // A sibling witness is never asserted feasible in the caller's partition.
+    auto verified=validateIntegerRoutes(data_->stage,witness.context,witness.routes);
+    if(verified.stageId!=witness.stageId || verified.routeCost!=witness.routeCost ||
+       verified.totalPlannedCost!=witness.totalPlannedCost || verified.context!=witness.context)
+        throw std::invalid_argument("altered stage incumbent");
+    if(incumbent_ && incumbent_->routeCost<=verified.routeCost)return false;
+    incumbent_=std::move(verified);
+    if(incumbentObserver_)incumbentObserver_(*incumbent_);
+    return true;
+}
+std::optional<double> StageSolveSession::upperBound() const noexcept {
+    return incumbent_?std::optional<double>(incumbent_->routeCost):std::nullopt;
+}
+double StageSolveSession::recordBranchImprovement(std::size_t depth,bool side,double increase) {
+    if(!depth || !std::isfinite(increase))throw std::invalid_argument("invalid branch improvement");
+    auto& pair=branchGains_[depth];auto& gain=side?pair.second:pair.first;
+    gain.logSum+=std::log(std::max(1e-6,increase));++gain.count;
+    auto mean=[](const BranchGain& g){return std::exp(g.logSum/double(g.count));};
+    double reference=std::numeric_limits<double>::infinity();
+    if(pair.first.count && pair.second.count)reference=std::sqrt(mean(pair.first)*mean(pair.second));
+    else {
+        for(const auto& [level,p]:branchGains_)if(p.first.count && p.second.count)
+            reference=std::min(reference,std::sqrt(mean(p.first)*mean(p.second)));
+        if(!std::isfinite(reference))reference=mean(gain)*.2;
+    }
+    return reference*.72; // initial_screen.hpp: INITIAL_CUTTING_BRANCHING_RATIO / R_DISCOUNT.
+}
+bool StageSolveSession::beginRootNg() {
+    if(rootNgState_==RootNgRunState::Completed || rootNgState_==RootNgRunState::Running)return false;
+    rootNgState_=RootNgRunState::Running;return true;
+}
+void StageSolveSession::finishRootNg(bool completed) noexcept {
+    if(rootNgState_==RootNgRunState::Running)
+        rootNgState_=completed?RootNgRunState::Completed:RootNgRunState::Interrupted;
+}
 void StageSolveSession::limitCachedModel(std::size_t maxColumns) {
     if(cachedModel_ && (!maxColumns || cachedModel_->columns().size()>maxColumns)) {
         cachedModel_.reset();cachedToken_.reset();

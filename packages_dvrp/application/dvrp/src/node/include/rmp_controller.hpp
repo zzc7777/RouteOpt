@@ -13,6 +13,7 @@
 #include <utility>
 
 namespace RouteOpt::Application::DVRP {
+    enum class RmpLpMethod { Configured, Barrier, Primal, Dual };
     class RmpBasisSnapshot; // Opaque, immutable solver start; never an LP certificate.
     struct SolverResourceStatistics {
         std::size_t environmentsCreated{}, environmentsDestroyed{}, modelsCreated{}, modelsDestroyed{};
@@ -42,13 +43,20 @@ namespace RouteOpt::Application::DVRP {
         std::vector<std::size_t> addInitialRoutes();
         std::vector<std::size_t> addRoutes(const std::vector<StageRoute>& routes);
         RmpLpResult solveLp();
-        RmpLpResult solveLp(double timeLimitSeconds); // This call only; no model revision change.
+        RmpLpResult solveLp(double timeLimitSeconds, RmpLpMethod method=RmpLpMethod::Configured);
         void enterCostPhase(); // Requires the controller's own current zero-artificial result.
         void setSoftBox(const RmpDuals& center,double delta,double gamma);
+        void shrinkSoftBox(); // Divide applied radii by 10 without changing the applied center.
         void clearSoftBox(); // Remove perturbations; next LP is the original RMP.
+        // Same node/domain transaction. No dual or closure receipt survives.
+        // API failure poisons this model; caller must cold-build before continuing.
+        std::size_t updateDomain(std::shared_ptr<const NgState>,std::shared_ptr<const CutState>);
+        // Bounded same-node cut-round rollback, not parent-node inheritance.
+        std::unique_ptr<DVRP_RmpController> checkpoint() const;
         RmpModelSnapshot inspectModel() const; // Actual solver data, not cached coefficients.
         const std::vector<RmpColumn>& columns() const; // Invalidated by additions or cleanup.
         std::size_t lpColumnCount() const; // Includes Phase-I and softbox columns.
+        std::size_t routeOptColumnCount() const; // One auxiliary slot, then real and perturbation columns.
         bool belongsTo(const StageData* data, const RmpEnvironment* environment) const noexcept;
 
         std::shared_ptr<const RmpBasisSnapshot> captureBasis() const;

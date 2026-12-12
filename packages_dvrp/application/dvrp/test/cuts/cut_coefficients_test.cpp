@@ -5,7 +5,54 @@ using namespace CutTest;
 using namespace RouteOpt;
 namespace {
 template<class F>void rejects(F f){bool rejected=false;try{f();}catch(const std::exception&){rejected=true;}check(rejected,"expected input rejection");}
+void historyConversion() {
+    auto s=sample();s.originStart.remainingCapacity=6;
+    s.customers.push_back({17,{0,0},1,0,90,0});s.customers.push_back({27,{0,0},1,0,90,0});
+    const auto data=std::make_shared<const StageData>(s);
+    Cuts::CutId next=1;
+    auto rcc=appendRccCuts(data,{},{{5,3}},next);
+    Cuts::LmSrcSpec prior{{17},{}};prior.memoryMode=Cuts::LmMemoryMode::Arc;prior.arcMemory={{17,27}};
+    auto state=appendLmSrcCuts(data,rcc,{prior,{{3,5,8},{3,5,8}},{{3,5,8,17},{3,5,8,17},{2,1,1,1},3}},next);
+    using History=std::deque<std::vector<StageRoute>>;
+    using Edges=std::vector<std::pair<int,int>>;
+    const std::vector<StageRoute> a{{0,{3,17,27,5,8}},{3,{}},{42,{}}};
+    const std::vector<StageRoute> b{{0,{3,17,27,5}},{3,{8}},{42,{}}};
+    auto first=convertLmSrcHistoryToArc(data,state,History{a});
+    check(first!=state && first->definitions[2].arcMemory==Edges{{2,3}},"expected the short second connection, not the first carry");
+    auto both=convertLmSrcHistoryToArc(data,state,History{a,b});
+    check(both!=state && both->revision==state->revision+1 && both->definitions.size()==4,"not a single atomic conversion");
+    check(both->definitions[2].arcMemory==Edges{{1,4},{2,3},{2,5},{4,5}},"lost earlier batch or concatenated vehicles");
+    auto reverse=convertLmSrcHistoryToArc(data,state,History{b,a});
+    check(reverse!=state && reverse->definitions[2].arcMemory==Edges{{1,4},{2,5},{4,5}},"history flattened or visited out of order");
+    check(oracleCut({42,{8,5}},*both,both->definitions[2])==1 &&
+          oracleCut({42,{8,5}},*reverse,reverse->definitions[2])==0,"unexpected unseen-column coefficient");
+    check(both->definitions[0].customers==state->definitions[0].customers &&
+          both->definitions[1].arcMemory==state->definitions[1].arcMemory,"changed RCC or pre-existing arc memory");
+    for(std::size_t j:{2u,3u}) {
+        const auto& row=both->definitions[j];
+        check(row.id==state->definitions[j].id && row.memory.empty() && row.memoryMode==Cuts::LmMemoryMode::Arc,
+              "changed cut identity or failed to clear node memory");
+        for(const auto& batch:History{a,b})for(const auto& route:batch)
+            check(oracleCut(route,*both,row)==(route.startKey==0?1:0),"full coefficient not preserved on support");
+    }
+    auto repeated=b;repeated.front().customerSequence={3,17,3,5};
+    auto repeatedState=convertLmSrcHistoryToArc(data,state,History{a,repeated});
+    check(repeatedState!=state && oracleCut(repeated.front(),*repeatedState,repeatedState->definitions[3])==2,
+          "repeated weighted base visit lost in conversion");
+    auto oversized=a;oversized.front().customerSequence.assign(16,3);
+    check(convertLmSrcHistoryToArc(data,state,History{a,oversized})==state,"published partial memory after local limit");
+    check(convertLmSrcHistoryToArc(data,state,{})==state && convertLmSrcHistoryToArc(data,both,History{a})==both,
+          "converted missing history or converted a second time");
+    Cuts::SeparationBudget budget;budget.maxWork=1;
+    check(convertLmSrcHistoryToArc(data,state,History{a,b},budget)==state,"partial conversion after work limit");
+    budget.deadline=std::chrono::steady_clock::now();bool stopped=false;
+    try{convertLmSrcHistoryToArc(data,state,History{a},budget);}
+    catch(const Cuts::SeparationStop& e){stopped=e.status==Cuts::SeparationStatus::TimeLimit;}
+    check(stopped && state->definitions[2].memoryMode==Cuts::LmMemoryMode::Node,"deadline swallowed or original mutated");
+    rejects([&]{auto wrong=a;wrong[0].startKey=91;convertLmSrcHistoryToArc(data,state,History{wrong});});
+}
 void values() {
+    historyConversion();
     auto s=sample();s.originStart.remainingCapacity=3;
     auto data=std::make_shared<const StageData>(s);Cuts::CutId id=11;
     auto state=appendRccCuts(data,{},{{5,3},{8},{8,3,5}},id);validateCutState(*state,*data);

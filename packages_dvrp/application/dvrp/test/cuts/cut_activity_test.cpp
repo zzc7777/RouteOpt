@@ -129,6 +129,23 @@ void removal() {
 }
 void observations() {
     StageSolveSession session(slackStage());const auto cuts=fixtureCuts(session);const auto options=management();
+    {
+        auto aligned=options;aligned.routeoptSchedule=true;aligned.management.enabled=true;
+        auto protectedCuts=std::make_shared<CutState>(*cuts);
+        protectedCuts->definitions.front().requiredForFeasibility=true;
+        auto r=closed(session,protectedCuts);
+        auto kept=observe(session,r,aligned);
+        check(kept && kept->definitions.size()==1 && kept->definitions.front().requiredForFeasibility,
+              "near-zero dual cleanup must remove even tight ordinary cuts, never capacity repairs");
+        NodeState node{{0,BranchStrategy::StartDirectedArc,{}}};node.cuts=protectedCuts;
+        RootCgOptions cg(PricingBackend::PlainLabeling);cg.cuts=aligned;cg.inPlaceDomainUpdates=true;
+        const auto verified=DVRP_NodeSolver{}.solve(session,node,cg);
+        check(verified.status==RootCgStatus::LpConverged && verified.snapshot && verified.snapshot->bound &&
+              verified.cutStatistics.retirementPasses==1 && verified.cuts->definitions.size()==1 &&
+              verified.snapshot->lp.stamp.cutRevision==verified.cuts->revision &&
+              verified.snapshot->bound->stamp==verified.snapshot->lp.stamp,"uncertified retirement: "+verified.message);
+        close(*verified.snapshot->lp.objective,100);
+    }
     auto first=closed(session,cuts);check(!observe(session,first,options),"one observation retired cuts");
     check(first.cutStatistics.managementObservations==1 && first.cutStatistics.managementWork>0,"observation not charged");
     for(const auto& c:cuts->definitions) {

@@ -15,16 +15,13 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
     }
     BackwardSearch::BackwardSearch(const Work& rules,SearchWorkspace& storage,double cap,double split,bool certifiedVisits)
         :w(rules),memory(storage),labels(storage.labels),capacity(cap),meeting(split),visitLimitCertified(certifiedVisits) {
-        labels.clear();memory.lmStates.clear();memory.pending.clear();
+        memory.clearLabels();memory.pending.clear();
         memory.vertexLabels.resize(w.data.n()+2);
         for(auto& ids:memory.vertexLabels)ids.clear();
         Label sink;sink.vertex=w.data.n()+1;
         // Account for the SAME final-return tolerance used by forward complete().
         sink.time=finite(w.data.stage.returnDepot.deadline+TOLERANCE);
         retain(sink);
-    }
-    unsigned char BackwardSearch::residue(const Label& l,std::size_t cut) const {
-        return l.lmState==NO_LABEL?0:memory.lmStates.at(l.lmState*w.lmPenalties.size()+cut);
     }
     std::optional<Label> BackwardSearch::extend(std::size_t child,int j) {
         w.budget.checkSearch();const auto& previous=labels.at(child);
@@ -49,30 +46,9 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         next.visited=previous.visited;
         if(w.data.ng)next.visited &= w.data.ng->neighborhoods.at(j);
         next.visited.set(j);next.predecessor=child;
-        const auto width=w.lmPenalties.size(),row=labels.size();
-        if(width) {
-            if(row>=memory.lmStates.max_size()/width)
-                throw Interrupted{PricingStatus::ResourceLimit,"backward lm residue storage limit"};
-            memory.lmStates.resize((row+1)*width);
-            auto first=memory.lmStates.begin()+row*width;
-            std::fill(first,first+width,0);
-            for(const auto& visit:w.lmVisits[j]) {
-                const int sum=int(residue(previous,visit.cut))+visit.multiplier;
-                const int denominator=w.lmDenominators[visit.cut];
-                first[visit.cut]=static_cast<unsigned char>(sum%denominator);
-                next.rc=finite(next.rc+w.lmPenalties[visit.cut]*(sum/denominator));
-            }
-            if(!w.lmArcVisits.empty())for(const auto& visit:w.lmArcVisits[j]) {
-                // Backward residue describes the first connected memory segment
-                // of the suffix. Breaking j->next starts a new head at u_j;
-                // the already charged suffix carries must NOT be erased.
-                const int tail=w.lmArcRetains(visit.cut,j,previous.vertex)?int(residue(previous,visit.cut)):0;
-                const int sum=visit.multiplier+tail,denominator=w.lmDenominators[visit.cut];
-                first[visit.cut]=static_cast<unsigned char>(sum%denominator);
-                next.rc=finite(next.rc+w.lmPenalties[visit.cut]*(sum/denominator));
-            }
-            next.lmState=row;
-        }
+        // Rank-1 memory uses undirected edges. The same transition therefore
+        // computes the head residue of the suffix, preserving previous carries.
+        if(!w.costs.rank1.rules.empty())w.costs.rank1.extend(memory,previous,next);
         return next;
     }
     bool BackwardSearch::dominates(const Label& a,const Label& b) {
@@ -86,11 +62,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             else if(a.visits>b.visits)return false;
         }
         if((a.visited & ~b.visited).any())return false;
-        double value=a.rc;
-        for(std::size_t c=0;c<w.lmPenalties.size();++c) {
-            if(residue(a,c)>residue(b,c))value=finite(value+w.lmPenalties[c]);
-            if(value>b.rc)return false;
-        }
+        if(a.lmCount && !w.costs.rank1.dominates(memory,a,b))return false;
         if(visitLimitCertified && a.visits>b.visits)++w.stats.backwardReverseVisitDominations;
         return true;
     }
@@ -101,31 +73,13 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             throw Interrupted{PricingStatus::ResourceLimit,"bidirectional retained label budget exceeded"};
         if(w.budget.options.level!=PricingLevel::Exact && labels.size()>=w.budget.heuristicLabelLimit())
             throw HeuristicQuotaReached{};
-        const auto id=labels.size(),width=w.lmPenalties.size();
-        if(width && l.lmState==NO_LABEL) {
-            if(id>=memory.lmStates.max_size()/width)
-                throw Interrupted{PricingStatus::ResourceLimit,"backward lm residue storage limit"};
-            memory.lmStates.resize((id+1)*width,0);l.lmState=id;
-        }
+        const auto id=labels.size();
         labels.push_back(std::move(l));++w.stats.generatedLabels;++w.stats.backwardLabels;
         w.stats.peakRetainedLabels=std::max(w.stats.peakRetainedLabels,labels.size()+1);
         return id;
     }
     std::optional<std::size_t> BackwardSearch::insert(std::vector<std::size_t>& list,Label next) {
-        for(auto id:list)if(labels[id].active && dominates(labels[id],next))return {};
-        if(w.budget.options.level!=PricingLevel::Exact) {
-            // Keep the previous valid suffix if comparison/retention hits a
-            // soft quota. Partial joins must not lose both old and new labels.
-            std::vector<std::size_t> replaced;
-            for(auto id:list)if(labels[id].active && dominates(next,labels[id]))replaced.push_back(id);
-            const auto id=retain(std::move(next));
-            for(auto old:replaced)labels[old].active=false;
-            list.erase(std::remove_if(list.begin(),list.end(),[&](auto old){return !labels[old].active;}),list.end());
-            list.push_back(id);return id;
-        }
-        for(auto id:list)if(labels[id].active && dominates(next,labels[id]))labels[id].active=false;
-        list.erase(std::remove_if(list.begin(),list.end(),[&](auto id){return !labels[id].active;}),list.end());
-        const auto id=retain(std::move(next));list.push_back(id);return id;
+        return insertUndominated(*this,memory,list,std::move(next));
     }
     void BackwardSearch::run(const BucketGraph* graph) {
         Timer all(w.stats.searchSeconds),direction(w.stats.backwardSeconds);

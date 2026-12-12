@@ -3,11 +3,21 @@
 #define ROUTEOPT_DVRP_NODE_CG_INTERNAL_HPP
 #include "root_cg_controller.hpp"
 #include <chrono>
+#include <deque>
 #include <functional>
 
 namespace RouteOpt::Application::DVRP::NodeCgDetail {
     using Clock = std::chrono::steady_clock;
     struct Stop { RootCgStatus status; std::string message; };
+    // One stabilization cycle: no information here is a valid pruning bound.
+    struct SoftBox {
+        double previousNodeLp{}, entryPrice{1e9};
+        bool initialized{}, improved{}, checkHeavy{}, afterRemoval{};
+        double gamma{.1}, delta{}, score{};
+        RmpDuals center;
+        void start(DVRP_RmpController&,const RmpLpResult&);
+        void afterPricing(DVRP_RmpController&,const RmpLpResult&,bool added,double rcCorrection);
+    };
     struct NgProgress {
         std::optional<double> previousBound;
         bool ordinaryStopped{};
@@ -41,11 +51,18 @@ namespace RouteOpt::Application::DVRP::NodeCgDetail {
         RootCgResult&,RootCgIteration&,NgProgress&,
         const std::function<double()>& elapsed,const std::function<double()>& remaining);
     void validateCutOptions(const CutOptions&);
+    // Pure policy copied from call_cutting.cpp/setIfTailOff, independently testable.
+    CutStopReason routeoptCutTailOff(CutLoopState&,double before,double after,double seconds,std::optional<double> upper);
+    void followCutBatch(RootCgResult&,const std::shared_ptr<const CutState>& from,
+                        const std::shared_ptr<const CutState>& to,bool resetBaseline=false);
+    void finishCutBatch(RootCgResult&,const RmpLpResult&,std::optional<double> upper);
     std::shared_ptr<const CutState> manageCuts(StageSolveSession&,const RmpLpResult&,
         std::span<const RmpColumn>,const CutOptions&,Clock::time_point,RootCgResult&);
+    using Rank1SupportHistory=std::deque<std::vector<StageRoute>>;
+    void rememberRank1Support(Rank1SupportHistory&,const RmpLpResult&,std::span<const RmpColumn>);
     std::shared_ptr<const CutState> nextCuts(StageSolveSession&,const RmpLpResult&,
         std::span<const RmpColumn>,const CutOptions&,Clock::time_point,RootCgResult&,
-        double absoluteGapTolerance=1e-6,double relativeGapTolerance=1e-8);
+        double absoluteGapTolerance=1e-6,double relativeGapTolerance=1e-8,Rank1SupportHistory* history=nullptr);
     std::shared_ptr<const CutState> shrinkCutMemory(StageSolveSession&,const RmpLpResult&,
         std::span<const RmpColumn>,const CutOptions&,Clock::time_point,RootCgResult&);
 }

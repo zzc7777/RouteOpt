@@ -41,6 +41,9 @@ class DiagnosticTests(unittest.TestCase):
         self.assertNotIn('-u',cmd)
         self.assertIn('1795.0',cmd)
         self.assertIn('--exact-batch-size',cmd)
+        self.assertEqual(cmd[cmd.index('--pool-mip')+1],'off')
+        self.assertEqual(d.night.expected_echo('current')['profile_revision'],'7')
+        self.assertEqual(d.night.expected_echo('current')['rank1_search'],'adaptive')
 
     def test_research_not_in_copy_scope(self):
         with mock.object(d.b,'git',return_value='packages_dvrp/application/dvrp/CMakeLists.txt\0'):
@@ -55,7 +58,7 @@ class DiagnosticTests(unittest.TestCase):
         ro+=['packages/branching/bbt/include/workflow.hpp']
         dv=['packages_dvrp/application/dvrp/src/'+n for n in ('pricing/src/pricing_controller.cpp',
             'pricing/src/labeling_common.cpp','column_generation/src/root_cg_controller.cpp',
-            'branch_and_price/src/bp_controller.cpp')]
+            'branch_and_price/src/bp_controller.cpp','cuts/src/cut_controller.cpp','node/src/rmp_controller.cpp')]
         for engine,files in [('routeopt',ro),('dvrp',dv)]:
             with self.subTest(engine=engine),temporary() as temp:
                 source=Path(temp)/'build/source';source.mkdir(parents=True)
@@ -69,11 +72,19 @@ class DiagnosticTests(unittest.TestCase):
                 self.assertIn('incumbent',diff)
                 self.assertIn('node_begin',diff)
                 if engine=='routeopt':
+                    self.assertNotIn('DVRP_REPLAY_CALLS',(source/'c203_trace.hpp').read_text(encoding='utf-8'))
                     labeling=(source/'packages/application/cvrp/src/pricing/include/run_labeling.hpp').read_text(encoding='utf-8')
                     # Count starts AFTER initializeLabels resets the shared total.
                     self.assertLess(labeling.index('initializeLabels<dir'),
                                     labeling.index('traceDom=num_dominance_checks; //'))
                 else:
+                    trace=(source/'c203_trace.hpp').read_text(encoding='utf-8')
+                    self.assertIn('std::getenv("DVRP_REPLAY_CALLS")',trace)
+                    self.assertIn('if(!text||!*text)return ids;',trace)
+                    self.assertIn('pricing_capture_unsupported',trace)
+                    self.assertIn('C203Trace::selectedReplay() && C203Trace::capturePrice',diff)
+                    self.assertIn('C203Trace::rawDual=p.rawDualBuffer',diff)
+                    self.assertIn('C203Trace::captureModel(rmp,lp',diff)
                     bp=(source/'packages_dvrp/application/dvrp/src/branch_and_price/src/bp_controller.cpp').read_text(encoding='utf-8')
                     # cgStatus can be empty on pruning, interruption or before CG.
                     self.assertIn('"has_cg_status",double(bool(log.cgStatus))',bp)

@@ -95,7 +95,57 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         // The forward n+1 endpoint alone does not certify this rounding order.
         return exclude(0,n+1);
     }
-    RoundCosts::RoundCosts(const PreparedStage& p,const RmpDuals& d,const Budget& b):stride(p.n()+2) {
+    // Adapted from rank1_cuts/chg_rc_getter/src/fill_data.cpp. Keep every
+    // nonzero price, including those below the original DUAL_TOLERANCE.
+    LmPlan::LmPlan(const PreparedStage& p,const RmpDuals& d,const Budget& budget) {
+        if(!p.cuts)return;
+        const auto& definitions=p.cuts->definitions;
+        for(std::size_t i=0;i<definitions.size();++i) {
+            budget.check();const auto& c=definitions[i];
+            if(c.family!=Cuts::CutFamily::LmSrc)continue;
+            const double penalty=-d.cutDuals.at(c.id);
+            if(penalty!=0.)rules.push_back({i,penalty,c.denominator,c.memoryMode==Cuts::LmMemoryMode::Arc});
+        }
+        if(rules.empty())return;
+        if(rules.size()>=absent)throw Interrupted{PricingStatus::ResourceLimit,"lm slot index limit"};
+        std::stable_sort(rules.begin(),rules.end(),[](const Rule& a,const Rule& b){return a.penalty>b.penalty;});
+        vertices.resize(p.n()+2);
+        for(auto& v:vertices){budget.check();v.local.assign(rules.size(),absent);}
+        const auto stride=vertices.size(),words=(rules.size()+63)/64;
+        for(Slot slot=0;slot<rules.size();++slot) {
+            budget.check();const auto& rule=rules[slot];
+            const auto& c=definitions[rule.definition];
+            auto touch=[&](int j) {
+                auto& v=vertices.at(j);
+                if(v.local[slot]!=absent)return;
+                v.local[slot]=static_cast<Slot>(v.initial.size());
+                const auto add=Rank1Cuts::multiplier(c,j);
+                v.initial.push_back(static_cast<unsigned char>(add));
+                if(add)v.seeds.push_back(slot);
+            };
+            if(!rule.arc) {
+                for(int j:c.memory)touch(j);
+                continue;
+            }
+            for(int j:c.customers)touch(j); // A base seeds even if no incoming edge was remembered.
+            if(edgeRows.empty()) {
+                edgeRows.resize(stride*stride);
+                edgeBits.resize(words); // Shared all-zero row for unremembered edges.
+            }
+            for(const auto& [i,j]:c.arcMemory) {
+                budget.check();touch(i);touch(j);
+                auto& row=edgeRows[i*stride+j];
+                if(!row) {
+                    if(words>edgeBits.max_size()-edgeBits.size())
+                        throw Interrupted{PricingStatus::ResourceLimit,"lm arc bitmap limit"};
+                    row=edgeRows[j*stride+i]=edgeBits.size();
+                    edgeBits.resize(row+words);
+                }
+                edgeBits[row+slot/64]|=std::uint64_t{1}<<(slot%64);
+            }
+        }
+    }
+    RoundCosts::RoundCosts(const PreparedStage& p,const RmpDuals& d,const Budget& b):stride(p.n()+2),rank1(p,d,b) {
         customers.resize(p.n()+1);
         for(int j=1;j<=p.n();++j){b.check();customers[j]=d.customers.at(p.stage.customers[j-1].id);}
         bool hasRcc=false;
@@ -119,34 +169,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
          ownedCosts(preparedCosts?std::nullopt:std::optional<RoundCosts>{std::in_place,p,d,b}),
          costs(preparedCosts?*preparedCosts:*ownedCosts),
          workspace(memory?*memory:ownedWorkspace),labels(workspace.labels) {
-        labels.clear();
-        workspace.lmStates.clear(); // No residue or dual survives a pricing call/start.
-        lmVisits.resize(data.n()+1);
-        if(data.cuts)for(const auto& c:data.cuts->definitions) {
-            budget.check();
-            if(c.family!=Cuts::CutFamily::LmSrc || duals.cutDuals.at(c.id)==0.)continue;
-            const auto slot=lmPenalties.size();
-            lmPenalties.push_back(-duals.cutDuals.at(c.id));
-            lmDenominators.push_back(c.denominator);
-            lmArcDefinitions.push_back(c.memoryMode==Cuts::LmMemoryMode::Arc?&c:nullptr);
-            if(c.memoryMode==Cuts::LmMemoryMode::Node) {
-                for(int j:c.memory) {
-                    budget.check();
-                    lmVisits.at(j).push_back({slot,Rank1Cuts::multiplier(c,j)});
-                }
-            } else {
-                if(lmArcVisits.empty())lmArcVisits.resize(data.n()+1);
-                // A base customer seeds its multiplier even without an incoming
-                // memory edge. Non-base endpoints can carry a prior residue.
-                std::vector<bool> touched(data.n()+1,false);
-                auto addVisit=[&](int j) {
-                    budget.check();if(touched.at(j))return;touched[j]=true;
-                    lmArcVisits.at(j).push_back({slot,Rank1Cuts::multiplier(c,j)});
-                };
-                for(int j:c.customers)addVisit(j);
-                for(const auto& [from,to]:c.arcMemory){addVisit(from);addVisit(to);}
-            }
-        }
+        workspace.clearLabels(); // No residue survives a pricing call/start.
         forcedNext.assign(data.n()+2,-1); forcedPrevious.assign(data.n()+2,-1);
         requiredNeighbors.resize(data.n()+2);
         auto rfIndex=[&](RfElement e) {
@@ -220,12 +243,72 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
     double Work::cutDual(int from,int to) const {
         return costs.rcc.empty()?0:checked(costs.rcc[std::size_t(from)*costs.stride+to]);
     }
-    bool Work::lmArcRetains(std::size_t cut,int from,int to) const {
-        const auto* definition=lmArcDefinitions.at(cut);
-        if(!definition)return true; // Node-mode joins keep the existing residue rule.
-        if(from<1 || to<1 || from>data.n() || to>data.n())return false;
-        if(from>to)std::swap(from,to);
-        return std::binary_search(definition->arcMemory.begin(),definition->arcMemory.end(),std::pair{from,to});
+    // Adapted from rank1_cuts/chg_rc_getter/src/update_rc.cpp. Both directions
+    // keep the residue of the segment touching the extension/join endpoint.
+    unsigned char LmPlan::residue(const SearchWorkspace& m,const Label& l,std::size_t cut) const {
+        if(!l.lmCount)return 0;
+        const auto offset=vertices[l.vertex].local[cut];
+        return offset==absent?0:m.lmStates[l.lmState+offset];
+    }
+    void LmPlan::extend(SearchWorkspace& m,const Label& previous,Label& next) const {
+        // insert/retain consumes this trial before the next extension. Reuse
+        // only the tail after the last committed label, even after a rejection.
+        const auto& last=m.labels.back();
+        const auto& target=vertices[next.vertex];
+        next.lmState=last.lmState+vertices[last.vertex].initial.size();
+        next.lmBegin=last.lmBegin+last.lmCount;
+        const auto width=target.initial.size();
+        if(width>m.lmStates.max_size()-next.lmState || width>m.lmActive.max_size()-next.lmBegin)
+            throw Interrupted{PricingStatus::ResourceLimit,"lm residue storage limit"};
+        m.lmStates.resize(next.lmState+width);
+        m.lmActive.resize(next.lmBegin);
+        if(!width)return;
+        auto* out=m.lmStates.data()+next.lmState;
+        std::copy(target.initial.begin(),target.initial.end(),out);
+        for(std::size_t i=0;i<previous.lmCount;++i) {
+            const auto c=m.lmActive[previous.lmBegin+i];
+            const auto offset=target.local[c];
+            if(offset==absent || !retains(c,previous.vertex,next.vertex))continue;
+            const int add=out[offset];
+            int sum=add+residue(m,previous,c);
+            if(sum>=rules[c].denominator) {
+                sum-=rules[c].denominator;
+                next.rc=checked(next.rc+rules[c].penalty);
+            }
+            out[offset]=static_cast<unsigned char>(sum);
+            if(!add)m.lmActive.push_back(c); // Positive incoming residue, no new multiplier.
+        }
+        // Seeded slots include both restarts and retained arcs. A carry to
+        // exactly zero must not reseed or leave an entry in the active list.
+        for(auto c:target.seeds)if(out[target.local[c]])m.lmActive.push_back(c);
+        next.lmCount=static_cast<Slot>(m.lmActive.size()-next.lmBegin);
+    }
+    bool LmPlan::dominates(const SearchWorkspace& m,const Label& a,const Label& b) const {
+        double value=a.rc;
+        const auto& local=vertices[a.vertex].local; // Same endpoint already checked.
+        for(std::size_t i=0;i<a.lmCount;++i) {
+            const auto c=m.lmActive[a.lmBegin+i],offset=local[c];
+            if(!b.lmCount || m.lmStates[a.lmState+offset]>m.lmStates[b.lmState+offset]) {
+                value=checked(value+rules[c].penalty);
+                if(value>b.rc)return false;
+            }
+        }
+        return true;
+    }
+    bool LmPlan::concatenate(double& rc,double cutoff,const SearchWorkspace& front,const Label& a,
+                             const SearchWorkspace& back,const Label& b) const {
+        const bool shorter=a.lmCount<b.lmCount;
+        const auto& l=shorter?a:b;
+        const auto& active=shorter?front.lmActive:back.lmActive;
+        for(std::size_t i=0;i<l.lmCount;++i) {
+            const auto c=active[l.lmBegin+i];
+            if(!retains(c,a.vertex,b.vertex))continue;
+            if(residue(front,a,c)+residue(back,b,c)>=rules[c].denominator) {
+                rc=checked(rc+rules[c].penalty);
+                if(rc>cutoff)return false; // Every remaining carry is nonnegative.
+            }
+        }
+        return true;
     }
     bool Work::rfAllowed(const routeOptLong& visited,bool finishing) const {
         auto seen=[&](int i){return i==-1 || (i>=0 && visited.test(i));};
@@ -284,36 +367,9 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         next.cost=checked(previous.cost+length);
         next.rc=checked(checked(previous.rc+weight*length)-customerDual(j)-branchDual(previous.vertex,j));
         if(data.cuts)next.rc=checked(next.rc-cutDual(previous.vertex,j));
-        if(!lmPenalties.empty()) {
-            const auto width=lmPenalties.size(),row=labels.size();
-            if(row>=workspace.lmStates.max_size()/width)
-                throw Interrupted{PricingStatus::ResourceLimit,"lm residue storage limit"};
-            workspace.lmStates.resize((row+1)*width);
-            auto first=workspace.lmStates.begin()+row*width;
-            std::fill(first,first+width,0); // Leaving M resets residue, not accumulated rc.
-            for(const auto& visit:lmVisits.at(j)) {
-                const auto old=residue(previous,visit.cut);
-                const int sum=int(old)+visit.multiplier,denominator=lmDenominators[visit.cut];
-                const bool carry=sum>=denominator; // Each default numerator is < denominator.
-                first[visit.cut]=static_cast<unsigned char>(sum-(carry?denominator:0));
-                if(carry)next.rc=checked(next.rc+lmPenalties[visit.cut]);
-            }
-            if(!lmArcVisits.empty())for(const auto& visit:lmArcVisits.at(j)) {
-                // Reset BEFORE adding the target multiplier. In particular,
-                // a C-to-C connection is not implicitly a memory edge.
-                const int old=lmArcRetains(visit.cut,previous.vertex,j)?int(residue(previous,visit.cut)):0;
-                const int sum=old+visit.multiplier,denominator=lmDenominators[visit.cut];
-                const bool carry=sum>=denominator;
-                first[visit.cut]=static_cast<unsigned char>(sum-(carry?denominator:0));
-                if(carry)next.rc=checked(next.rc+lmPenalties[visit.cut]);
-            }
-            next.lmState=row; // insert() consumes the trial row before the next extension.
-        }
+        if(!costs.rank1.rules.empty())costs.rank1.extend(workspace,previous,next);
         next.visited=visited;next.predecessor=parent;
         return next;
-    }
-    unsigned char Work::residue(const Label& l,std::size_t cut) const {
-        return l.lmState==NO_LABEL?0:workspace.lmStates.at(l.lmState*lmPenalties.size()+cut);
     }
     bool Work::dominates(const Label& a,const Label& b) {
         budget.checkDominance();++stats.dominanceChecks;
@@ -331,11 +387,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             }
             if((a.visited & ~b.visited).any()
                 || (hasRfMemory && (a.visited & rfMask)!=(b.visited & rfMask)))return false;
-            double compensated=a.rc;
-            for(std::size_t c=0;c<lmPenalties.size();++c) {
-                if(residue(a,c)>residue(b,c))compensated=checked(compensated+lmPenalties[c]);
-                if(compensated>b.rc)return false;
-            }
+            if(a.lmCount && !costs.rank1.dominates(workspace,a,b))return false;
             if(visitLimitCertified && a.visits>b.visits)++stats.forwardReverseVisitDominations;
             return true;
         }
@@ -354,33 +406,12 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             if(otherRetainedLabels>=limit || labels.size()>=limit-otherRetainedLabels)throw HeuristicQuotaReached{};
         }
         const auto id=labels.size();
-        if(!lmPenalties.empty() && l.lmState==NO_LABEL) {
-            if(id>=workspace.lmStates.max_size()/lmPenalties.size())
-                throw Interrupted{PricingStatus::ResourceLimit,"lm residue storage limit"};
-            workspace.lmStates.resize((id+1)*lmPenalties.size(),0);
-            l.lmState=id;
-        }
         labels.push_back(std::move(l));++stats.generatedLabels;
         stats.peakRetainedLabels=std::max(stats.peakRetainedLabels,labels.size()+otherRetainedLabels);
         return id;
     }
     std::optional<std::size_t> Work::insert(std::vector<std::size_t>& list,Label next) {
-        for(auto id:list)if(labels[id].active && dominates(labels[id],next))return {};
-        if(budget.options.level!=PricingLevel::Exact) {
-            // A soft stop must leave the old partial search usable. Neither a
-            // dominance scan nor retain() may invalidate old records before the
-            // replacement has been committed successfully.
-            std::vector<std::size_t> replaced;
-            for(auto id:list)if(labels[id].active && dominates(next,labels[id]))replaced.push_back(id);
-            const auto id=retain(std::move(next));
-            for(auto old:replaced)labels[old].active=false;
-            list.erase(std::remove_if(list.begin(),list.end(),[&](auto old){return !labels[old].active;}),list.end());
-            list.push_back(id);return id;
-        }
-        // Do not destroy predecessors: descendants and the best route use stable IDs.
-        for(auto id:list)if(labels[id].active && dominates(next,labels[id]))labels[id].active=false;
-        list.erase(std::remove_if(list.begin(),list.end(),[&](auto id){return !labels[id].active;}),list.end());
-        const auto id=retain(std::move(next));list.push_back(id);return id;
+        return insertUndominated(*this,workspace,list,std::move(next));
     }
     void Work::complete(std::size_t id) {
         budget.checkSearch();
