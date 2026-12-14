@@ -117,6 +117,23 @@ constexpr BranchStrategy strategies[]{BranchStrategy::RyanFoster,BranchStrategy:
     BranchStrategy::StartUndirectedEdge,BranchStrategy::AggregatedDirectedArc,BranchStrategy::AggregatedUndirectedEdge};
 constexpr PricingBackend backends[]{PricingBackend::PlainLabeling,PricingBackend::BucketGraph};
 void limits() {
+    // Proof is for variable route distance, not the total after adding an
+    // arbitrary committed distance. Never advance a nearly exact tenth.
+    {
+        auto s=sample();s.fixedCostAfterTau=7.035;
+        RootCgBound b;b.stageId=s.stageId;b.phase=RmpPhase::Cost;
+        b.lowerBound=932.0689;b.totalLowerBound=b.lowerBound+s.fixedCostAfterTau;
+        const auto integer=b.integerRouteLowerBound(s);
+        check(integer>932.099999 && integer<=932.1 && b.lowerBound==932.0689,"lost the decimal integer bound or changed LP evidence");
+        b.lowerBound=std::nextafter(932.,933.);
+        check(b.integerRouteLowerBound(s)<932.000001,"nextafter noise advanced a grid step");
+        b.lowerBound=931.99999;
+        check(b.integerRouteLowerBound(s)<=932.,"jumped over a feasible tenth");
+        b.phase=RmpPhase::Feasibility;b.lowerBound=.005;
+        check(b.integerRouteLowerBound(s)==b.lowerBound,"Phase-I objective rounded as distance");
+        b.phase=RmpPhase::Cost;b.lowerBound=1e15;
+        check(b.integerRouteLowerBound(s)==b.lowerBound,"unsafe distance magnitude rounded");
+    }
     const auto s=sample();const auto all=enumerateStage(s);const auto mip=solveFullMip(all);
     check(mip.solution.status==SolveStatus::Optimal&&mip.routeCost,"MIP oracle incomplete");close(*mip.routeCost,40);
     for(auto backend:backends) {
@@ -124,7 +141,21 @@ void limits() {
         auto root=DVRP_RootCgController{}.solve(s,cgOptions);
         check(root.status==RootCgStatus::IterationLimit&&root.incumbent,"CG iteration cutoff lost early witness");
         close(root.incumbent->routeCost,60);audit(all,*root.incumbent);
-        check(!root.retainedLowerBound&&root.snapshot&&!root.snapshot->bound,"raw RMP cost became a lower bound");
+        // The second LP has cost 60; exact pricing finds a pair with rc -20.
+        // The corrected bound is 60+3*(-20) (less rounding guards), not 60.
+        check(root.snapshot&&root.snapshot->bound&&root.retainedLowerBound&&
+              root.iterations.back().addedColumns>0,"missing full-pricing evidence on the last allowed LP");
+        const auto& priced=*root.snapshot->bound;
+        close(priced.rmpObjective,60);close(priced.minimumReducedCost,-20);
+        close(priced.lowerBound,0);close(*root.retainedLowerBound,0);
+        check(priced.stamp==root.snapshot->lp.stamp&&priced.phase==RmpPhase::Cost&&
+              priced.lowerBound<=*mip.routeCost,"raw RMP cost became a lower bound");
+        auto onlyLight=cgOptions;onlyLight.useHeuristicPricing=true;
+        auto unpriced=DVRP_RootCgController{}.solve(s,onlyLight);
+        check(unpriced.status==RootCgStatus::IterationLimit&&unpriced.incumbent&&unpriced.snapshot&&
+              !unpriced.retainedLowerBound&&!unpriced.snapshot->bound&&
+              unpriced.iterations.back().pricingLevel==PricingLevel::Light,
+              "heuristic RMP was treated as an exact lower bound");
         check(root.firstIntegerSeconds&&*root.firstIntegerSeconds>=0&&*root.firstIntegerSeconds<=root.seconds,"missing CG witness timestamp");
         cgOptions.maxIterations=1;const auto phaseOne=DVRP_RootCgController{}.solve(s,cgOptions);
         check(phaseOne.status==RootCgStatus::IterationLimit&&!phaseOne.incumbent&&!phaseOne.firstIntegerSeconds,
@@ -140,6 +171,12 @@ void limits() {
             close(*r.upperBound,60);close(*r.lowerBound,0);audit(all,*r.incumbent);
             check(r.remainingNodes==1&&r.stoppedNode,"unfinished active partition dropped");
             check(r.firstIncumbentSeconds&&*r.firstIncumbentSeconds<=r.seconds,"interrupted BP lost witness time");
+            check(r.nodes.size()==1 && r.nodes.front().upperChanges.size()==1,
+                  "verified intermediate UB missing or published twice");
+            const auto& point=r.nodes.front().upperChanges.front();
+            check(point.seconds>=0. && point.seconds<=r.seconds && point.source=="cg_session",
+                  "interrupted BP lost the discovery source");
+            close(point.routeCost,*r.upperBound);
             check(r.cgIntegerImprovements>0,"interrupted CG improvement count lost");
             check(toStageSolution(r).status!=SolveStatus::Optimal,"interruption became executable optimal solution");
             if(stop==2)check(toStageSolution(r).status==SolveStatus::TimeLimitWithSolution,"timeout witness incorrectly mapped");
@@ -153,6 +190,7 @@ void limits() {
         auto impossible=s;impossible.customers[0].dueDate=5;o.maxNodes=100;
         auto no=DVRP_BpController{}.solve(impossible,o);
         check(no.status==BpStatus::Infeasible&&!no.incumbent&&!no.firstIncumbentSeconds,"incumbent leaked into a fresh session");
+        for(const auto& v:no.nodes)check(v.upperChanges.empty(),"UB history leaked across stages");
         std::vector<std::vector<double>> input{{0,0,0,0,0,100,0,0},{1,10,0,1,0,90,0,0},
             {2,10,0,1,0,90,0,0},{3,10,0,1,0,90,0,0}};
         BpOptions timed(BranchStrategy::StartDirectedArc,backend);timed.nodeCg.useHeuristicPricing=false;
@@ -166,6 +204,36 @@ void limits() {
     }
 }
 void fractional() {
+    // Three 0.2 singletons and three 0.3 pairs: LP=0.45, IP=0.5.
+    // Batch size one first exposes an integral pair+singleton. No given UB.
+    {
+        auto g=sample();g.fixedCostAfterTau=7.035;
+        g.customers[0].location={.11,0.};
+        g.customers[1].location={-.055,.095};
+        g.customers[2].location={-.055,-.095};
+        const auto all=enumerateStage(g);
+        const auto full=solveFullLp(all);const auto mip=solveFullMip(all);
+        check(full.routeCost&&mip.routeCost,"missing decimal-grid oracle");
+        close(*full.routeCost,.45);close(*mip.routeCost,.5);
+        for(auto backend:backends) {
+            RootCgOptions options(backend);options.pricing.maxNegativeRoutesPerStart=1;
+            options.routeoptSchedule=true;
+            const auto priced=DVRP_RootCgController{}.solve(g,options);
+            check(priced.status==RootCgStatus::IntegerGapClosed && priced.incumbent&&
+                  priced.snapshot&&priced.snapshot->bound&&priced.retainedLowerBound&&priced.pruningUpperBound,
+                  "decimal route bound did not close the remaining integer gap: "+priced.message);
+            audit(all,*priced.incumbent);
+            close(priced.snapshot->bound->lowerBound,*full.routeCost);
+            close(*priced.retainedLowerBound,*mip.routeCost);
+            close(*priced.pruningUpperBound,*mip.routeCost);
+            close(priced.incumbent->totalPlannedCost,7.535);
+            options.routeoptSchedule=false;
+            const auto plain=DVRP_RootCgController{}.solve(g,options);
+            check(plain.status==RootCgStatus::LpConverged&&plain.retainedLowerBound,
+                  "non-aligned LP closure changed");
+            close(*plain.retainedLowerBound,*full.routeCost);
+        }
+    }
     auto s=sample();const auto all=enumerateStage(s);const auto lp=solveFullLp(all);const auto mip=solveFullMip(all);
     check(lp.status==LpReferenceStatus::Optimal&&lp.routeCost&&mip.routeCost,"oracle incomplete");
     close(*lp.routeCost,30);close(*mip.routeCost,40);
@@ -180,8 +248,17 @@ void fractional() {
         check(std::any_of(r.iterations.begin(),r.iterations.end(),[](const auto& i){return i.integerImproved&&i.integerRouteCost.has_value();}),"mid-iteration witness unreported");
         check(r.retainedLowerBound&&*r.retainedLowerBound<=30,"RMP witness contaminated bound");
         o.cuts.mode=CutMode::Both;o.cuts.scope=CutScope::EveryNode;
+        auto updated=DVRP_RootCgController{}.solve(s,{0,BranchStrategy::StartDirectedArc,{}},o);
+        check(updated.status==RootCgStatus::LpConverged&&updated.incumbent&&updated.snapshot&&
+              updated.snapshot->bound&&updated.lpReuse.domainUpdates>0&&!updated.lpReuse.domainFallbacks&&
+              updated.snapshot->bound->stamp==updated.snapshot->lp.stamp&&
+              updated.snapshot->bound->cuts==updated.cuts,"missing repricing after in-place cut update");
+        audit(all,*updated.incumbent);close(updated.incumbent->routeCost,40);
+        o.inPlaceDomainUpdates=false;
         auto cut=DVRP_RootCgController{}.solve(s,{0,BranchStrategy::StartDirectedArc,{}},o);
-        check(cut.status==RootCgStatus::LpConverged&&cut.incumbent,r.message);audit(all,*cut.incumbent);
+        check(cut.status==RootCgStatus::LpConverged&&cut.incumbent&&cut.snapshot&&cut.snapshot->bound,cut.message);
+        close(cut.snapshot->bound->rmpObjective,updated.snapshot->bound->rmpObjective);
+        audit(all,*cut.incumbent);
         check(cut.cutStatistics.rounds>0,"fixture did not rebuild for cuts");
         check(std::count_if(cut.iterations.begin(),cut.iterations.end(),[](const auto& i){return i.phase==RmpPhase::Feasibility;})>=2,"cut model was not rebuilt");
         close(cut.incumbent->routeCost,40);

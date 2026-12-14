@@ -1,16 +1,22 @@
 # DVRP夜间静态瓶颈批测工具
 
-> 状态：实现中（工具可用，完整回归未完成）
+> 状态：已完成（rev10 工具的 Python 回归已通过，批次成绩见结果目录）
 >
-> 最后更新：2026-12-12
+> 最后更新：2026-12-14
 
 **各轮性能报告统一放在[结果目录](../结果/README.md)，当前静态筛查见[性能测试汇总](../结果/DVRP性能测试汇总.md)。** 各轮内容分别保留，不强制合并。本文件只说明工具、命令、证据和停止规则，不逐轮复制结果表或维护“下一次跑什么”的计划。
 
 ## 1. 测试范围与默认配置
 
+报告的“根节点与整树进度”按实例给出访问/求解节点、根和全树正式定价次数、根连续证据和整数提案。逐次记录见 `summary.json` 的 `rootProgress`、`nodeProgress`、`rootCuts`、`rootWork` 和 `upperProgress`，口径见[进度导读](DVRP定价主链对齐实现与导读.md#从节点入口到阶段报告)。共载时需同时检查这些量，不能只凭用时判断算法变快。
+
+`ROOT_WORK` 区分首次、ng、割后和其他原因的正式定价。`UB_PROGRESS` 记录通过核验的阶段路线成本和发现来源。`BP_PROGRESS` 把分支试探和枚举单列。`ROOT_PROGRESS` 的 `ng_decision` 只出现在相应决策处，`ng_pass_seconds` 与 `ng_reference_seconds` 可对照实际工作时间和当次采用的参考时间。
+
+夜测清单版本为 `schema=5`，与求解器的 `profile_revision=10` 是两种标识。`BP_PROGRESS` 里的 `seed_before/seed_after` 记录分支试探初始池筛列，`support_labels/support_reused` 记录枚举辅助表及其中借用的数量。`enum_status=Complete` 才有完整池；`enum_solver_seconds` 已包含在 `enum_final_seconds` 内。旧版结果可保留分析，不与新版续跑混用。
+
 入口为 `packages_dvrp/application/dvrp/test/benchmark/run_dvrp_overnight.py`。测试完整100客户静态阶段：全部时间0公开、无外部起点、CPLEX、单线程、no-u，不测试动态多起点性能，也不运行原版RouteOpt。
 
-current沿用aligned rev7、桶图/双向、ng8、单资源、软盒、K5、EXACT1000、ng自适应、枚举、池MIP关闭和现有割调度；实际生效项以CONFIG为准，不称为原版全部加速都已开启。默认55例（不含R208）并为六代表追加core/plain，共67次；显式all56＋no-controls为完整56例current，包括R208。
+不加 `--routeopt-policy` 的 current 使用 aligned rev10、桶图/双向、ng8、单资源、软盒、K5、EXACT1000、ng自适应、枚举、池MIP关闭和现有割调度；实际生效项以CONFIG为准，不称为原版全部加速都已开启。默认55例（不含R208）并为六代表追加core/plain，共67次；显式all56＋no-controls为完整56例current，包括R208。
 
 core是同源码16列/前向启发式并关闭ng自适应、枚举、池MIP的组合；plain只切为普通标签。它们不是旧提交，也不是单因素固定dual消融。
 
@@ -18,14 +24,22 @@ core是同源码16列/前向启发式并关闭ng自适应、枚举、池MIP的�
 
 ### 对照资源和分支设置（可选，静态 Solomon）
 
+复现本轮正式对照的 **DVRP 侧**（56 个实例，外限 300 秒、程序内限 295 秒、单线程、CPU 0、6144 MiB、不用已知上界）：
+
+```powershell
+python -B packages_dvrp/application/dvrp/test/benchmark/run_dvrp_overnight.py --cases all56 --no-controls --seconds 300 --routeopt-policy
+```
+
+只核对代表实例时，任选下面一条：
+
 ```powershell
 python -B packages_dvrp/application/dvrp/test/benchmark/run_dvrp_overnight.py --cases c101,c201,c203,c104,c204,r101,r201,rc101,rc201 --no-controls --seconds 300 --routeopt-policy
 python -B packages_dvrp/application/dvrp/test/benchmark/run_dvrp_overnight.py --cases r211 --no-controls --seconds 1800 --routeopt-policy
 ```
 
-每条命令使用新批次。此选项只复现[代表实例实验](../结果/RouteOpt对齐迭代验证与速度结果.md)的 DVRP 参数，不重跑原版。按原版基准的 `family` 选择：C1/R1/RC1 检查两种资源并按容量切分，其余按时间切分且采用单资源松弛。两者均使用时间桶、聚合无向分支和非学习 BKF。输入文件名不进入生产选型。脚本在每例结束时核对 CONFIG；切换策略不能复用旧批次。
+每条命令使用新批次。此选项复现[性能模式实验](../结果/性能模式静态56例与RouteOpt同机对照.md)的 DVRP 侧策略。C1/R1/RC1 采用时间和容量双资源，按容量分界和分桶。其余按服务开始时刻分桶，采用时间单资源松弛。两类都用聚合无向分支和非学习 BKF。生产求解器只读取显式选项。核查器检查 `CONFIG` 中首轮总体 100 / 4、常规数 60 / 3 和最终保留 1 个候选。切换版本或策略后另建批次。
 
-仓库根目录执行完整56例、每例五分钟：
+历史对照：保留原 current 策略的完整 56 例，不带上面的分族和分支配置，**不复现本轮正式配对**：
 
 ```powershell
 python -B packages_dvrp/application/dvrp/test/benchmark/run_dvrp_overnight.py --cases all56 --no-controls --seconds 300

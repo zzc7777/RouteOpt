@@ -7,6 +7,7 @@
 
 #include "optimization_data.hpp"
 #include "branching.hpp"
+#include <array>
 #include <map>
 #include <memory>
 #include <optional>
@@ -14,6 +15,13 @@
 
 namespace RouteOpt::Application::DVRP {
     enum class RmpLpMethod { Configured, Barrier, Primal, Dual };
+    // No duals, LP stamp or node bound escape from a tentative branch.
+    struct RmpArcTrial {
+        bool attempted{};
+        double seconds{};
+        std::optional<double> objective;
+        std::vector<StageRoute> integralProposal;
+    };
     class RmpBasisSnapshot; // Opaque, immutable solver start; never an LP certificate.
     struct SolverResourceStatistics {
         std::size_t environmentsCreated{}, environmentsDestroyed{}, modelsCreated{}, modelsDestroyed{};
@@ -45,6 +53,7 @@ namespace RouteOpt::Application::DVRP {
         RmpLpResult solveLp();
         RmpLpResult solveLp(double timeLimitSeconds, RmpLpMethod method=RmpLpMethod::Configured);
         void enterCostPhase(); // Requires the controller's own current zero-artificial result.
+        std::array<RmpArcTrial,2> testNgArcPair(const DirectedArc&,double seconds,double perSideSeconds);
         void setSoftBox(const RmpDuals& center,double delta,double gamma);
         void shrinkSoftBox(); // Divide applied radii by 10 without changing the applied center.
         void clearSoftBox(); // Remove perturbations; next LP is the original RMP.

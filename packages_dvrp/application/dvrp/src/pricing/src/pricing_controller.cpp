@@ -14,6 +14,7 @@
 #include <cmath>
 #include <set>
 #include <stdexcept>
+#include <utility>
 
 namespace RouteOpt::Application::DVRP {
     using namespace PricingDetail;
@@ -71,26 +72,81 @@ namespace RouteOpt::Application::DVRP {
         std::optional<BucketGraph> graph;
         std::size_t graphBucketCount{};
         BidirectionalWorkspace bidirectional;
+        std::optional<RmpDuals> donor;
+        double donorSplit{};
         Impl(std::shared_ptr<const StageData> s,const BranchContext& c):data(std::move(s),c){}
     };
+    bool PricingDetail::ClosedHalves::take(DVRP_PricingController& price,const PreparedStage& stage,
+                                           const RmpDuals& d,std::size_t cap,SearchWorkspace& front,
+                                           SearchWorkspace& back,double& split) {
+        auto& state=*price.impl_;
+        auto loan=std::exchange(state.donor,std::nullopt);
+        if(!loan || state.data.shared!=stage.shared || state.data.ng!=stage.ng ||
+           state.data.cuts!=stage.cuts || state.data.context!=stage.context)return false;
+        const auto& old=*loan;
+        if(old.stageId!=d.stageId || old.modelRevision!=d.modelRevision || old.stamp!=d.stamp ||
+           old.phase!=d.phase || old.heuristicOnly!=d.heuristicOnly || old.context!=d.context ||
+           old.ng!=d.ng || old.cuts!=d.cuts || old.relaxCapacity!=d.relaxCapacity ||
+           old.customers!=d.customers || old.externalStarts!=d.externalStarts ||
+           old.capacityDuals!=d.capacityDuals || old.branches!=d.branches || old.cutDuals!=d.cutDuals)return false;
+        auto& a=state.workspace;auto& b=state.bidirectional.backward;
+        if(a.labels.empty() || b.labels.empty() || a.labels.size()>cap ||
+           b.labels.size()>cap-a.labels.size())return false;
+        auto transfer=[](SearchWorkspace& lhs,SearchWorkspace& rhs) {
+            lhs.labels.swap(rhs.labels);lhs.lmStates.swap(rhs.lmStates);lhs.lmActive.swap(rhs.lmActive);
+        };
+        transfer(front,a);transfer(back,b);split=state.donorSplit;
+        return true;
+    }
+    void PricingDetail::ReplayAccess::restoreSlots(DVRP_PricingController& controller,
+                                                    std::map<int,std::size_t> slots) {
+        auto& state=*controller.impl_;
+        const auto dim=state.data.stage.customers.size()+1;
+        const auto limit=std::max<std::size_t>(16,8*dim*dim);
+        for(const auto& [key,n]:slots) {
+            if(!state.data.shared->sourceDistances.count(key)||!n||n>limit)
+                throw std::invalid_argument("invalid replay frontier slots");
+        }
+        state.bidirectional.frontierSlots=std::move(slots);
+    }
     DVRP_PricingController::DVRP_PricingController(const StageProblem& s):DVRP_PricingController(s,BranchContext{}){}
     DVRP_PricingController::DVRP_PricingController(const StageProblem& s,const BranchContext& c)
         :DVRP_PricingController(std::make_shared<const StageData>(s),c){}
     DVRP_PricingController::DVRP_PricingController(std::shared_ptr<const StageData> s,const BranchContext& c)
         :impl_(std::make_unique<Impl>(std::move(s),c)){}
     void DVRP_PricingController::bindNg(std::shared_ptr<const NgState> state) {
+        impl_->donor.reset();
         if(state)validateNgState(*state,*impl_->data.shared);
         impl_->data.ng=std::move(state);
     }
     void DVRP_PricingController::bindCuts(std::shared_ptr<const CutState> state) {
+        impl_->donor.reset();
         if(state)validateCutState(*state,*impl_->data.shared);
         impl_->data.cuts=std::move(state);
     }
     void DVRP_PricingController::bindContext(const BranchContext& c) {
+        impl_->donor.reset();
         impl_->data.context=normalizeBranches(impl_->data.stage,c);
+    }
+    void DVRP_PricingController::copyProbeTraversal(const DVRP_PricingController& parent) {
+        impl_->donor.reset();
+        if(this==&parent || impl_->data.shared!=parent.impl_->data.shared)
+            throw std::invalid_argument("branch probe requires another controller for the same stage");
+        const auto& current=parent.impl_->bidirectional;
+        auto& probe=impl_->bidirectional;
+        probe.frontierSlots=current.frontierSlots;
+        probe.opposingSeedsReady=current.opposingSeedsReady;
+        probe.hasBalance=current.hasBalance;
+        probe.balancedFraction=current.balancedFraction;
+        probe.configuredFraction=current.configuredFraction;
+        probe.configuredSplitResource=current.configuredSplitResource;
+        probe.alignedBalance=current.alignedBalance;
+        probe.adjustment=current.adjustment;
+        probe.lastDirection=current.lastDirection;
     }
     DVRP_PricingController::~DVRP_PricingController()=default;
     PricingResult DVRP_PricingController::price(const RmpDuals& d,const PricingOptions& o) const {
+        impl_->donor.reset();
         const auto began=Clock::now();
         PricingResult r;r.stageId=impl_->data.stage.stageId;r.modelRevision=d.modelRevision;r.phase=d.phase;r.backend=o.backend;
         r.context=impl_->data.context;r.level=o.level;r.stamp=d.stamp;r.cuts=impl_->data.cuts;
@@ -111,6 +167,9 @@ namespace RouteOpt::Application::DVRP {
                 require(std::isfinite(o.meetingFraction)&&o.meetingFraction>=0&&o.meetingFraction<=1,"invalid bidirectional meeting fraction");
             }
             require(std::isfinite(o.timeLimitSeconds) && o.timeLimitSeconds>=0,"invalid time limit");
+            require(!o.cutDirectionSeconds || (std::isfinite(*o.cutDirectionSeconds) && *o.cutDirectionSeconds>=0 &&
+                o.level==PricingLevel::Exact && o.direction==PricingDirection::Bidirectional &&
+                o.backend==PricingBackend::BucketGraph),"invalid directional cut trial");
             require(o.backend!=PricingBackend::BucketGraph || o.bucketCount>0,"bucketCount must be positive");
             require(o.maxNegativeRoutesPerStart>0,"negative route batch size must be positive");
             require(!o.incumbentRouteCost || (std::isfinite(*o.incumbentRouteCost)&&*o.incumbentRouteCost>=0),"invalid arc-filter upper bound");
@@ -157,7 +216,7 @@ namespace RouteOpt::Application::DVRP {
                 if(o.backend==PricingBackend::PlainLabeling)runPlain(w);
                 else {
                     const BucketGraph* graph=nullptr;std::optional<BucketGraph> fresh;
-                    if(o.cacheBucketGraph && impl_->graph && impl_->graphBucketCount==o.bucketCount) {
+                    if(o.cacheBucketGraph && impl_->graph && impl_->graph->axis==BucketAxis::Completion && impl_->graphBucketCount==o.bucketCount) {
                         const auto& g=*impl_->graph;
                         if(g.buckets.size()>o.maxGraphNodes || g.adjacencyEntries>o.maxGraphArcs)
                             throw Interrupted{PricingStatus::ResourceLimit,"cached graph exceeds current budget"};
@@ -192,14 +251,22 @@ namespace RouteOpt::Application::DVRP {
                 std::optional<BucketGraph> freshForward,freshBackward;
                 const BucketGraph* forward=nullptr;const BucketGraph* backward=nullptr;
                 if(o.backend==PricingBackend::BucketGraph) {
-                    const bool forwardHit=o.cacheBucketGraph && impl_->graph && impl_->graphBucketCount==o.bucketCount;
-                    const bool backwardHit=o.cacheBucketGraph && bi.graph && bi.bucketCount==o.bucketCount;
+                    // Safe-arc filters consume the original completion-time bins.
+                    const auto axis=!o.routeoptSupply || o.safeArcs.enabled?BucketAxis::Completion:
+                        o.splitResource==BidirectionalSplitResource::Capacity?BucketAxis::Capacity:BucketAxis::ServiceStart;
+                    // Order is part of the topology even if the arcs are unchanged.
+                    const auto topology=axis!=BucketAxis::Completion && o.orderByBucketArcs
+                        ?BucketOrder::RetainedArcs:BucketOrder::Current;
+                    const bool forwardHit=o.cacheBucketGraph && impl_->graph && impl_->graphBucketCount==o.bucketCount &&
+                        impl_->graph->axis==axis && impl_->graph->topology==topology;
+                    const bool backwardHit=o.cacheBucketGraph && bi.graph && bi.bucketCount==o.bucketCount &&
+                        bi.graph->axis==axis && bi.graph->topology==topology;
                     if(forwardHit)forward=&*impl_->graph;
-                    else {freshForward=buildBucketGraph(rules);forward=&*freshForward;++r.statistics.graphBuilds;}
+                    else {freshForward=buildBucketGraph(rules,false,0,0,axis,topology);forward=&*freshForward;++r.statistics.graphBuilds;}
                     if(forward->buckets.size()>o.maxGraphNodes || forward->adjacencyEntries>o.maxGraphArcs)
                         throw Interrupted{PricingStatus::ResourceLimit,"bidirectional cached forward graph exceeds budget"};
                     if(backwardHit)backward=&*bi.graph;
-                    else {freshBackward=buildBucketGraph(rules,true,forward->buckets.size(),forward->adjacencyEntries);backward=&*freshBackward;++r.statistics.graphBuilds;}
+                    else {freshBackward=buildBucketGraph(rules,true,forward->buckets.size(),forward->adjacencyEntries,axis,topology);backward=&*freshBackward;++r.statistics.graphBuilds;}
                     if(backward->buckets.size()>o.maxGraphNodes-forward->buckets.size()
                         || backward->adjacencyEntries>o.maxGraphArcs-forward->adjacencyEntries)
                         throw Interrupted{PricingStatus::ResourceLimit,"bidirectional cached graphs exceed combined budget"};
@@ -273,10 +340,15 @@ namespace RouteOpt::Application::DVRP {
                 bi.alignedBalance=o.routeoptSupply;
                 bi.hasBalance=true;
             }
+            if(r.status==PricingStatus::Complete && r.candidates.empty() &&
+               r.direction==PricingDirection::Bidirectional && ClosedHalves::eligible(data,d,o)) {
+                impl_->donor=d;impl_->donorSplit=r.statistics.meetingPoint;
+            }
         }catch(const HeuristicQuotaReached&){r.status=PricingStatus::HeuristicLimit;r.message="heuristic search quota; no pricing certificate";}
         catch(const Interrupted& e){r.status=e.status;r.message=e.message;}
         catch(const std::bad_alloc&){r.status=PricingStatus::ResourceLimit;r.message="pricing allocation failed";}
         catch(const std::exception& e){r.status=PricingStatus::Error;r.message=e.what();}
+        if(r.status!=PricingStatus::Complete || o.safeArcs.enabled)impl_->donor.reset();
         if(r.status!=PricingStatus::Complete && r.status!=PricingStatus::HeuristicFinished && r.status!=PricingStatus::HeuristicLimit){r.starts.clear();r.candidates.clear();}
         r.seconds=std::chrono::duration<double>(Clock::now()-began).count();
         return r;

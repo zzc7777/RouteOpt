@@ -367,6 +367,11 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
             memorySize(a.definition)!=memorySize(b.definition)?memorySize(a.definition)<memorySize(b.definition):
             a.definition.customers!=b.definition.customers?a.definition.customers<b.definition.customers:key(a.definition)<key(b.definition);};
         std::vector<LmSrcCandidate> pool;
+        // rank1_cuts_selector.cpp ranks full coefficients on the filtered,
+        // sorted solution, not the signed violation of the actual lm row.
+        // That violation remains the admission test and the reported value.
+        std::vector<std::pair<double,std::size_t>> order;
+        std::vector<int> weights(aligned?static_cast<std::size_t>(n)+1:0);
         std::vector<int> visits(columns.size(),0);
         std::vector<std::size_t> touched;
         const bool balanced=!aligned && o.balancedSelection && o.maxBaseSize>3;
@@ -374,14 +379,16 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
             Elapsed timing{result.statistics.selectionSeconds};
             ++result.statistics.selections;
             if(aligned) {
-                std::sort(pool.begin(),pool.end(),[&](const auto& a,const auto& b){work.check();return less(a,b);});
-                if(pool.size()>o.maxCandidates)pool.resize(o.maxCandidates);
+                std::sort(order.begin(),order.end(),[&](const auto& a,const auto& b){work.check();return a.first>b.first;});
+                if(order.size()>o.maxCandidates)order.resize(o.maxCandidates);
             }
             std::vector<LmSrcCandidate> chosen;std::size_t active=old.size();
             std::vector<bool> selected(pool.size(),false);
             auto vertexStates=oldVertexStates;
             auto take=[&](int family,std::size_t quota){std::size_t taken=0;
-                for(std::size_t i=0;i<pool.size() && taken<quota && chosen.size()<o.maxUpdates;++i){work.check();
+                const auto count=aligned?order.size():pool.size();
+                for(std::size_t rank=0;rank<count && taken<quota && chosen.size()<o.maxUpdates;++rank){work.check();
+                    const auto i=aligned?order[rank].second:rank;
                     const auto& c=pool[i];if(selected[i] || (family>=0 && int(c.definition.customers.size()>3)!=family))continue;
                     if(!c.definition.id && active>=o.maxActiveCuts){++result.statistics.activeQuotaRejected;continue;}
                     if(o.maxStatesPerCustomer) {
@@ -406,13 +413,25 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
                 } else {take(0,available/2+available%2);take(1,available/2);}
             }
             if(!balanced || !o.smallFamilyUpdates)take(-1,o.maxUpdates);
-            std::sort(chosen.begin(),chosen.end(),[&](const auto& a,const auto& b){work.check();return less(a,b);});
+            if(!aligned)std::sort(chosen.begin(),chosen.end(),[&](const auto& a,const auto& b){work.check();return less(a,b);});
             work.check();result.candidates.swap(chosen);
         };
         auto checkpoint=[&](LmSrcCandidate candidate) {
             // The aligned search already limits each family BEFORE memory construction.
             // Publish the first safe checkpoint, then select the batch once at the end.
             if(aligned) {
+                const auto& cut=candidate.definition;
+                for(int j:cut.customers)weights[j]=multiplier(cut,j);
+                double score=0.;
+                for(const auto& col:support) {
+                    work.check();
+                    long long numerator=0;
+                    for(int j:col.customers)numerator+=weights[j];
+                    score+=static_cast<double>(numerator/cut.denominator)*col.weight;
+                }
+                for(int j:cut.customers)weights[j]=0;
+                require(std::isfinite(score),"nonfinite rank-1 selection score");
+                order.emplace_back(score-cut.rhs,pool.size());
                 pool.push_back(std::move(candidate));
                 if(pool.size()==1)publish();
                 return;
@@ -547,7 +566,7 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
             for(auto& group:small) {
                 if(group.empty())continue;
                 const std::size_t limit=group.front().definition.customers.size()==1?100:150;
-                std::sort(group.begin(),group.end(),[&](const auto& a,const auto& b){work.check();return less(a,b);});
+                std::sort(group.begin(),group.end(),[&](const auto& a,const auto& b){work.check();return a.violation>b.violation;});
                 if(group.size()>limit)group.resize(limit);
                 for(auto& entry:group) {
                     proposed.insert(key(entry.definition));

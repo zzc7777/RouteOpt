@@ -23,8 +23,8 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         sink.time=finite(w.data.stage.returnDepot.deadline+TOLERANCE);
         retain(sink);
     }
-    std::optional<Label> BackwardSearch::extend(std::size_t child,int j) {
-        w.budget.checkSearch();const auto& previous=labels.at(child);
+    std::optional<Label> BackwardSearch::extend(std::size_t child,int j,const CompletionGate* gate) {
+        w.budget.checkHotLoop();const auto& previous=labels.at(child);
         if(previous.visited.test(j) || (w.data.ng && previous.visits>=std::size_t(w.data.n())))return {};
         if(previous.pendingNext!=-1 && previous.pendingNext!=j)return {};
         if(w.bannedCustomers.test(j) || !w.arcAllowed(j,previous.vertex))return {};
@@ -38,11 +38,21 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         const double service=previous.vertex<=w.data.n()?w.data.stage.customers[previous.vertex-1].serviceTime:0.;
         const double time=std::min(finite(c.dueDate+TOLERANCE+c.serviceTime),finite(previous.time-service-length));
         const double load=finite(previous.load+c.demand);
-        if(time<meeting || time<c.readyTime+c.serviceTime || (!w.duals.relaxCapacity && load>capacity+TOLERANCE))return {};
+        // Use the same service-start split as forward. Compare completions
+        // directly to avoid cancellation at a crossing with long service.
+        const auto minCompletion=w.budget.options.routeoptSupply?meeting+c.serviceTime:meeting;
+        const bool seed=w.budget.options.routeoptSupply && child==0;
+        const double limit=seed?std::max(capacity,seedCapacity):capacity;
+        if((!seed && time<minCompletion) || time<c.readyTime+c.serviceTime ||
+           (!w.duals.relaxCapacity && load>limit+TOLERANCE))return {};
+        if(gate && !gate->accepts(false,memory,previous,j,time))return {};
         Label next;next.vertex=j;next.visits=previous.visits+1;next.pendingNext=pending;
         next.time=time;next.load=load;next.cost=finite(previous.cost+length);
-        next.rc=finite(finite(previous.rc+w.weight*length)-w.customerDual(j)-w.branchDual(j,previous.vertex));
-        if(w.data.cuts)next.rc=finite(next.rc-w.cutDual(j,previous.vertex));
+        if(!w.costs.arcPrices.empty())next.rc=finite(previous.rc+w.arcPrice(j,previous.vertex,length));
+        else {
+            next.rc=finite(finite(previous.rc+w.weight*length)-w.customerDual(j)-w.branchDual(j,previous.vertex));
+            if(w.data.cuts)next.rc=finite(next.rc-w.cutDual(j,previous.vertex));
+        }
         next.visited=previous.visited;
         if(w.data.ng)next.visited &= w.data.ng->neighborhoods.at(j);
         next.visited.set(j);next.predecessor=child;
@@ -52,8 +62,14 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         return next;
     }
     bool BackwardSearch::dominates(const Label& a,const Label& b) {
+        if(a.vertex==b.vertex && a.rc<=w.budget.dominanceLimit(b.rc))return dominanceCore(a,b);
         w.budget.checkDominance();++w.stats.dominanceChecks;
-        if(a.vertex!=b.vertex || a.pendingNext!=b.pendingNext || a.rc>b.rc)return false;
+        return false;
+    }
+    bool BackwardSearch::dominanceCore(const Label& a,const Label& b) {
+        assert(a.vertex==b.vertex && a.rc<=w.budget.dominanceLimit(b.rc));
+        w.budget.checkDominance();++w.stats.dominanceChecks;
+        if(a.pendingNext!=b.pendingNext)return false;
         if(w.budget.options.level==PricingLevel::Light)return true;
         if(a.time<b.time || (!w.duals.relaxCapacity && a.load>b.load))return false;
         if(w.budget.options.level==PricingLevel::Heavy)return true;
@@ -61,13 +77,13 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             if(visitLimitCertified)++w.stats.visitComparisonsSkipped;
             else if(a.visits>b.visits)return false;
         }
-        if((a.visited & ~b.visited).any())return false;
+        if(((a.visited & b.visited) ^ a.visited).any())return false;
         if(a.lmCount && !w.costs.rank1.dominates(memory,a,b))return false;
         if(visitLimitCertified && a.visits>b.visits)++w.stats.backwardReverseVisitDominations;
         return true;
     }
     std::size_t BackwardSearch::retain(Label l) {
-        w.budget.checkSearch();
+        w.budget.checkHotLoop();
         // Reserve the forward source record too; two directions share one quota.
         if(w.budget.options.maxLabels<=labels.size()+1)
             throw Interrupted{PricingStatus::ResourceLimit,"bidirectional retained label budget exceeded"};
@@ -79,7 +95,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         return id;
     }
     std::optional<std::size_t> BackwardSearch::insert(std::vector<std::size_t>& list,Label next) {
-        return insertUndominated(*this,memory,list,std::move(next));
+        return insertUndominated(*this,memory,w.budget,list,std::move(next));
     }
     void BackwardSearch::run(const BucketGraph* graph) {
         Timer all(w.stats.searchSeconds),direction(w.stats.backwardSeconds);
@@ -98,7 +114,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         for(auto& b:buckets){w.budget.check();b.labels.clear();b.pending.clear();b.cursor=0;b.minimumRc=b.prefixMinimumRc=INF;}
         auto at=[&](int i,std::size_t b)->Bucket& {return buckets.at(b*w.data.n()+i-1);};
         auto put=[&](Label next) {
-            auto& bucket=at(next.vertex,graph->bin(next.time));
+            auto& bucket=at(next.vertex,graph->backwardBin(next));
             if(auto id=insert(bucket.labels,std::move(next)))bucket.pending.push_back(*id);
         };
         labels[0].extended=true;++w.stats.extendedLabels;
@@ -112,21 +128,26 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                     for(int i:graph->order[b][c]) {
                         auto& bucket=at(i,b);
                         while(bucket.cursor<bucket.pending.size()) {
-                            w.budget.checkSearch();more=true;const auto id=bucket.pending[bucket.cursor++];
+                            w.budget.checkHotLoop();more=true;const auto id=bucket.pending[bucket.cursor++];
                             if(!labels[id].active || labels[id].extended)continue;
                             bool dominated=false;
+                            const double limit=w.budget.dominanceLimit(labels[id].rc);
                             for(std::size_t k=b+1;k<graph->lower.size() && !dominated;++k) {
                                 const auto& later=at(i,k);
-                                if(later.prefixMinimumRc>labels[id].rc){++w.stats.boundSkips;break;}
+                                if(later.prefixMinimumRc>limit){++w.stats.boundSkips;break;}
                                 for(auto other:later.labels) {
-                                    if(labels[other].rc>labels[id].rc)break;
-                                    if(labels[other].active && dominates(labels[other],labels[id])){dominated=true;break;}
+                                    if(labels[other].rc>limit)break;
+                                    if(labels[other].active && dominanceCore(labels[other],labels[id])){dominated=true;break;}
                                 }
                             }
-                            if(dominated){labels[id].active=false;++w.stats.crossBinDominated;continue;}
+                            if(dominated) {
+                                labels[id].extended=true;
+                                if(!w.budget.options.routeoptSupply)labels[id].active=false;
+                                ++w.stats.crossBinDominated;continue;
+                            }
                             labels[id].extended=true;++w.stats.extendedLabels;
                             for(int j:graph->at(i,b).bucketArcs)if(auto next=extend(id,j)) {
-                                const auto target=graph->bin(next->time);
+                                const auto target=graph->backwardBin(*next);
                                 if(target>b || (target==b && graph->componentRank[b][j]<c))
                                     throw std::runtime_error("backward extension entered finished bin/SCC");
                                 if(target<b)++w.stats.crossBinExtensions;
@@ -139,10 +160,16 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             for(int i=1;i<=w.data.n();++i) {
                 auto& bucket=at(i,b);auto& ids=bucket.labels;
                 ids.erase(std::remove_if(ids.begin(),ids.end(),[&](auto id){return !labels[id].active;}),ids.end());
-                std::sort(ids.begin(),ids.end(),[&](auto a,auto c){w.budget.check();return labels[a].rc==labels[c].rc?a<c:labels[a].rc<labels[c].rc;});
+                if(w.budget.options.routeoptSupply)sealAlignedBin(ids,labels,w.budget);
+                else std::sort(ids.begin(),ids.end(),[&](auto a,auto c) {
+                    w.budget.check();
+                    return labels[a].rc==labels[c].rc?a<c:labels[a].rc<labels[c].rc;
+                });
                 bucket.minimumRc=ids.empty()?INF:labels[ids.front()].rc;
                 bucket.prefixMinimumRc=b+1<graph->lower.size()?std::min(bucket.minimumRc,at(i,b+1).prefixMinimumRc):bucket.minimumRc;
             }
+            w.budget.finishBin();
+            if(w.budget.options.routeoptSupply)w.budget.checkSearch();
         }
     }
 }

@@ -70,6 +70,15 @@ class ConfigurationTests(unittest.TestCase):
             echo['branch_bkf']='false'
             n.check_echo(row,'current',cfg,case)
             self.assertTrue(row['errors'])
+            for field, limit in [('branch_lp_population', '100'), ('branch_heuristic_population', '4'),
+                                 ('branch_lp_candidates', '60'), ('branch_heuristic_candidates', '3'),
+                                 ('branch_exact_candidates', '1')]:
+                self.assertEqual(echo[field], limit)
+                wrong = dict(profile=dict(echo, branch_bkf='true'), errors=[])
+                wrong['profile'][field] = '0'
+                n.check_echo(wrong, 'current', cfg, case)
+                self.assertEqual(len(wrong['errors']), 1)
+                self.assertIn(field, wrong['errors'][0])
 
     def test_default_55_plus_12_unique_tasks(self):
         cfg = n.configuration(args())
@@ -202,12 +211,13 @@ class AuditTests(unittest.TestCase):
 
     def log(self):
         # Independent one-client feasible route: 0 -> (10,0) -> 0, cost 20.
-        profile = ('CONFIG schema=1 profile="aligned" profile_revision=7 rank1_search=adaptive solver="CPLEX" branching=arc pricing=bucket '
+        profile = ('CONFIG schema=1 profile="aligned" profile_revision=10 rank1_search=adaptive solver="CPLEX" branching=arc pricing=bucket '
                    'pricing_direction=bidirectional ng=true ng_initial_size=8 max_labels_per_start=4000000 '
                    'cut_mode=3 root_cuts=false cut_schedule=routeopt domain_updates=true search_cutoff=NA effective_exact_batch=1000 '
                    'routeopt_schedule=true softbox=true resource_mode=single column_lifecycle=true '
                    'routeopt_supply=true frontier_joins=true batch_size=30 '
-                   'bidirectional_heuristics=true ng_adaptive=true enumeration=true pool_mip=false stage_seconds=295')
+                   'bidirectional_heuristics=true ng_adaptive=true enumeration=true enumeration_ng_completion=true '
+                   'pool_mip=false stage_seconds=295')
         return profile + '''
 STAGE id=0 time=0 external_starts=0 customers=[1]
 SOLVE stage=0 status=Optimal ub=20 lb=20 executed=true
@@ -227,6 +237,133 @@ METRICS schema=1 root_lp_closed=true elapsed_seconds=1 exact_seconds=0.4 nodes=1
         self.assertTrue(row['optimal'])
         self.assertFalse(row['fatal'])
         self.assertEqual(row['errors'], [])
+
+    def test_table_profile_echo_is_effective_and_required(self):
+        self.assertEqual(n.expected_echo('core')['enumeration_ng_completion'], 'false')
+        self.assertEqual(n.expected_echo('plain')['enumeration_ng_completion'], 'true')
+        for flag in ('', 'enumeration_ng_completion=false'):
+            self.assertTrue(self.evaluate(self.log().replace('enumeration_ng_completion=true', flag))['fatal'])
+
+    def test_probe_reports_not_counted_as_formal_prices(self):
+        log = self.log().replace('METRICS schema=1', 'METRICS schema=1 stage=0 light_calls=0 heavy_calls=0 exact_calls=0 '
+                                 'enumeration_calls=0 enumeration_labels=0 enumeration_join_checks=0 '
+                                 'enumeration_complete=0 enumeration_routes=0')
+        log += ('BP_PROGRESS schema=1 stage=0 node=0 depth=0 parent=NA side=NA choice=0:S0-C40 flow=0.4 '
+                'light=0 heavy=0 exact=0 entry_lb=0 entry_ub=NA probe_seconds=0.2 probe_cg=17 '
+                'seed_before=19 seed_after=13 probe_lp=3/5/2 probe_heur=2/4/1 probe_exact=0/0/0\n')
+        self.assertTrue(self.evaluate(log)['optimal'])
+        for fields in ('', 'seed_after=1', 'seed_before=2 seed_after=3', 'seed_before=12 seed_after=-1'):
+            self.assertTrue(self.evaluate(log.replace('seed_before=19 seed_after=13',fields))['fatal'])
+        for old, new in [('3/5/2', '3/5/3'), ('3/5/2', '1/5/2'), ('probe_cg=17', 'probe_cg=-3'),
+                         ('2/4/1', '2/1'), ('probe_seconds=0.2', 'probe_seconds=nan')]:
+            with self.subTest(old=old, new=new):
+                self.assertTrue(self.evaluate(log.replace(old, new))['fatal'])
+        for parts, valid in [('0.01/0.18/0',True),('0/-1/0',False),('0/0/0.3',False),
+                             ('0.01/0.18',False),('nan/0/0',False),('0.12/NA/0',False)]:
+            with self.subTest(parts=parts):
+                record=log.rstrip()+' probe_side_seconds='+parts+'\n'
+                self.assertEqual(bool(self.evaluate(record)['fatal']),not valid)
+
+    def test_branch_trace_checks_parent_direction_and_incomplete_enumeration(self):
+        log = self.log().replace('METRICS schema=1', 'METRICS schema=1 stage=0 light_calls=0 heavy_calls=0 exact_calls=0 '
+                                 'enumeration_calls=1 enumeration_labels=78 enumeration_join_checks=10 '
+                                 'enumeration_complete=0 enumeration_routes=0')
+        log += ('BP_PROGRESS schema=1 stage=0 node=0 depth=0 parent=NA side=NA choice=0:S0-C40 flow=0.4 '
+                'light=0 heavy=0 exact=0 entry_lb=0 entry_ub=NA\n'
+                'BP_PROGRESS schema=1 stage=0 node=1 depth=1 parent=0 side=plus light=0 heavy=0 exact=0 '
+                'entry_lb=19 entry_ub=21 enum_status=TimeLimit enum_threshold=1.2 enum_labels=78 '
+                'enum_joins=10 enum_candidates=4 enum_routes=0 support_labels=12 support_reused=6 '
+                'support_checks=25 support_prunes=14 support_step=joins enum_search_seconds=0.125 '
+                'enum_final_seconds=0 enum_solver_seconds=0 enum_recovered_rows=0\n'
+                'BP_PROGRESS schema=1 stage=0 node=2 depth=1 parent=0 side=minus light=0 heavy=0 exact=0 '
+                'entry_lb=19 entry_ub=20\n')
+        self.assertTrue(self.evaluate(log)['optimal'])
+        for old, new in [('support_labels=12', 'support_labels=-1'), ('support_reused=6', 'support_reused=13'),
+                         ('support_reused=6', ''), ('support_checks=25', ''), ('support_prunes=14', 'support_prunes=-1'),
+                         ('support_step=joins', 'support_step=done'), ('support_step=joins', 'support_step=bad')]:
+            with self.subTest(old=old, new=new):
+                self.assertTrue(self.evaluate(log.replace(old, new))['fatal'])
+        completed=log.replace('TimeLimit','Complete').replace('enumeration_complete=0','enumeration_complete=1')
+        self.assertTrue(self.evaluate(completed)['fatal'])
+        completed = completed.replace('support_step=joins','support_step=done')
+        ok = completed.replace('enum_final_seconds=0 enum_solver_seconds=0 enum_recovered_rows=0',
+                               'enum_final_seconds=0.2 enum_solver_seconds=0.125 enum_recovered_rows=7')
+        self.assertTrue(self.evaluate(ok)['optimal'])
+        for bad in (log.replace('enum_final_seconds=0','enum_final_seconds=1'),
+                    log.replace('enum_recovered_rows=0','enum_recovered_rows=3'),
+                    ok.replace('enum_search_seconds=0.125',''), ok.replace('enum_recovered_rows=7','enum_recovered_rows=-1'),
+                    ok.replace('enum_solver_seconds=0.125','enum_solver_seconds=0.3'),
+                    ok.replace('enum_solver_seconds=0.125','enum_solver_seconds=nan'),
+                    ok.replace('enum_final_seconds=0.2','enum_final_seconds=-1')):
+            self.assertTrue(self.evaluate(bad)['fatal'])
+        for old, new in [('side=minus', 'side=plus'), ('parent=0', 'parent=9'), ('flow=0.4', 'flow=1'),
+                         ('enum_routes=0', 'enum_routes=1'), ('TimeLimit', 'Complete'), ('enum_labels=78', 'enum_labels=77')]:
+            with self.subTest(old=old):
+                self.assertTrue(self.evaluate(log.replace(old, new))['fatal'])
+
+    def test_root_work_separates_ng_and_cut_repricing(self):
+        log = self.log().replace('METRICS schema=1', 'METRICS schema=1 stage=0 light_calls=3 heavy_calls=1 exact_calls=2')
+        log += ('ROOT_PROGRESS schema=1 stage=0 light=3 heavy=0 exact=1 phase=cost level=exact '
+                'work=ng_recovery priced_lb=17 integer_proposal=NA\n'
+                'ROOT_PROGRESS schema=1 stage=0 light=3 heavy=1 exact=2 phase=cost level=exact '
+                'work=cut_rank1 priced_lb=20 integer_proposal=NA\n'
+                'ROOT_WORK schema=1 stage=0 work=ng_recovery light=3 heavy=0 exact=1\n'
+                'ROOT_WORK schema=1 stage=0 work=cut_rank1 light=0 heavy=1 exact=1\n'
+                'BP_PROGRESS schema=1 stage=0 node=0 light=3 heavy=1 exact=2 entry_lb=0 entry_ub=NA work_groups=2\n')
+        row = self.evaluate(log)
+        self.assertTrue(row['optimal'], row['errors'])
+        self.assertEqual([s['work'] for s in row['rootWork']], ['ng_recovery','cut_rank1'])
+        for src, dst in [('work_groups=2','work_groups=1'), ('work=ng_recovery','work=cut_rank1'),
+                         ('work=cut_rank1 light=0','work=cut_rank1 light=1'),
+                         ('work=cut_rank1 priced_lb','work=ng_recovery priced_lb'),
+                         ('work=ng_recovery','work=unknown')]:
+            with self.subTest(src=src):
+                self.assertTrue(self.evaluate(log.replace(src,dst))['fatal'])
+
+    def test_upper_progress_requires_verified_history_and_correct_node(self):
+        log = self.log().replace('METRICS schema=1', 'METRICS schema=1 stage=0 light_calls=0 heavy_calls=0 exact_calls=0')
+        log += ('UB_PROGRESS schema=1 stage=0 node=0 seconds=0.1 route_ub=25 source=cg_session\n'
+                'BP_PROGRESS schema=1 stage=0 node=0 light=0 heavy=0 exact=0 entry_lb=0 entry_ub=NA ub_updates=1\n'
+                'UB_PROGRESS schema=1 stage=0 node=2 seconds=0.2 route_ub=20 source=branch_probe\n'
+                'BP_PROGRESS schema=1 stage=0 node=2 light=0 heavy=0 exact=0 entry_lb=19 entry_ub=25 ub_updates=1\n')
+        row = self.evaluate(log)
+        self.assertTrue(row['optimal'], row['errors'])
+        self.assertEqual([e['route_ub'] for e in row['upperProgress']], ['25', '20'])
+        for old, new in [('ub_updates=1', 'ub_updates=0'), ('ub_updates=1', 'ub_updates=-1'),
+                         ('entry_ub=25', 'entry_ub=20'), ('seconds=0.2', 'seconds=0.01'),
+                         ('seconds=0.2', 'seconds=1.1'), ('source=branch_probe', 'source=cutoff'),
+                         ('node=2 seconds', 'node=0 seconds'), ('route_ub=20', 'route_ub=19'),
+                         ('route_ub=20', 'route_ub=21'), ('route_ub=20', 'route_ub=26'),
+                         ('route_ub=25', 'route_ub=nan')]:
+            with self.subTest(old=old, new=new):
+                bad = self.evaluate(log.replace(old, new))
+                self.assertTrue(bad['fatal'])
+                self.assertFalse(bad['optimal'])
+
+    def test_progress_distinguishes_pricing_global_and_local_bounds(self):
+        log = self.log().replace('METRICS schema=1', 'METRICS schema=1 stage=0 light_calls=4 heavy_calls=1 exact_calls=2')
+        log += ('ROOT_PROGRESS schema=1 stage=0 light=4 heavy=1 exact=1 phase=cost level=exact '
+                'lp=100 priced_lb=19 integer_proposal=21\n'
+                'BP_PROGRESS schema=1 stage=0 node=0 light=4 heavy=1 exact=1 entry_lb=0 entry_ub=NA\n'
+                'BP_PROGRESS schema=1 stage=0 node=2 light=0 heavy=0 exact=1 entry_lb=19 entry_ub=21 node_lb=25\n')
+        row = self.evaluate(log)
+        self.assertTrue(row['optimal'], row['errors'])
+        self.assertEqual(len(row['nodeProgress']), 2)
+        self.assertEqual(row['rootProgress'][0]['priced_lb'], '19')
+        for old, new in [('entry_lb=19', 'entry_lb=21'), ('entry_ub=21', 'entry_ub=18'),
+                         ('phase=cost','phase=cost softbox=true'), ('stage=0 light=4','stage=1 light=4'),
+                         ('level=exact', 'level=light'), ('exact_calls=2', 'exact_calls=3'),
+                         ('priced_lb=19', 'priced_lb=21'), ('node=2', 'node=0'),
+                         ('integer_proposal=21', 'integer_proposal=nan')]:
+            with self.subTest(old=old):
+                bad = self.evaluate(log.replace(old, new))
+                self.assertTrue(bad['fatal'])
+                self.assertFalse(bad['optimal'])
+                self.assertNotIn('rootProgress', bad)
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder)
+            n.report(target, dict(tasks=[row],config={}), [row])
+            self.assertIn('4/1/1 | 4/1/2 | 19.0 | 21', (target/'summary.md').read_text(encoding='utf-8'))
 
     def test_no_route_or_wrong_cost_rejected(self):
         for log in (self.log().replace('ROUTE stage=0 start=0 customers=[1] executed=true\n', ''),

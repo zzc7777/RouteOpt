@@ -415,14 +415,30 @@ namespace RouteOpt::Application::DVRP {
         history.push_back(std::move(support));
         if(history.size()>20)history.pop_front(); // SOL_KEEPER_LIMIT
     }
+    bool startInArcMemory(Cuts::LmMemoryMode mode,bool root,double mean,BidirectionalSplitResource axis) {
+        // RouteOpt VRPTW templates benchmarks_tw_{capmain,single}: NODE_MEMORY_ROUTE_LENGTH.
+        const double threshold=axis==BidirectionalSplitResource::Capacity?8.:30.;
+        return mode==Cuts::LmMemoryMode::Arc || (root && mean>threshold);
+    }
         static std::shared_ptr<const CutState> routeoptNextCuts(StageSolveSession& session,const RmpLpResult& lp,
             std::span<const RmpColumn> columns,const CutOptions& input,Clock::time_point deadline,RootCgResult& result,
-            double absoluteGapTolerance,double relativeGapTolerance,Rank1SupportHistory* history) {
+            double absoluteGapTolerance,double relativeGapTolerance,Rank1SupportHistory* history,BidirectionalSplitResource axis,
+            const RetirementReference* retired) {
             auto& state=result.cutLoop;auto& stats=result.cutStatistics;
+            if(retired) {
+                require(!state.pendingCuts && result.snapshot && !result.snapshot->bound &&
+                    lp.phase==RmpPhase::Cost && lp.status==RmpLpStatus::OptimalRmp && lp.duals && lp.objective &&
+                    !lp.softBoxActive && lp.artificialSum && *lp.artificialSum<=TOLERANCE && lp.cuts &&
+                    lp.cuts==retired->reduced && lp.cuts==result.cuts && lp.cuts->data==session.data() &&
+                    result.snapshot->lp.cuts==lp.cuts && result.snapshot->lp.stamp==lp.stamp &&
+                    result.snapshot->lp.modelRevision==lp.modelRevision && result.snapshot->lp.objective==lp.objective &&
+                    result.context==lp.context && lp.ng==result.ng && lp.lambda.size()==columns.size() &&
+                    std::isfinite(retired->previousBound) && lp.cuts->revision>0 &&
+                    retired->previousRevision==lp.cuts->revision-1,"invalid post-retirement LP");
+            } else require(result.snapshot && result.snapshot->bound,"missing cut-round pricing reference");
             if(!state.initialized) {
                 state.initialized=true;state.rank1Phase=!result.rootNode;
-                state.arcMemory=input.lm.memoryMode==Cuts::LmMemoryMode::Arc ||
-                    (result.rootNode && session.averageRouteLength()>30);
+                state.arcMemory=startInArcMemory(input.lm.memoryMode,result.rootNode,session.averageRouteLength(),axis);
                 if(lp.cuts)for(const auto& c:lp.cuts->definitions)
                     state.arcMemory|=c.family==Cuts::CutFamily::LmSrc && c.memoryMode==Cuts::LmMemoryMode::Arc;
             }
@@ -449,7 +465,9 @@ namespace RouteOpt::Application::DVRP {
                 for(auto family:families) {
                     auto& record=result.cutRounds.emplace_back();record.family=family;
                     record.oldRevision=record.newRevision=lp.cuts?lp.cuts->revision:0;
-                    record.boundBefore=result.snapshot->bound->lowerBound;record.cgWorkSecondsBefore=cgWorkSeconds(result);
+                    record.boundBefore=retired?retired->previousBound:result.snapshot->bound->lowerBound;
+                    if(retired)record.referenceBeforeRetirement=retired->previousRevision;
+                    record.cgWorkSecondsBefore=cgWorkSeconds(result);
                     record.effectiveMaxRounds=o.maxRounds;record.effectiveMaxUpdates=o.maxUpdatesPerRound;
                     record.effectiveMaxWork=o.maxWorkPerNode;record.effectiveMaxActiveRcc=o.rcc.maxActiveCuts;
                     record.effectiveMaxActiveLm=o.lm.maxActiveCuts;record.effectiveStatesPerCustomer=o.lm.maxStatesPerCustomer;
@@ -470,6 +488,8 @@ namespace RouteOpt::Application::DVRP {
                             auto batch=separateRccCuts(session.data(),lp,columns,o.rcc,budget());
                             accept(std::move(batch),[&](const auto& b,std::size_t* used){return session.withSeparatedRccCuts(b,lp,columns,budget(),used);});
                         } else {
+                            record.averageRouteLength=session.averageRouteLength();
+                            record.separationMemory=o.lm.memoryMode;
                             if(history && result.rootNode && !state.arcMemory)
                                 rememberRank1Support(*history,lp,columns);
                             auto batch=separateLmSrcCuts(session.data(),lp,columns,o.lm,budget());
@@ -533,8 +553,10 @@ namespace RouteOpt::Application::DVRP {
         // Every committed state must be repriced, regardless of discovery completeness.
         std::shared_ptr<const CutState> nextCuts(StageSolveSession& session,const RmpLpResult& lp,
             std::span<const RmpColumn> columns,const CutOptions& input,Clock::time_point deadline,RootCgResult& result,
-            double absoluteGapTolerance,double relativeGapTolerance,Rank1SupportHistory* history) {
-            if(input.routeoptSchedule)return routeoptNextCuts(session,lp,columns,input,deadline,result,absoluteGapTolerance,relativeGapTolerance,history);
+            double absoluteGapTolerance,double relativeGapTolerance,Rank1SupportHistory* history,BidirectionalSplitResource axis,
+            const RetirementReference* retired) {
+            if(input.routeoptSchedule)return routeoptNextCuts(session,lp,columns,input,deadline,result,absoluteGapTolerance,relativeGapTolerance,history,axis,retired);
+            require(!retired,"retirement reference in ordinary cut loop");
             const auto o=effectiveCutOptions(input,result);
             auto& stats=result.cutStatistics;
             stats.rootScheduleUsed=o.rootSchedule.enabled && result.context.decisions.empty();

@@ -47,6 +47,9 @@ void baseline() {
     check(!actual.profile.options.nodeCg.exactMaxNegativeRoutesPerStart,"baseline exact batch default changed");
     const auto aligned=makeSolverProfile("aligned");
     auto candidate=expected;
+    candidate.enumeration.ngCompletion=true;
+    check(!actual.profile.options.enumeration.ngCompletion && !aligned.options.enumeration.enabled,
+          "ng completion changed the baseline or activated enumeration by itself");
     candidate.nodeCg.cuts.routeoptSchedule=true;
     candidate.nodeCg.pricing.bidirectionalBucketBounds=true;
     candidate.nodeCg.routeoptSchedule=candidate.nodeCg.softBox=candidate.nodeCg.rmp.relaxCapacity=true;
@@ -67,6 +70,22 @@ void baseline() {
           "named profile budget override is inconsistent");
 }
 void overrides() {
+    const auto branch=parse({"file.txt","--branch-testing","bkf","--stage-seconds","9","--profile","aligned",
+                             "--branching","arc-undirected-aggregate","--max-labels","35000"});
+    const auto& testing=branch.profile.options.branchTesting;
+    check(testing.lpCandidates==60&&testing.heuristicCandidates==3&&testing.exactCandidates==1&&
+          testing.lpPopulation==100&&testing.heuristicPopulation==4&&
+          testing.nodeSeconds==9&&testing.stageSeconds==9&&testing.maxLabels==35000,"aligned non-learning BKF policy");
+    std::ostringstream probeEcho;
+    writeEffectiveSolverProfile(probeEcho,branch.profile,"CPLEX");
+    check(probeEcho.str().find(" branch_lp_population=100 branch_heuristic_population=4 ")!=std::string::npos,
+          "effective BKF calibration missing");
+    auto changed=branch.profile.options;
+    changed.branchTesting.lpPopulation=90;
+    check(solverOptionsId(branch.profile.options)!=solverOptionsId(changed),"BKF population missing from options ID");
+    const auto fixed=parse({"file.txt","--branch-testing","fixed","--profile","aligned",
+                            "--branching","arc-undirected-aggregate"}).profile.options.branchTesting;
+    check(!fixed.lpPopulation&&!fixed.heuristicPopulation&&fixed.lpCandidates==30,"fixed inherited BKF calibration");
     const auto control=parse({"file.txt","--profile","aligned","--cut-schedule","legacy","--domain-updates","off"});
     check(!control.profile.options.nodeCg.cuts.routeoptSchedule && !control.profile.options.nodeCg.inPlaceDomainUpdates,"alignment controls lost");
     const auto a=parse({"--pricing","plain","file.txt","--profile","aligned","--stage-seconds","9",
@@ -203,7 +222,18 @@ void echo() {
     auto run=std::ostringstream{};writeSolverRunLog(run,p.options);
     check(run.str().starts_with("RUN branching=arc pricing=bucket"),"legacy RUN prefix changed");
     out.str("");writeEffectiveSolverProfile(out,makeSolverProfile("aligned"),"GUROBI");
+    check(out.str().starts_with("CONFIG schema=1 profile=\"aligned\" profile_revision=10 "),
+          "wrong aligned profile revision");
     check(out.str().find("profile_status=candidate")!=std::string::npos,"candidate misrepresented as tuned");
+    auto enabled=makeSolverProfile("aligned").options;
+    check(solverOptionFields(enabled).find("enumeration_ng_completion=false")!=std::string::npos,
+          "inactive enumeration advertised a completion table");
+    enabled.enumeration.enabled=true;
+    check(solverOptionFields(enabled).find("enumeration_ng_completion=true")!=std::string::npos,
+          "active completion table missing from profile");
+    enabled.nodeCg.ng.enabled=false;
+    check(solverOptionFields(enabled).find("enumeration_ng_completion=false")!=std::string::npos,
+          "ng-disabled enumeration advertised a completion table");
 }
 void metrics() {
     BpResult result;result.stageId=7;result.lpSeconds=10;result.seconds=20;result.nodesSolved=2;result.cgIterations=2;
@@ -211,6 +241,7 @@ void metrics() {
     first.cgStatus=RootCgStatus::LpConverged;
     first.cutStatistics.stopReason=CutStopReason::RoundLimit;
     CutRoundRecord round;round.boundBefore=4;round.boundAfter=5;round.updates=2;round.repricingSeconds=.5;
+    round.family=RouteOpt::Cuts::CutFamily::LmSrc;round.averageRouteLength=8.5;round.separationMemory=RouteOpt::Cuts::LmMemoryMode::Arc;
     first.cutRounds.push_back(round);
     RootCgIteration a;a.rmpData.optimizeSeconds=.5;a.rmpData.readSeconds=.25;a.rmpData.verificationSeconds=.125;
     a.registrationSeconds=.5;a.snapshotSeconds=.25;a.heuristicRestartedAfterExact=true;
@@ -218,6 +249,34 @@ void metrics() {
     result.nodes.push_back(first);result.nodes.push_back(first);
     result.nodes.back().iterations.front().pricingLevel=PricingLevel::Light;
     result.nodes.back().iterations.front().pricingBatchSize=16;
+    auto& rootStep=result.nodes.front().iterations.front();
+    rootStep.pricingStatistics.emplace();rootStep.phase=RmpPhase::Cost;rootStep.objective=8.;
+    rootStep.bound.emplace();rootStep.bound->phase=RmpPhase::Cost;rootStep.bound->lowerBound=4.5;
+    rootStep.integerImproved=true;rootStep.integerRouteCost=9.;
+    rootStep.pricingWork=RootPricingWork::NgRecovery;
+    rootStep.ngDecision="recovered";rootStep.ngReferenceSeconds=1.75;rootStep.ngPassSeconds=1.25;
+    rootStep.ngPositiveRepeatedColumns=2;
+    result.nodes.back().entryGlobalLowerBound=5.;result.nodes.back().entryUpperBound=9.;
+    result.nodes.back().context.nodeId=2;
+    result.nodes.back().parentId=0;result.nodes.back().incomingSide=false;
+    auto& probe=result.branchProbes.emplace_back();result.nodes.front().probeIndex=0;
+    probe.choices[0].count=3;
+    probe.seedColumns=120;probe.keptSeedColumns=81;
+    for(bool side:{false,true,false}) {
+        auto& trial=probe.samples.emplace_back();
+        trial.seconds=0.125;probe.seconds+=trial.seconds;
+        trial.side=side;trial.completed=probe.samples.size()!=3;
+    }
+    result.nodes.back().enumerationStatus=EnumerationStatus::TimeLimit;
+    result.nodes.back().completionLabels=31;result.nodes.back().reusedLabels=19;
+    result.nodes.back().completionChecks=217;result.nodes.back().completionPrunes=12;
+    result.nodes.back().enumerationStep="joins";
+    result.nodes.back().routeEnumerationSeconds=.125;
+    result.nodes.back().enumerationLabels=78;result.nodes.back().enumerationJoins=10;
+    result.nodes.back().enumerationCandidates=4;result.nodes.back().enumerationThreshold=1.25;
+    result.nodes.front().candidate=BranchCandidate{
+        ArcDecision{{42,{ArcEndpointKind::Source,0},{ArcEndpointKind::Customer,40}},false},.25};
+    result.nodes.back().upperChanges.push_back({.25,8.,"branch_probe"});
     result.searchCutoff=42;result.cutoffPrunedNodes=1;
     result.pricingStatistics.certifiedVisitStarts=7;result.pricingStatistics.certifiedVisitBackwardGroups=3;
     result.pricingStatistics.visitComparisonsSkipped=90;result.pricingStatistics.forwardReverseVisitDominations=11;
@@ -229,12 +288,51 @@ void metrics() {
         "lp_detail_is_nested=true","first_incumbent_seconds=NA","root_lower_bound=5","cutoff_pruned_nodes=1","heuristic_restarts=2",
         "root_status=LpConverged","root_lp_closed=true","ROOT_CUT schema=1 stage=7","bound_before=4 bound_after=5",
         "ROOT_CUT_STOP schema=1 stage=7 reason=RoundLimit","certified_visit_starts=7","certified_visit_backward_groups=3",
+        "mean_route_length=8.5 separation_memory=arc",
         "visit_comparisons_skipped=90","forward_reverse_visit_dominations=11","backward_reverse_visit_dominations=4",
         "exact_batch_min=1000 exact_batch_max=1000","heuristic_batch_min=16 heuristic_batch_max=16"})
         check(text.find(token)!=std::string::npos,"incorrect metrics field");
     check(result.nodes.size()==2 && result.lpSeconds==10,"reporting mutated solver state");
+    check(text.find("ROOT_PROGRESS schema=1 stage=7")!=std::string::npos &&
+          text.find("lp=8 priced_lb=4.5 integer_proposal=9")!=std::string::npos &&
+          text.find("priced_rcc=0 priced_lm=0 priced_arc_lm=0")!=std::string::npos &&
+          text.find("ng_decision=recovered ng_pass_seconds=1.25 ng_reference_seconds=1.75 ng_repeated=2")!=std::string::npos &&
+          text.find("BP_PROGRESS schema=1 stage=7 node=2 entry_lb=5 entry_ub=9")!=std::string::npos &&
+          text.find("ROOT_WORK schema=1 stage=7 work=ng_recovery light=0 heavy=0 exact=1")!=std::string::npos &&
+          text.find("UB_PROGRESS schema=1 stage=7 node=2 seconds=0.25 route_ub=8 source=branch_probe")!=std::string::npos &&
+          text.find("parent=NA side=NA choice=42:S42-C40 flow=0.25")!=std::string::npos &&
+          text.find("parent=0 side=minus")!=std::string::npos &&
+          text.find("probe_lp=3/3/1 probe_heur=0/0/0 probe_exact=0/0/0")!=std::string::npos &&
+          text.find("probe_side_seconds=0.375/0/0")!=std::string::npos &&
+          text.find("seed_before=120 seed_after=81")!=std::string::npos &&
+          text.find("support_labels=31 support_reused=19 support_checks=217 support_prunes=12 support_step=joins")!=std::string::npos &&
+          text.find("enum_search_seconds=0.125 enum_final_seconds=0 enum_solver_seconds=0 enum_recovered_rows=0")!=std::string::npos &&
+          text.find("enum_status=TimeLimit enum_threshold=1.25 enum_labels=78 enum_joins=10 enum_candidates=4 enum_routes=0")!=std::string::npos &&
+          text.find("ub_updates=1")!=std::string::npos &&
+          text.find("light=0 heavy=0 exact=1")!=std::string::npos,
+          "missing progress or conflated restricted LP with certified bound");
+    rootStep.bound->phase=rootStep.phase=RmpPhase::Feasibility;
+    rootStep.integerImproved=false;rootStep.integerRouteCost.reset();
     result.nodes.front().cgStatus=RootCgStatus::TimeLimit;out.str("");writeSolverMetrics(out,result);
     check(out.str().find("root_status=TimeLimit root_lp_closed=false")!=std::string::npos,"unclosed root reported as closed");
+    check(out.str().find("lp=8 priced_lb=NA integer_proposal=NA")!=std::string::npos,"Phase-I was priced as distance");
+    RootCgIteration step;
+    step.phase=RmpPhase::Cost;step.pricingStatistics.emplace();
+    step.pricingLevel=PricingLevel::Light;step.addedColumns=30;
+    auto& steps=result.nodes.front().iterations;
+    steps.clear();
+    for(std::size_t i=1;i<=32;++i) {
+        step.iteration=i;step.columnsBefore=100+30*(i-1);step.columnsAfter=step.columnsBefore+30;
+        steps.push_back(step);
+    }
+    step.pricingLevel=PricingLevel::Heavy;step.iteration=33;step.columnsBefore=1060;step.columnsAfter=1090;
+    steps.push_back(step);
+    out.str("");writeSolverMetrics(out,result);
+    check(out.str().find("level_calls=30 real_before=970 ")!=std::string::npos &&
+          out.str().find("level_calls=31 real_before=1000 ")!=std::string::npos &&
+          out.str().find("level_calls=32 ")==std::string::npos &&
+          out.str().find("level_calls=1 real_before=1060 ")!=std::string::npos,
+          "progress lost the before/after boundary or miscounted a level change");
 }
 }
 int main(int argc,char** argv) {

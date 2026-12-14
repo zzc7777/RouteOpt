@@ -50,6 +50,29 @@ void audit(const PricingResult& p,const std::vector<OracleRoute>& all,const RmpD
         check(it!=all.end(),"candidate absent from independent universe");check(std::abs(it->cost-r.cost)<1e-8&&std::abs(reduced(*it,d)-r.reducedCost)<1e-8&&r.reducedCost<-1e-5,"incorrect cost/rc");}
 }
 void earlyBatches(){
+    {
+        auto stage=sample();stage.externalStarts.clear();
+        stage.customers={{3,{10,0},1,10,15,0},{9,{10,0},1,40,45,0}};
+        const auto all=universe(stage,{});
+        DVRP_PricingController engine(stage);
+        PricingOptions o;o.direction=PricingDirection::Bidirectional;o.backend=PricingBackend::BucketGraph;
+        o.routeoptSupply=o.bidirectionalHeuristics=o.frontierJoins=o.bidirectionalBucketBounds=true;
+        o.maxNegativeRoutesPerStart=30;o.balanceBidirectional=false;o.heuristicTimeLimitSeconds=10.;
+        for(auto level:{PricingLevel::Light,PricingLevel::Heavy}) {
+            auto d=duals(stage,{},RmpPhase::Cost);
+            d.customers[3]=d.customers[9]=0.;o.level=level;
+            auto p=engine.price(d,o);audit(p,all,d);
+            check(p.candidates.empty()&&p.statistics.joinSuffixBoundSkips>0&&p.statistics.joinChecks==0,
+                  "heuristic joined positive suffixes for a minimum it cannot publish");
+            o.level=PricingLevel::Exact;p=engine.price(d,o);
+            check(p.status==PricingStatus::Complete&&p.starts.size()==1&&p.starts.front().minimumReducedCost==20.,
+                  "positive exact minimum was suppressed");
+            d.customers[3]=d.customers[9]=12.;o.level=level;
+            p=engine.price(d,o);audit(p,all,d);
+            check(p.candidates.size()==1&&p.candidates.front().reducedCost==-4.,
+                  "two positive singleton routes hid an improving join");
+        }
+    }
     auto s=sample();s.originStart.remainingCapacity=6;s.externalStarts[0].remainingCapacity=5;
     for(int id:{25,31,42})s.customers.push_back({id,{double(id%11+1),double(id%3)},1,0,50,0});
     const auto all=universe(s,{});std::size_t batchStops=0,largeStops=0;
@@ -123,6 +146,39 @@ void earlyContexts(){
 }
 void sameBucketDominance(){
     using namespace PricingDetail;
+    // Detours to reach 1 via 2 (or to return via 2) are dominated in
+    // another bin. RouteOpt skips extension but retains them for the join.
+    for(bool aligned:{false,true})for(auto level:{PricingLevel::Exact,PricingLevel::Heavy,PricingLevel::Light}) {
+        auto stageData=sample();stageData.externalStarts.clear();
+        stageData.customers={{1,{1,0},1,0,60,0},{2,{0,11},1,0,60,0}};
+        PreparedStage prepared(stageData);auto costs=duals(stageData,{},RmpPhase::Cost);
+        costs.customers[1]=costs.customers[2]=0.;
+        PricingOptions opts;opts.routeoptSupply=aligned;opts.level=level;
+        opts.direction=PricingDirection::Bidirectional;opts.heuristicTimeLimitSeconds=10.;
+        Budget timer{Clock::now(),opts};PricingStatistics st;
+        Work f(prepared,stageData.originStart,costs,timer,st);
+        auto verify=[&](const SearchWorkspace& ws) {
+            const auto it=std::find_if(ws.labels.begin(),ws.labels.end(),[](const auto& a){return a.vertex==1 && a.visits==2;});
+            check(it!=ws.labels.end()&&it->active==aligned&&it->extended,"unexpected cross-bin disposition");
+            std::size_t count=0;
+            for(const auto& bin:ws.buckets)count+=std::count(bin.labels.begin(),bin.labels.end(),std::size_t(it-ws.labels.begin()));
+            check(count==std::size_t(aligned),"unexpected retained join label count");
+        };
+        runBucket(f,buildBucketGraph(f));verify(f.workspace);
+        SearchWorkspace ws;BackwardSearch b(f,ws,stageData.originStart.remainingCapacity,0);
+        const auto graph=buildBucketGraph(f,true);b.run(&graph);verify(ws);
+        check(st.crossBinDominated>=2,"did not exercise both directions");
+        auto tie=[&](auto& search) {
+            Label a;a.vertex=1;a.time=2;a.rc=-1;
+            std::vector<std::size_t> ids;const auto old=search.insert(ids,a);
+            a.rc-=1e-6;const auto precise=search.insert(ids,a);
+            const bool expect=aligned && level!=PricingLevel::Exact;
+            check(old && bool(precise)!=expect && search.labels[*old].active==expect,"heuristic RC band leaked");
+            a.rc-=1e-4;
+            check(bool(search.insert(ids,a))&&ids.size()==1,"distinct label price discarded");
+        };
+        tie(f);tie(b);
+    }
     const auto s=sample();PreparedStage stage(s);auto d=duals(s,{},RmpPhase::Cost);
     PricingOptions o;o.level=PricingLevel::Exact;Budget budget{Clock::now(),o};PricingStatistics stats;
     Work front(stage,s.originStart,d,budget,stats);
@@ -205,6 +261,27 @@ void bidirectionalPartial(){
         auditExact(before);auditExact(controlBefore);
         check(before.statistics.meetingPoint==controlBefore.statistics.meetingPoint,"initial adaptive split differs");
         auto o=exact;o.level=level;o.bidirectionalHeuristics=true;
+        if(backend==PricingBackend::BucketGraph) {
+            auto aligned=o;aligned.routeoptSupply=true;aligned.frontierJoins=true;
+            aligned.heuristicTimeLimitSeconds=30;aligned.heuristicMaxLabels=200000;
+            aligned.balanceBidirectional=false;aligned.meetingFraction=.2;
+            DVRP_PricingController reuse(s);
+            const auto full=reuse.price(d,aligned);audit(full,all,d);
+            check(full.status==PricingStatus::HeuristicFinished && !full.candidates.empty() &&
+                  full.statistics.backwardIndexReuses==s.externalStarts.size()+1 &&
+                  full.statistics.joinBucketBoundChecks>0,"completed heuristic suffix bins were not used");
+            aligned.heuristicMaxLabels=4;
+            const auto interrupted=reuse.price(d,aligned);audit(interrupted,all,d);
+            check(interrupted.status==PricingStatus::HeuristicLimit &&
+                  interrupted.statistics.heuristicPartialBackwardGroups>0 &&
+                  !interrupted.statistics.backwardIndexReuses && !interrupted.statistics.joinBucketBoundChecks,
+                  "unfinished heuristic used stale bucket bounds");
+            aligned.heuristicMaxLabels=200000;aligned.bidirectionalBucketBounds=false;
+            const auto plain=reuse.price(d,aligned);audit(plain,all,d);
+            check(!plain.statistics.backwardIndexReuses&&!plain.statistics.joinBucketBoundChecks,"bounds off");
+            aligned.bidirectionalBucketBounds=true;aligned.level=PricingLevel::Exact;
+            auditExact(reuse.price(d,aligned));
+        }
         o.meetingFraction=.2;o.heuristicTimeLimitSeconds=30;o.heuristicMaxLabels=12;
         // Five backward source extensions cannot all fit in four retained
         // records (including sink). This forces a partial backward index by

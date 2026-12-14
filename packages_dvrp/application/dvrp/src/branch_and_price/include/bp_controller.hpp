@@ -33,12 +33,20 @@ struct IntegerRecoveryResult {
 struct BpNodeRecord {
     BranchContext context;
     std::optional<std::size_t> parentId;
+    std::optional<bool> incomingSide; // Actual side at the parent; never inferred from the node ID.
     std::size_t depth{};
     double inheritedLowerBound{};
+    // Tree ledger before startNext(), not the selected node's LP objective.
+    std::optional<double> entryGlobalLowerBound,entryUpperBound;
+    // A scalar observation, not another owner of the route witness. The
+    // stage clock records acceptance, which may follow discovery by a probe.
+    struct UpperChange { double seconds,routeCost;std::string source; };
+    std::vector<UpperChange> upperChanges;
     std::optional<double> nodeLowerBound, lpObjective, incumbentCost;
     std::optional<RootCgStatus> cgStatus;
     bool rootNgPreprocessStarted{};
     std::optional<BranchCandidate> candidate;
+    std::optional<std::size_t> probeIndex;
     std::vector<RootCgIteration> iterations;
     CutRunStatistics cutStatistics;
     LpReuseStatistics lpReuse;
@@ -48,6 +56,13 @@ struct BpNodeRecord {
     double seconds{};
     std::optional<EnumerationStatus> enumerationStatus;
     std::size_t enumeratedRoutes{};
+    std::size_t enumerationLabels{}, enumerationJoins{}, enumerationCandidates{};
+    std::size_t completionLabels{}, completionChecks{}, completionPrunes{};
+    std::size_t reusedLabels{};
+    const char* enumerationStep{"start"};
+    double routeEnumerationSeconds{}, finalMipSeconds{}, finalSolverSeconds{};
+    std::size_t recoveredRows{};
+    double enumerationThreshold{};
     double enumerationSeconds{};
     // Mature restricted pool after this node's CG closure. This is still an
     // upper-bound heuristic, not the complete-enumeration final MIP certificate.

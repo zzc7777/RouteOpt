@@ -32,7 +32,7 @@ def totals(values):
             "sum_violation": math.fsum(values)}
 
 
-def audit(path, n, x, routes, tolerance):
+def audit(path, n, x, routes, tolerance, ordered=None):
     # A weighted base can in principle occur more than once with different memories.
     rows = defaultdict(list)
     errors = Counter()
@@ -76,6 +76,8 @@ def audit(path, n, x, routes, tolerance):
             if violation <= tolerance:
                 flag("not_violated")
             rows[key].append(tuple(sorted((j, v) for j, v in sparse.items() if v)))
+            if ordered is not None:
+                ordered.append((key, rhs, rows[key][-1]))
             violations.append(violation)
             by_size[size].append(violation)
             plan = f"{size}:" + ",".join(map(str, sorted(base.values()))) + f"/{den}"
@@ -102,23 +104,41 @@ def compare(original, dvrp, x):
             "different_on_nonzero_columns": len(common) - support_equal}
 
 
+def compare_order(original, dvrp):
+    """Preserve duplicates and interleaving, comparing mathematical rows, not text."""
+    n = max(len(original), len(dvrp))
+    count, first = 0, None
+    for i in range(n):
+        if i >= len(original) or i >= len(dvrp) or original[i] != dvrp[i]:
+            count += 1
+            if first is None:
+                first = i + 1
+    return {"positions": n, "different_positions": count, "first_different_position": first,
+            "identical_order_nonempty": bool(n and not count)}
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     for name in ("snapshot", "original", "dvrp"):
         p.add_argument(name, type=Path)
     p.add_argument("--require-identical", action="store_true",
                    help="Require nonempty, identical weighted rows and all column coefficients")
+    p.add_argument("--require-same-order", action="store_true",
+                   help="Also require the same nonempty submission sequence, including duplicate rows")
     args = p.parse_args()
     n, x, routes, tolerance = snapshot(args.snapshot)
-    original, ro = audit(args.original, n, x, routes, tolerance)
-    dvrp, dv = audit(args.dvrp, n, x, routes, tolerance)
+    old, new = [], []
+    original, ro = audit(args.original, n, x, routes, tolerance, old)
+    dvrp, dv = audit(args.dvrp, n, x, routes, tolerance, new)
     comparison = compare(original, dvrp, x)
+    comparison.update(compare_order(old, new))
     identical = (len(original) > 0 and len(original) == len(dvrp) == comparison["equal_all_columns"])
     print(json.dumps({"columns": len(x), "nonzero_columns": sum(v != 0 for v in x),
                       "violation_tolerance": tolerance, "original": ro, "dvrp": dv,
                       "identical_nonempty": identical, "comparison": comparison}, indent=2, allow_nan=False))
     # Different selected bases and different valid memory choices are not audit failures.
-    return int(bool(ro["errors"] or dv["errors"] or (args.require_identical and not identical)))
+    return int(bool(ro["errors"] or dv["errors"] or (args.require_identical and not identical)
+                    or (args.require_same_order and not comparison["identical_order_nonempty"])))
 
 
 if __name__ == "__main__":

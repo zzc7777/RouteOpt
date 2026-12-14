@@ -1,8 +1,8 @@
 # DVRP 统一求解配置与观测
 
-> 状态：已接入A07、A11、双向启发式与独立EXACT批次选项；双后端Release相关增量专项通过，性能未全面对齐。
+> 状态：已完成（含 aligned rev10；双后端既往专项与本轮 CPLEX Release 分开记录）
 >
-> 最后更新：2026-12-03
+> 最后更新：2026-12-14
 
 ## 1. 解决什么问题
 
@@ -15,14 +15,14 @@
 | 名称 | 含义 |
 | --- | --- |
 | `legacy` | 原生产 CLI 默认；仍需给出 `--branching` 和 `--pricing`。60 秒阶段预算、20 万标签，ng/cuts 默认关闭。 |
-| `baseline` | 本轮静态配对配置：专属有向弧、桶图、双向 EXACT、ng8、分层启发式、每起点16列、全树两类割、400万标签；阶段与内部预算默认300秒。 |
-| `aligned` | revision 2、仍标记为 `candidate`。在baseline上开启独立根割调度和桶级拼接界；Time切分、每起点16列不变。冻结验收已执行完成但速度未全部达标，不代表每例都达到原版速度。 |
+| `baseline` | 保留的基线配置：专属有向弧、桶图、双向 EXACT、ng8、分层启发式、每起点16列、全树两类割、400万标签；阶段与内部预算默认300秒。 |
+| `aligned` | `profile_revision=10`、`profile_status=candidate`。使用原版式供列、列清理、softbox 和割调度、双向启发式、拼接桶界及访问数证书。默认单资源时间分界、每起点启发式 30 列、EXACT 1000 列。 |
 
 `baseline` 保留 A01—A03：中途整数见证、启用 cuts 时的活动割管理、早期启发式供列升级。A04平滑、A05池MIP、A06安全消弧、弧记忆/缩减、A09分支试探、A10模型基复用及新的根割策略，均不因配置名自动开启。
 
-上述关闭项描述baseline；aligned仅覆盖根割与拼接界，不覆盖其余实验开关。容量切分和启发式恢复仍默认关闭，保留显式消融选项。选择依据见[验证报告](../结果/DVRP性能主链对齐验证与速度结果.md)，不是因为技术存在就全开。
+上述关闭项描述 baseline；[makeSolverProfile 对应实现](../../../packages_dvrp/application/dvrp/src/configuration/src/solver_profile.cpp) 单独构造 aligned。这里的 softbox 是扰动列，不等于 `--stabilization` 平滑。原版式割调度也不等于旧的独立 `--root-cuts` 额度。legacy、baseline 的配置版本均为 1，旧报告的 revision 2 不代表当前 aligned。
 
-2026-12-03新增的枚举收尾、ng缩减/回滚、双向启发式在三个profile中均默认关闭；独立EXACT批次默认未覆盖，沿用原批次。profile版本仍为revision 2，没有把新开发功能悄悄加入冻结基准。
+仅写 `--profile aligned` 不会自动开启自适应 ng、完整改善域枚举或强分支。静态 56 例配对用 [run_dvrp_overnight.py](../../../packages_dvrp/application/dvrp/test/benchmark/run_dvrp_overnight.py) 的 `--routeopt-policy --no-controls`：显式开启自适应 ng、枚举、聚合无向边和 BKF，关闭 A05；C1/R1/RC1 采用 full/capacity，C2/R2/RC2 采用 single/time。这是测试入口的统一分类，求解器不按文件名选择参数。没有传入已知上界。
 
 使用示例：
 
@@ -30,7 +30,7 @@
 # 原命令不变。
 .\dvrp_solve.exe instance.txt --branching arc --pricing bucket
 
-# 本轮可复现基准配置。
+# 保留的 baseline 配置。
 .\dvrp_solve.exe instance.txt --profile baseline --stage-seconds 299
 
 # 只改变根节点割策略，便于归因。
@@ -48,9 +48,9 @@
 | --- | --- |
 | 原入口 | `--branching`、`--pricing`、`--pricing-direction`、`--stage-seconds`、`--max-nodes` |
 | 定价与记忆 | `--max-labels`、`--batch-size`、`--exact-batch-size`、`--bucket-count`、`--ng on/off`、`--ng-size`、`--ng-adaptive on/off`、`--share-backward on/off` |
-| 双向启发式 | `--bidirectional-heuristics on/off`：仅Cost LIGHT/HEAVY；要求双向Time及非RF，Phase-I启发式仍前向 |
-| 双向EXACT候选 | `--join-bounds on/off`（复用后向桶的拼接下界）、`--split-resource time/capacity`（选择交接资源，仍保留时间桶和完整资源可行性检查） |
-| 资源证书候选（已验证，本批未增加完成例） | `--visit-dominance on/off`：仅EXACT＋ng，资源证书成立才省略次数支配比较；三个profile默认均关，扩展/拼接/回溯次数保护不变 |
+| 双向启发式 | `--bidirectional-heuristics on/off`：仅Cost LIGHT/HEAVY；要求双向和弧分支，Phase-I启发式仍前向 |
+| 双向定价 | `--join-bounds on/off`、`--split-resource time/capacity`、`--resource-mode full/single`；single 只允许时间分界，不与 RF 或 safe-arcs 混用。完整路线见证仍验证实际容量。 |
+| 资源证书 | `--visit-dominance on/off`：仅EXACT＋ng，资源证书成立才省略次数支配比较；aligned 默认开，扩展/拼接/回溯次数保护不变 |
 | 割 | `--cuts off/rcc/lm/both`、`--cut-scope root/tree`、`--cut-rounds`、`--cut-work`、`--cut-updates`、`--lm-quota`、`--cut-management on/off`、`--root-cuts on/off` |
 | 独立根策略 | `--root-cut-rounds`、`--root-cut-updates`、`--root-cut-work`、`--root-lm-quota`、`--root-lm-states`、`--root-repricing-seconds`；只改变可选根策略，不改变普通节点额度 |
 | 可选技术 | `--stabilization on/off`、`--pool-mip on/off`、`--safe-arcs on/off`、`--enumeration on/off`、`--branch-testing off/history/fixed/bkf`、`--lp-reuse off/basis/full`、`--lm-memory node/arc`、`--shrink-memory on/off` |
@@ -62,7 +62,7 @@
 
 新增四项分别控制不同位置，不能互相替代：
 
-- `--exact-batch-size N` 必须为正，只覆盖EXACT每起点供列批次；LIGHT/HEAVY仍取 `--batch-size`。未设置时 `exact_batch=inherit`、`effective_exact_batch`为实际继承值；EXACT不会因为凑够N列而提前停止证明。
+- `--exact-batch-size N` 必须为正，只覆盖EXACT每起点供列批次；LIGHT/HEAVY仍取 `--batch-size`。若配置和命令均未设置时 `exact_batch=inherit`、`effective_exact_batch`为实际继承值；EXACT不会因为凑够N列而提前停止证明。
 - `--bidirectional-heuristics on` 让Cost启发式复用前后向/拼接内核。后向软停可保留部分标签并重建active索引，但不使用未完成桶界；输出无 `starts` 证明，硬中断清空。启发式不读写EXACT自适应分割状态，所有方向共享原始时钟。
 - `--ng-adaptive on` 要求ng已开启，执行LP support缩减、恢复旧LP水平、限时加强和回滚。旧路线与旧邻域一起保存，恢复时用新revision并重新Phase-I/II，不复用旧dual/闭合证据；`--shrink-memory`仍只管割记忆，两者独立。
 - `--enumeration on` 在有合法UB、完整Cost节点闭合且满足gap门槛时枚举改善域。同起点、同完整客户集合且状态兼容的便宜路线可以替代等价路线；仅枚举 `Complete` 时，最终池MIP下界才能经 `min(枚举时UB, 池界)` 提升为节点界。部分枚举没有该权限，继续BP；阶段硬截止仍停止。
@@ -73,7 +73,7 @@
 
 `--heuristic-restart on` 只恢复“仍在供列、但因有效软限轮数额度而延后”的启发式：一次完整EXACT实际加入新列后，再从LIGHT开始；自然无新增列、Phase-I、分支试探或EXACT闭合均不触发。原预算不增加，Phase/ng/割等域重建会清除该延期状态。`METRICS heuristic_restarts` 记录实际触发次数，不把开关开启等同于真正使用。
 
-`--visit-dominance on` 不放宽可行路线域：每个起点或兼容后向组先核查容量/时间能否严格证明任意完整路线不会超过当前客户数的访问次数。证书失败仍使用旧支配；只在EXACT、ng已开启时适用。`certified_visit_starts/backward_groups`计证书命中，`visit_comparisons_skipped`计通过便宜资源条件后实际省略的次数比较，`forward/backward_reverse_visit_dominations`计访问次数更多但满足其他全部条件而真正成功的支配。该候选已通过本轮正确性覆盖，五对开关实验已完成：两组均2/5最优，C103约持平、RC201退化，无新增完成例，默认仍关闭；不把测试通过等同所有输入证明或全面提速。
+`--visit-dominance on` 不放宽可行路线域：每个起点或兼容后向组先核查容量/时间能否严格证明任意完整路线不会超过当前客户数的访问次数。证书失败仍使用旧支配；只在EXACT、ng已开启时适用。`certified_visit_starts/backward_groups`计证书命中，`visit_comparisons_skipped`计通过便宜资源条件后实际省略的次数比较，`forward/backward_reverse_visit_dominations`计访问次数更多但满足其他全部条件而真正成功的支配。旧版五对开关实验不决定当前开关值，复现实验应读 `CONFIG`。
 
 先应用配置，再应用显式覆盖，与命令中 `--profile` 的位置无关。对具名配置，`--stage-seconds` 同时对齐阶段、节点、LP及定价时限；显式内部时限再覆盖。旧 `legacy --stage-seconds` 仍只改变阶段时限，保持兼容。
 
@@ -104,6 +104,8 @@ solve_main
 
 ## 5. 如何解读日志
 
+自 rev9 起， `CONFIG enumeration_ng_completion=true` 表示该次配置同时启用枚举、ng 和同价完成表功能；并不保证触发枚举或复用标签。按节点看 `enum_status`、`support_labels/support_reused`、`enum_routes` 与 `enum_recovered_rows`。枚举和最终求解时间见[枚举导读](DVRP改善域路线枚举与最终MIP.md#日志读法)。分支试探输出 `seed_before/seed_after`，只反映私有试探的初始筛列；不能直接用作正式子节点的列数。
+
 - `CONFIG`：配置名、版本、后端、实际字段与 `options_id`。后者只是确定性的非密码学配置指纹，不替代源码/输入 SHA256，也不是正确性证明。
 - `RUN`：旧动态运行记录；现在和 `CONFIG` 共用字段序列，避免一套配置、两套回显。
 - `METRICS`：总时间、节点/CG/列数量、分层定价、图缓存/拼接、割及池MIP等。LP优化、读数、核验是 `lp_total_seconds` 内的子项，不能再相加计算总耗时。
@@ -120,11 +122,13 @@ solve_main
 
 ## 6. 验证
 
+rev9 和 rev10 各通过 CPLEX Release 431 项 CTest 和 159 项 Python 检查。冻结程序与正式对照见[性能模式批次](../结果/性能模式静态56例与RouteOpt同机对照.md)。下列是不同历史版本的检查，不据此推断 rev9 的 Gurobi、Debug 或 ASAN 结论。
+
 ### 2026-12-03新增主链接线
 
 成熟池调用修复后，CPLEX与Gurobi Release相关专项均 **49/49通过**。覆盖A07、A11、双向启发式、独立EXACT批次及相关配置/整数池边界；最新时间、日志与保留失败记录统一见[验证报告第11.5节](../结果/DVRP性能主链对齐验证与速度结果.md#115-成熟池调用修复与双后端专项)。这是增量专项，不是完整回归。
 
-新增机制的Debug、ASAN与全量回归仍待统一验证，不能用下面的历史结果代替。四例、每次30秒的首轮包开关短测已完成，结果见报告第11节；成熟池修复后的RC201单独复测尚未结论。三个profile仍为revision 2，新开关默认关、EXACT覆盖默认inherit。
+当时新增机制的Debug、ASAN与全量回归仍待统一验证，不能用下面的历史结果代替。四例、每次30秒的首轮包开关短测已完成，结果见报告第11节；成熟池修复后的RC201单独复测尚未结论。
 
 ### 2026-12-02及此前的配置记录
 

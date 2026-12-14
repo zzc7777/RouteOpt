@@ -121,6 +121,167 @@ def report(output, rows, complete=False):
     b.atomic_text(output/'summary.md','\n'.join(lines)+'\n')
 
 
+def read_upper_changes(events, nodes, row, reference):
+    """Only stage-verified strict improvements; never treat a cutoff as a plan."""
+    if not events and not any('ub_updates' in n for n in nodes):
+        return  # Before the per-node UB trace.
+    allowed = {'cg_session', 'cg_return', 'recovery', 'post_cg_pool', 'enumeration', 'branch_probe'}
+    elapsed = numeric(row['metrics']['elapsed_seconds'])
+    current, last, pos = None, 0., 0
+    for node in nodes:
+        if numeric(node['entry_ub']) != current:
+            raise ValueError('Entry UB disagrees with accepted improvements')
+        count = int(node['ub_updates'])
+        if count < 0 or count > len(events)-pos:
+            raise ValueError('Missing UB improvement')
+        for record in events[pos:pos+count]:
+            value, at = numeric(record['route_ub']), numeric(record['seconds'])
+            if (record['schema'] != '1' or record['stage'] != node['stage'] or
+                    record['node'] != node['node'] or record['source'] not in allowed or
+                    at is None or elapsed is None or not last <= at <= elapsed + 1e-6 or
+                    value is None or value < reference-1e-5 or (current is not None and value >= current)):
+                raise ValueError('Invalid UB improvement')
+            current, last = value, at
+        pos += count
+    if pos != len(events) or current != row['ub']:
+        raise ValueError('Final UB disagrees with accepted improvements')
+    row['upperProgress'] = events
+
+
+def read_root_work(groups, roots, nodes, row):
+    """Counters refer to the pass that ran, not the decision made at its end."""
+    if not groups and not any('work_groups' in n for n in nodes):
+        return
+    allowed = {'initial', 'ng_recovery', 'ng_strengthen', 'ng_mandatory', 'ng_rollback',
+               'cut_rcc', 'cut_rank1', 'cut_arc', 'retirement', 'cut_shrink', 'cut_rollback', 'capacity_repair'}
+    names = {r['work'] for r in groups}
+    if (not names <= allowed or len(names) != len(groups) or len(groups) != int(nodes[0]['work_groups']) or
+            any(int(n['work_groups']) for n in nodes[1:]) or
+            any(r['schema'] != '1' or r['stage'] != nodes[0]['stage'] for r in groups) or
+            any(r['work'] not in names if r['level'] != 'none' else r['work'] != 'none' for r in roots)):
+        raise ValueError('Invalid root work breakdown')
+    for tier in ('light', 'heavy', 'exact'):
+        if sum(int(g[tier]) for g in groups) != int(nodes[0][tier]):
+            raise ValueError('Root work disagrees with formal pricing: ' + tier)
+        for group in groups:
+            observed = sum(r['level'] == tier and r['work'] == group['work'] for r in roots)
+            count = int(group[tier])
+            if observed > count or (tier == 'exact' and observed != count):
+                raise ValueError('Root work disagrees with samples: ' + tier)
+    row['rootWork'] = groups
+
+
+def check_branch_trace(nodes, metrics, revision=0):
+    # Earlier snapshots did not report the actual side at the parent.
+    if not any('side' in n or 'parent' in n or 'enum_status' in n for n in nodes):
+        return
+    seen, siblings, attempts = {}, set(), []
+    for n in nodes:
+        parent, side = n['parent'], n['side']
+        if not seen:
+            if n['node'] != '0' or parent != 'NA' or side != 'NA' or int(n['depth']):
+                raise ValueError('Invalid root visit')
+        elif (parent not in seen or 'choice' not in seen[parent] or side not in ('minus', 'plus')
+              or int(n['depth']) != int(seen[parent]['depth']) + 1 or (parent, side) in siblings):
+            raise ValueError('Invalid branch parent or repeated side')
+        siblings.add((parent, side))
+        if 'choice' in n or 'flow' in n:
+            flow = numeric(n.get('flow'))
+            if not n.get('choice') or flow is None or not 0 < flow < 1:
+                raise ValueError('Missing or nonfractional branching decision')
+        probing = any(k.startswith('probe_') for k in n)
+        seeds = {'seed_before', 'seed_after'}
+        if seeds.intersection(n) or (revision >= 9 and probing):
+            if not probing or not seeds.issubset(n) or not 0 <= int(n['seed_after']) <= int(n['seed_before']):
+                raise ValueError('Invalid branch seed counts')
+        if probing:
+            seconds = numeric(n['probe_seconds'])
+            if seconds is None or seconds < 0 or int(n['probe_cg']) < 0:
+                raise ValueError('Invalid probe time or pricing count')
+            for tier in ('lp', 'heur', 'exact'):
+                requested, attempted, paired = map(int, n['probe_' + tier].split('/'))
+                if not 0 <= 2 * paired <= attempted <= 2 * requested:
+                    raise ValueError('Invalid paired branch tests: ' + tier)
+            if 'probe_side_seconds' in n:
+                parts = [numeric(t) for t in n['probe_side_seconds'].split('/')]
+                if (len(parts) != 3 or any(t is None or t < 0 for t in parts)
+                        or sum(parts) > seconds + 1e-6):
+                    raise ValueError('Invalid branch side time')
+        counts = {'support_labels', 'support_checks', 'support_prunes'}
+        support = counts | {'support_step', 'support_reused'}
+        if support.intersection(n) or (revision >= 9 and 'enum_status' in n):
+            if ('enum_status' not in n or not (counts | {'support_step'}).issubset(n)
+                    or (revision >= 9 and 'support_reused' not in n)
+                    or any(int(n[k]) < 0 for k in counts)
+                    or not 0 <= int(n.get('support_reused', 0)) <= int(n['support_labels'])
+                    or n['support_step'] not in ('start', 'bounds', 'support_backward', 'support_forward',
+                                                 'last_backward', 'last_forward', 'elementary_backward',
+                                                 'elementary_forward', 'joins', 'recover', 'done')
+                    or (n['support_step'] == 'done') != (n['enum_status'] == 'Complete')):
+                raise ValueError('Invalid completion-table evidence')
+        times = ('enum_search_seconds', 'enum_final_seconds', 'enum_solver_seconds')
+        if set(times + ('enum_recovered_rows',)).intersection(n) or (revision >= 9 and 'enum_status' in n):
+            search, final, solver = (numeric(n.get(k)) for k in times)
+            recovered = int(n.get('enum_recovered_rows', -1))
+            if ('enum_status' not in n or recovered < 0 or None in (search, final, solver)
+                    or search < 0 or not 0 <= solver <= final
+                    or (n['enum_status'] != 'Complete' and (final or recovered))):
+                raise ValueError('Invalid final MIP evidence')
+        if 'enum_status' in n:
+            attempts.append(n)
+            if (n['enum_status'] not in ('Complete', 'NotApplicable', 'ResourceLimit', 'TimeLimit', 'Error')
+                    or (n['enum_status'] != 'Complete' and int(n['enum_routes']) != 0)
+                    or numeric(n['enum_threshold']) is None or int(n['enum_candidates']) < int(n['enum_routes'])
+                    or min(int(n['enum_routes']), int(n['enum_labels']), int(n['enum_joins'])) < 0):
+                raise ValueError('Invalid enumeration evidence')
+        seen[n['node']] = n
+    totals = {'calls': len(attempts), 'complete': sum(n['enum_status'] == 'Complete' for n in attempts)}
+    for key, suffix in [('routes', 'routes'), ('labels', 'labels'), ('join_checks', 'joins')]:
+        totals[key] = sum(int(n['enum_' + suffix]) for n in attempts)
+    if any(int(metrics['enumeration_' + key]) != total for key, total in totals.items()):
+        raise ValueError('Enumeration totals disagree with node records')
+
+
+def read_progress(log, row, reference):
+    """Static stage only. A restricted objective or a child's bound is not a global LB."""
+    roots = [solomon.fields(x) for x in re.findall(r'^ROOT_PROGRESS (.*)$', log, re.M)]
+    nodes = [solomon.fields(x) for x in re.findall(r'^BP_PROGRESS (.*)$', log, re.M)]
+    events = [solomon.fields(x) for x in re.findall(r'^UB_PROGRESS (.*)$', log, re.M)]
+    groups = [solomon.fields(x) for x in re.findall(r'^ROOT_WORK (.*)$', log, re.M)]
+    if not roots and not nodes and not events and not groups:
+        return  # Historical logs, or interrupted before the first node.
+    metrics = row.get('metrics') or {}
+    if (not nodes or metrics.get('stage') != row['solve']['stage'] or
+            any(r['schema'] != '1' or r['stage'] != metrics['stage'] for r in roots + nodes)):
+        raise ValueError('Progress records missing or from another stage')
+    if len({r['node'] for r in nodes}) != len(nodes):
+        raise ValueError('Repeated BP node in progress')
+    for k in ('light', 'heavy', 'exact'):
+        counts = [int(r[k]) for r in nodes]
+        samples = [int(r[k]) for r in roots]
+        if (min(counts) < 0 or sum(counts) != int(metrics[k + '_calls']) or
+                samples != sorted(samples) or (samples and (samples[0] < 0 or samples[-1] > counts[0]))):
+            raise ValueError('Progress disagrees with pricing counters: ' + k)
+    if sum(r['level'] == 'exact' for r in roots) != int(nodes[0]['exact']):
+        raise ValueError('Incomplete exact root progress')
+    for r in nodes:
+        lb, ub = numeric(r['entry_lb']), numeric(r['entry_ub'])
+        if ((lb is not None and lb > reference + 1e-5) or (ub is not None and ub < reference - 1e-5)
+                or (lb is not None and ub is not None and lb > ub + 1e-5)):
+            raise ValueError('Global bounds at node entry conflict with reference')
+    for r in roots:
+        lb, ub = numeric(r['priced_lb']), numeric(r['integer_proposal'])
+        if lb is not None and (r['phase'] != 'cost' or r['level'] != 'exact' or
+                               r.get('softbox') == 'true' or lb > reference + 1e-5):
+            raise ValueError('Invalid exact root lower bound')
+        if ub is not None and ub < reference - 1e-5:
+            raise ValueError('Root proposal improves reference: review')
+    read_root_work(groups, roots, nodes, row)
+    check_branch_trace(nodes, metrics, int((row.get('profile') or {}).get('profile_revision', 0)))
+    read_upper_changes(events, nodes, row, reference)
+    row['rootProgress'], row['nodeProgress'] = roots, nodes
+
+
 def assess(log, execution, stage, reference, expected_profile):
     row = dict(status=execution['stopReason'] or 'IncompleteOutput', validated=False,
                optimal=False, referenceMatch=None, ub=None, lb=None, errors=[])
@@ -199,6 +360,8 @@ def assess(log, execution, stage, reference, expected_profile):
             raise ValueError('Bound exceeds reference feasible objective')
         if row['status'] == 'Infeasible':
             raise ValueError('Known feasible static instance reported infeasible')
+        if not execution['stopReason']:
+            read_progress(log, row, reference)
     except (ValueError, KeyError, TypeError, AssertionError) as exc:
         # An external cutoff before final output is incomplete, not a solver claim.
         if not execution['stopReason'] or row.get('reportedStatus'):

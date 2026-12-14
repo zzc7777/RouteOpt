@@ -58,6 +58,17 @@ std::optional<double> full(const StageProblem& s,const BranchContext& ctx,const 
 double coefficientAt(const RmpModelSnapshot& s,int column,int row) {for(auto [h,v]:s.columns.at(column).coefficients)if(h==row)return v;return 0;}
 void matrix() {
     {
+        using NodeCgDetail::startInArcMemory;
+        using Axis=BidirectionalSplitResource;
+        using Memory=Cuts::LmMemoryMode;
+        check(!startInArcMemory(Memory::Node,true,8.,Axis::Capacity) &&
+              startInArcMemory(Memory::Node,true,8.01,Axis::Capacity),"capacity memory threshold");
+        check(!startInArcMemory(Memory::Node,true,30.,Axis::Time) &&
+              startInArcMemory(Memory::Node,true,30.01,Axis::Time),"time memory threshold");
+        check(!startInArcMemory(Memory::Node,false,40.,Axis::Capacity) &&
+              startInArcMemory(Memory::Arc,false,1.,Axis::Time),"child/explicit memory choice");
+    }
+    {
         const auto sample=fractional();StageSolveSession session(sample);
         auto m=session.makeRmp({},{});m->addInitialRoutes();
         close(session.averageRouteLength(),10);

@@ -17,8 +17,9 @@ void check(bool b,const std::string& why){if(!b)throw std::runtime_error(why);}
 void close(double a,double b,const char* why){check(std::isfinite(a)&&std::isfinite(b)&&std::abs(a-b)<1e-6,why);}
 StageProblem sample(){StageProblem s;s.stageId=31;s.originStart={0,StartKind::Origin,0,{0,0},0,2};s.returnDepot={{0,0},100};
     s.customers={{3,{10,0},1,0,90,0},{8,{10,0},1,0,90,0},{17,{10,0},1,0,90,0}};s.fixedCostAfterTau=7;return s;}
-BpResult compare(const StageProblem& s,BranchStrategy strategy,PricingBackend backend,const EnumeratedStage& all,const MipReferenceResult& mip) {
-    BpOptions o(strategy,backend);auto r=DVRP_BpController{}.solve(s,o);
+BpResult compare(const StageProblem& s,BranchStrategy strategy,PricingBackend backend,const EnumeratedStage& all,const MipReferenceResult& mip,bool aligned=false) {
+    BpOptions o(strategy,backend);o.nodeCg.routeoptSchedule=aligned;
+    auto r=DVRP_BpController{}.solve(s,o);
     check(r.stageId==s.stageId&&r.strategy==strategy&&r.backend==backend,"result identity");
     if(mip.solution.status==SolveStatus::Infeasible) {
         check(r.status==BpStatus::Infeasible,r.message);check(!r.incumbent&&!r.upperBound,"infeasible incumbent");return r;
@@ -49,7 +50,25 @@ void allModes(const StageProblem& s,bool mustBranch=false) {
     for(auto strategy:strategies)for(auto backend:backends){auto r=compare(s,strategy,backend,all,mip);
         if(mustBranch)check(r.nodesSplit>0&&r.nodesSolved>1,"did not actually branch");}
 }
-void fractional(){allModes(sample(),true);}
+void fractional(){
+    const auto s=sample();allModes(s,true);
+    const auto all=enumerateStage(s);const auto mip=solveFullMip(all);
+    for(auto backend:backends)for(const bool aligned:{false,true})
+        for(auto strategy:{BranchStrategy::AggregatedUndirectedEdge,BranchStrategy::StartDirectedArc}) {
+            const auto r=compare(s,strategy,backend,all,mip,aligned);
+            check(r.nodes.size()>=3&&r.nodes.front().candidate&&!r.nodes.front().incomingSide,"missing root decision");
+            const auto selected=std::get<ArcDecision>(r.nodes.front().candidate->decision);
+            const bool positiveFirst=aligned&&strategy==BranchStrategy::AggregatedUndirectedEdge;
+            for(std::size_t id:{1u,2u}) {
+                const auto& node=r.nodes[id];
+                const bool positive=id==1?positiveFirst:!positiveFirst;
+                check(node.parentId==0&&node.context.nodeId==id&&node.incomingSide==positive,"wrong sibling priority");
+                check(node.context.decisions.size()==1,"missing child restriction");
+                const auto& d=std::get<ArcDecision>(node.context.decisions.front());
+                check(d.arc==selected.arc&&d.use==positive,"branch log and context disagree");
+            }
+        }
+}
 void external(){auto s=sample();s.externalStarts={{3,StartKind::External,99,{9,0},3,2},{42,StartKind::External,98,{0,0},0,0}};allModes(s);}
 void empty(){auto s=sample();s.customers.clear();allModes(s);s.externalStarts={{42,StartKind::External,99,{3,0},0,2}};allModes(s);s.externalStarts[0].startTime=99;allModes(s);}
 void infeasible(){auto s=sample();s.customers[0].dueDate=5;allModes(s);}

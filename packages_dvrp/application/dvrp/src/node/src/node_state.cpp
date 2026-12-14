@@ -8,6 +8,11 @@
 #include <limits>
 #include <cmath>
 namespace RouteOpt::Application::DVRP {
+void StageSolveSession::seedBranchProbePricing(const StageSolveSession& parent) {
+    pricing_.copyProbeTraversal(parent.pricing_); // checks identity before copying
+    averageRouteLength_=parent.averageRouteLength_;
+    lengthSamples_=parent.lengthSamples_;
+}
 bool StageSolveSession::publishIncumbent(const IntegerWitness& witness,const StageData* identity) {
     if(identity!=data_.get())throw std::invalid_argument("foreign stage incumbent identity");
     // Reverify against actual stage resources and the witness's own partition.

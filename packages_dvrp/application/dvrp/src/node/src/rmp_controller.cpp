@@ -148,6 +148,9 @@ namespace RouteOpt::Application::DVRP {
         std::vector<RmpRow> rows;
         std::map<int,int> customerRows, externalRows, capacityRows;
         std::map<DirectedArc,int> branchRows;
+        // BbNode::obtainBrcMap: the private trial matrix is constant across
+        // candidate pairs. Occurrence counts and LP indices are model-local.
+        std::map<DirectedArc,std::vector<std::pair<int,int>>> trialArcColumns;
         std::map<Cuts::CutId,int> cutRows;
         std::vector<int> artificialRows; // Artificial column index -> equality row (not total row count).
         OptimizationStamp stamp;
@@ -261,9 +264,10 @@ namespace RouteOpt::Application::DVRP {
         void requireUsable() const {
             if (!usable) throw std::logic_error("DVRP RMP invalidated by solver/numerical failure; rebuild the model");
         }
-        void invalidateResult() {
+        void invalidateResult(bool trialRowOnly=false) {
             input(revision<std::numeric_limits<std::size_t>::max(),"model revision exhausted");
             ++revision; feasibility.reset();recentOptimal=false;
+            if(!trialRowOnly)trialArcColumns.clear();
         }
         void removeColumns(const std::vector<std::size_t>& deleted) {
             if(deleted.empty())return;
@@ -934,6 +938,96 @@ namespace RouteOpt::Application::DVRP {
         result.dataStatistics.preparedRowEntries=p.preparedRowEntries;
         result.solveSeconds = std::chrono::duration<double>(std::chrono::steady_clock::now()-begin).count();
         return result;
+    }
+
+    // Private testing RMP only. Like call_branching.hpp::processLPTesting,
+    // add one row, test zero, flip to one, and remove the row before reuse.
+    std::array<RmpArcTrial,2> DVRP_RmpController::testNgArcPair(
+        const DirectedArc& arc,double seconds,double perSideSeconds) {
+        auto& p=*impl_;p.requireUsable();
+        input(p.options.ng && p.phase==RmpPhase::Cost && p.softColumns.empty() &&
+              isArcStrategy(p.context.strategy),"arc testing needs the unperturbed ng Cost pool");
+        input(std::isfinite(seconds)&&seconds>=0&&std::isfinite(perSideSeconds)&&perSideSeconds>=0,
+              "invalid branch LP allowance");
+        std::array<RmpArcTrial,2> tests{};
+        if(!seconds||!perSideSeconds)return tests;
+        const auto began=std::chrono::steady_clock::now();
+        auto elapsed=[&]{return std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();};
+        if(p.trialArcColumns.empty()) {
+            // Never publish a partial map on timeout. Project with the DVRP
+            // strategy so source keys and the distinct return endpoint survive.
+            decltype(p.trialArcColumns) index;
+            for(const auto& c:p.columns) {
+                if(elapsed()>=seconds)return tests;
+                for(const auto& edge:routeBranchArcs(c.route,p.context.strategy)) {
+                    auto& entries=index[edge];
+                    if(!entries.empty() && entries.back().first==c.lpColumn)++entries.back().second;
+                    else entries.emplace_back(c.lpColumn,1);
+                }
+            }
+            p.trialArcColumns.swap(index);
+        }
+        const auto found=p.trialArcColumns.find(arc);
+        if(found==p.trialArcColumns.end() || elapsed()>=seconds)return tests;
+        std::vector<int> cols;std::vector<double> values;
+        cols.reserve(found->second.size());values.reserve(found->second.size());
+        for(auto [column,multiplicity]:found->second) {
+            cols.push_back(column);values.push_back(double(multiplicity));
+        }
+        int row=count(p.rows.size());
+        auto& solver=p.owner.solver;
+        p.invalidateResult(/*trialRowOnly=*/true);
+        try {
+            // processLPTesting does not need a basis for these two scores.
+            // The trial session owns its environment; restore crossover for
+            // subsequent heuristic probes, including on a failed LP.
+            checked(solver.setEnvCrossOver(SOLVER_CROSSOVER_DOWN),"disable trial LP crossover");
+            checked(solver.addConstraint(count(cols.size()),cols.data(),values.data(),SOLVER_EQUAL,0.,nullptr),
+                    "add trial arc row");
+            for(std::size_t side=0;side<2;++side) {
+                const double start=side?elapsed():0.;
+                const double deadline=std::min(seconds,start+perSideSeconds);
+                if(elapsed()>=seconds)break;
+                auto& trial=tests[side];trial.attempted=true;
+                if(side) {
+                    double rhs=1.;
+                    checked(solver.setRhs(row,1,&rhs),"flip trial arc row");
+                }
+                checked(solver.updateModel(),"update trial arc row");
+                checked(solver.setEnvMethod(SOLVER_BARRIER),"trial LP method");
+                auto left=deadline-elapsed();
+                if(left>0) {
+                    checked(solver.setEnvTimeLimit(left),"trial LP time limit");
+                    checked(solver.optimize(),"trial LP optimize");
+                    int raw{};checked(solver.getStatus(&raw),"trial LP status");
+                    if(RmpDetail::classifyLpStatus(raw)==RmpLpStatus::OptimalRmp) {
+                        double obj{};checked(solver.getObjVal(&obj),"trial objective");
+                        verify(std::isfinite(obj),"non-finite trial objective");
+                        std::vector<double> x(p.totalColumns());
+                        checked(solver.getX(0,p.totalColumns(),x.data()),"trial primal");
+                        bool integral=true;
+                        for(const auto& c:p.columns) {
+                            const auto value=x[c.lpColumn];
+                            verify(std::isfinite(value),"non-finite trial route value");
+                            if(std::abs(value)<=TOLERANCE)continue;
+                            if(std::abs(value-1.)>TOLERANCE) {integral=false;break;}
+                            trial.integralProposal.push_back(c.route);
+                        }
+                        if(!integral)trial.integralProposal.clear();
+                        if(elapsed()<deadline)trial.objective=obj;
+                    }
+                }
+                trial.seconds=elapsed()-start;
+            }
+            checked(solver.delConstraints(1,&row),"delete trial arc row");
+            checked(solver.updateModel(),"restore trial matrix");
+            checked(solver.setEnvCrossOver(SOLVER_CROSSOVER_DEFAULT),"restore trial LP crossover");
+        } catch(...) {
+            p.usable=false;
+            solver.setEnvCrossOver(SOLVER_CROSSOVER_DEFAULT);
+            throw;
+        }
+        return tests;
     }
 
     void DVRP_RmpController::enterCostPhase() {

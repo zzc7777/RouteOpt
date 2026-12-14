@@ -54,6 +54,8 @@ public:
     StageSolveSession& operator=(const StageSolveSession&)=delete;
     const std::shared_ptr<const StageData>& data() const {return data_;}
     DVRP_PricingController& pricing() {return pricing_;}
+    // A private trial inherits only traversal and stabilization statistics.
+    void seedBranchProbePricing(const StageSolveSession& parent);
     std::unique_ptr<DVRP_RmpController> makeRmp(const BranchContext&,RmpOptions);
     std::unique_ptr<DVRP_RmpController> cloneCached(std::size_t,const BranchContext&,RmpOptions,bool*,bool useBasis);
     std::optional<std::size_t> cacheModel(std::unique_ptr<DVRP_RmpController>,std::size_t maxColumns);

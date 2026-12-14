@@ -24,6 +24,11 @@ namespace RouteOpt::Application::DVRP::NodeCgDetail {
         bool reductionConsidered{}, recovering{};
         std::size_t recoveryRounds{};
         double referenceSeconds{}, bestRelativeGain{}, trialStarted{}, trialDeadline{};
+        // call_dynamic_ng.cpp::dssrRound: the first post-reduction closure
+        // replaces the unshrunk baseline. Each later closure is one sample.
+        void observeDssrPass(double seconds) {
+            if(!recoveryRounds || seconds>referenceSeconds)referenceSeconds=seconds;
+        }
         double trialObjective{};
         std::shared_ptr<const NgState> saved;
         std::vector<StageRoute> savedRoutes;
@@ -60,9 +65,18 @@ namespace RouteOpt::Application::DVRP::NodeCgDetail {
         std::span<const RmpColumn>,const CutOptions&,Clock::time_point,RootCgResult&);
     using Rank1SupportHistory=std::deque<std::vector<StageRoute>>;
     void rememberRank1Support(Rank1SupportHistory&,const RmpLpResult&,std::span<const RmpColumn>);
+    bool startInArcMemory(Cuts::LmMemoryMode mode,bool root,double mean,BidirectionalSplitResource axis);
+    // One-shot tail-off comparison only. Never a certificate of the new LP.
+    struct RetirementReference {
+        double previousBound;
+        std::size_t previousRevision;
+        std::shared_ptr<const CutState> reduced;
+    };
     std::shared_ptr<const CutState> nextCuts(StageSolveSession&,const RmpLpResult&,
         std::span<const RmpColumn>,const CutOptions&,Clock::time_point,RootCgResult&,
-        double absoluteGapTolerance=1e-6,double relativeGapTolerance=1e-8,Rank1SupportHistory* history=nullptr);
+        double absoluteGapTolerance=1e-6,double relativeGapTolerance=1e-8,Rank1SupportHistory* history=nullptr,
+        BidirectionalSplitResource axis=BidirectionalSplitResource::Time,
+        const RetirementReference* retired=nullptr);
     std::shared_ptr<const CutState> shrinkCutMemory(StageSolveSession&,const RmpLpResult&,
         std::span<const RmpColumn>,const CutOptions&,Clock::time_point,RootCgResult&);
 }

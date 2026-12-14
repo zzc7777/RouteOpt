@@ -28,7 +28,7 @@ import static_gap_baseline as baseline
 import c203_trace_patch as patch
 
 ROOT = b.ROOT
-SCHEMA = 3
+SCHEMA = 6
 TOOL_HASHES = dict(a.LOADED_TOOL_HASHES)
 for _module in (night, gap, patch):
     TOOL_HASHES[str(Path(_module.__file__).resolve())] = b.digest(_module.__file__)
@@ -484,7 +484,7 @@ def execute(out, m, rows):
            a.assess(log,x,stage,reference,'aligned'))
         if engine=='dvrp' and r.get('profile'):
             night.check_echo(r,'current',cfg)
-            for key,value in dict(profile_revision='7',rank1_search='adaptive',cut_schedule='routeopt',domain_updates='true',pool_mip='false',column_lifecycle='true',routeopt_schedule='true',softbox='true',
+            for key,value in dict(profile_revision='10',rank1_search='adaptive',cut_schedule='routeopt',domain_updates='true',pool_mip='false',column_lifecycle='true',routeopt_schedule='true',softbox='true',
                 resource_mode='single',routeopt_supply='true',frontier_joins='true',batch_size='30').items():
                 if r['profile'].get(key)!=value:
                     r['errors'].append('Alignment configuration differs: '+key)

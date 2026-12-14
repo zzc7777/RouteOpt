@@ -11,6 +11,35 @@ void check(bool b,const char* m){if(!b)throw std::runtime_error(m);}
 StageProblem sample(){StageProblem s;s.stageId=7;s.originStart={0,StartKind::Origin,0,{0,0},0,2};s.returnDepot={{0,0},100};
     s.customers={{3,{10,0},1,0,90,0},{8,{10,0},1,0,90,0},{17,{10,0},1,0,90,0}};return s;}
 void lifecycle() {
+    // 7 customers on the same ray: every covering LP pays at least 14 for
+    // customer 7, and a monotone visit to all customers costs exactly 14.
+    // Exercise the real entry threshold (13,699 distinct nonempty sequences),
+    // not just cleanColumnsRouteOpt() on a small model with no CG scheduler.
+    {
+        auto s=sample();s.originStart.remainingCapacity=7;s.customers.clear();
+        for(int i=1;i<=7;++i)s.customers.push_back({i,{double(i),0},1,0,90,0});
+        StageSolveSession session(s);
+        std::vector<RmpColumn> pool;
+        std::vector<int> path;
+        std::function<void(int,int)> visit=[&](int last,int cost) {
+            if(last)pool.push_back({pool.size(),{0,path},double(cost+last),0});
+            for(int i=1;i<=7;++i)if(std::find(path.begin(),path.end(),i)==path.end()) {
+                path.push_back(i);visit(i,cost+std::abs(i-last));path.pop_back();
+            }
+        };
+        visit(0,0);
+        NodeState root{{0,BranchStrategy::StartDirectedArc,{}},session.remember(pool)};
+        RootCgOptions o(PricingBackend::PlainLabeling);
+        o.routeoptColumnLifecycle=o.routeoptSchedule=true;
+        const auto r=DVRP_NodeSolver{}.solve(session,root,o);
+        check(r.status==RootCgStatus::IntegerGapClosed || r.status==RootCgStatus::LpConverged,r.message.c_str());
+        check(r.snapshot && std::abs(*r.snapshot->lp.objective-14.)<1e-6,"cleanup changed ray LP");
+        check(r.lpReuse.cleanupCalls && r.lpReuse.removedColumns,"entry cleanup skipped");
+        const auto it=std::find_if(r.iterations.begin(),r.iterations.end(),[](const auto& l){return l.removedColumns>0;});
+        check(it!=r.iterations.end() && it->requestedLpMethod==RmpLpMethod::Primal &&
+              !it->bound && it+1!=r.iterations.end() && (it+1)->modelRevision!=it->modelRevision,
+              "cleanup must use refreshed prices and reoptimize before certification");
+    }
     // More than 100 distinct registration operations fit a tiny LIVE catalog.
     // A queued sibling's original identity must survive all those collections.
     {

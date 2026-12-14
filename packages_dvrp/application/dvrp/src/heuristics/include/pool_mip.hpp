@@ -28,6 +28,7 @@ struct PoolMipResult {
     bool poolOptimal{};
     std::size_t inputColumns{}, eligibleColumns{}, rejectedColumns{}, duplicateColumns{}, nonzeros{};
     double seconds{}, mipSeconds{};
+    std::size_t recoveredRows{};
     std::size_t modelsCreated{}, modelsDestroyed{}, environmentsCreated{}, environmentsDestroyed{};
     std::string message;
 };
@@ -37,6 +38,6 @@ void validatePoolMipOptions(const PoolMipOptions&);
 // Time cap is min(options.timeLimitSeconds, timeLimitSeconds), including preparation.
 // PoolInfeasible is ONLY a diagnosis of these filtered columns, never the full node.
 PoolMipResult solvePoolMip(const StageProblem&, const BranchContext&, std::span<const RmpColumn>,
-                          const PoolMipOptions&, double timeLimitSeconds);
+                          const PoolMipOptions&, double timeLimitSeconds,const CutState* finalCuts=nullptr);
 }
 #endif

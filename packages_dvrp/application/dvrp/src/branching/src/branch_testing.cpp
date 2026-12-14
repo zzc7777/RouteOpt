@@ -2,7 +2,7 @@
  * Sources: branching/common/initial_screen.hpp, candidate_testing.hpp,
  * bkf_get_k.cpp, bkf_update.cpp and helper_bkf.cpp in the original tree.
  * DVRP differences: stage-private state; deterministic ties; only complete
- * paired observations rank; no extreme-ratio clipping or ML; BKF scans bounded
+ * paired observations rank; ratio clipping on the aligned path only; no ML. BKF scans bounded
  * integer K with the original 100-panel Simpson objective instead of gamma/root
  * range reduction. These are scoring heuristics, NEVER pruning certificates. */
 #include "branch_testing.hpp"
@@ -110,6 +110,50 @@ namespace RouteOpt::Application::DVRP {
         if(!std::isfinite(next) || mean.count==std::numeric_limits<std::size_t>::max())return false;
         mean.sum=next;++mean.count;++statistics_.samples;return true;
     }
+    std::vector<BranchCandidate> BranchTestingState::rankRouteOpt(std::span<const BranchCandidate> candidates,
+        std::span<const BranchProbeSample> samples,double parentObjective) {
+        // candidate_testing.hpp::reviseExtremeUnbalancedScore. Compute the
+        // ratio comparison in logs to avoid overflow for tiny improvements.
+        struct Pair {
+            std::array<std::optional<BranchProbeSample>,2> sides;
+            long double logRatio{};
+        };
+        std::map<BranchDecision,Pair> pairs;
+        std::optional<std::size_t> level;
+        for(const auto& sample:samples) {
+            const auto k=index(sample.level);
+            require(!level||*level==k,"mixed trial phases");level=k;
+            const auto gain=lift(sample,parentObjective);
+            if(!gain)continue;
+            auto& entry=pairs[key(sample.candidate)].sides[sample.side?1:0];
+            require(!entry,"duplicate completed branch side");
+            entry=sample;
+            // The private working copy is in gains, so its base is zero.
+            entry->objective=std::max(*gain,scoreFloor);
+        }
+        std::size_t count=0;long double sum=0;
+        for(auto& [id,p]:pairs)if(p.sides[0]&&p.sides[1]) {
+            p.logRatio=std::abs(std::log(static_cast<long double>(*p.sides[0]->objective))-
+                                std::log(static_cast<long double>(*p.sides[1]->objective)));
+            sum+=p.logRatio;++count;
+        }
+        const auto cutoff=(count?sum/count:0)+std::log(3.L);
+        double maxBalanced=0;
+        for(const auto& [id,p]:pairs)if(p.sides[0]&&p.sides[1]&&p.logRatio<=cutoff)
+            maxBalanced=std::max({maxBalanced,*p.sides[0]->objective,*p.sides[1]->objective});
+        std::vector<BranchProbeSample> adjusted;adjusted.reserve(count*2);
+        for(auto& [id,p]:pairs)if(p.sides[0]&&p.sides[1]) {
+            if(p.logRatio>cutoff) {
+                const bool right=*p.sides[1]->objective>=*p.sides[0]->objective;
+                auto& larger=*p.sides[right]->objective;
+                larger=std::min(maxBalanced,larger);
+            }
+            for(auto& s:p.sides)adjusted.push_back(std::move(*s));
+        }
+        auto result=rank(candidates,adjusted,0.,candidates.size());
+        for(const auto& sample:adjusted)record(sample,0.);
+        return result;
+    }
     std::vector<BranchCandidate> BranchTestingState::rank(std::span<const BranchCandidate> candidates,
         std::span<const BranchProbeSample> samples,double parentObjective,std::size_t cap) const {
         std::map<BranchDecision,std::size_t> locations;
@@ -139,15 +183,20 @@ namespace RouteOpt::Application::DVRP {
         return result;
     }
     BranchKChoice BranchTestingState::bestK(ProbeLevel level,std::size_t available,std::size_t cap,
-        std::optional<double> upperBound,double lowerBound){
+        std::optional<double> upperBound,double lowerBound,std::size_t population){
         const auto at=index(level);++statistics_.bkfCalls;
         const auto fixed=std::min(cap,available);
-        // The finite candidate pool supplies N; configured cap supplies M. Unlike
-        // original static N=100/4, calibration never claims unavailable candidates.
-        const double alpha=available?std::min(maxAlpha,static_cast<double>(cap)/static_cast<double>(available)):0;
+        // bkf_update.cpp::evaluateM1 fixes alpha from M and N. The
+        // screening step, not the calibration ratio, uses availability.
+        const auto denominator=population?population:available;
+        const double alpha=denominator?std::min(maxAlpha,double(cap)/double(denominator)):0.;
         BranchKChoice choice{fixed,alpha,false};
         auto finish=[&]{statistics_.lastK[at]=choice.count;if(choice.adapted)++statistics_.bkfAdaptations;return choice;};
         const bool first=!initialized_[at];initialized_[at]=true;
+        if(first && population && cap) {
+            choice.count=std::min(population,available);
+            return finish();
+        }
         // Bound this numerical policy independently of an arbitrarily large user
         // count; beyond this allowance the unchanged configured cap is returned.
         if(first || fixed<=1 || fixed>4096 || !upperBound || !std::isfinite(*upperBound) || !std::isfinite(lowerBound) ||

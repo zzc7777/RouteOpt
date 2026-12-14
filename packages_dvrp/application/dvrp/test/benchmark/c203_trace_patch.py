@@ -152,7 +152,7 @@ struct Exit {std::function<void()> f;~Exit() noexcept {try{f();}catch(...){}}};
 }
 '''
 
-# Only in the isolated DVRP binary. The v2 capture is written AFTER price()
+# Only in the isolated DVRP binary. The v4 capture is written AFTER price()
 # times the search, but inspection/IO still counts against the stage clock.
 CUT_REPLAY = r'''
 #include <cstdlib>
@@ -178,27 +178,37 @@ inline bool selectedReplay(){
 inline std::string replayName(){return "pricing-cut-"+std::to_string(current)+".txt";}
 inline unsigned long long capturedPriceId=0;
 inline std::vector<double> rawDual,rawRc;
-template<class Data,class Dual,class Options,class Result,class Graph>
+template<class Data,class Dual,class Options,class Result,class Graph,class Slots>
 inline bool capturePrice(const Data& data,const Dual& d,const Options& o,const Options& effective,
-                         const Result& r,const Graph& forward,const Graph& backward,double tol,double rcTol){
+                         const Slots& slots,const Result& r,const Graph& forward,const Graph& backward,double tol,double rcTol){
     const auto& s=data.stage;
     // This schema cannot discard a branch, external start, safe-arc mask,
     // heuristic price, or one side of a partially populated topology cache.
+    const bool supportedResources=(int(o.splitResource)==0 && d.relaxCapacity) ||
+                                  (int(o.splitResource)==1 && !d.relaxCapacity);
     if(treeDepth!=0 || !d.context.decisions.empty() || !d.branches.empty() || !s.externalStarts.empty() ||
-       !d.relaxCapacity || !d.ng || !d.cuts || d.cuts->definitions.empty() || d.heuristicOnly ||
+       !supportedResources || !d.ng || !d.cuts || d.cuts->definitions.empty() || d.heuristicOnly ||
        int(o.level)!=2 || int(d.phase)!=1 || int(o.backend)!=1 || int(o.direction)!=1 ||
-       int(o.splitResource)!=0 || o.safeArcs.enabled || !o.cacheBucketGraph ||
+       o.safeArcs.enabled || !o.cacheBucketGraph ||
        !forward || !backward || r.statistics.graphCacheHits!=2 || r.statistics.graphBuilds!=0){
         emit("pricing_capture_unsupported");return false;
     }
     const auto name=replayName();
     if(std::filesystem::exists(name))throw std::runtime_error("pricing capture already exists: "+name);
     std::ofstream f(name+".tmp");f.exceptions(std::ios::badbit|std::ios::failbit);
-    replayInput(f,2,s,d,effective);
+    replayInput(f,5,s,d,effective);
     f<<"CALL "<<current<<' '<<o.meetingFraction<<' '<<o.balanceBidirectional<<' '
      <<o.bidirectionalHeuristics<<' '<<o.cacheBucketGraph<<' '<<o.safeArcs.enabled<<' '
      <<o.safeArcs.jumpArcs<<' '<<o.safeArcs.maxWork<<' '<<bool(o.incumbentRouteCost)<<' '
      <<o.incumbentRouteCost.value_or(0)<<' '<<tol<<' '<<rcTol<<'\n';
+    if(forward->axis!=backward->axis)throw std::logic_error("replay axes disagree");
+    f<<"TRIAL "<<int(forward->axis)<<' '<<bool(o.cutDirectionSeconds)<<' '
+     <<o.cutDirectionSeconds.value_or(0.)<<'\n';
+    if(forward->topology!=backward->topology)throw std::logic_error("replay orders disagree");
+    f<<"ORDER "<<int(forward->topology)<<'\n';
+    f<<"SLOTS "<<slots.size();
+    for(const auto& kv:slots)f<<' '<<kv.first<<' '<<kv.second;
+    f<<'\n';
     auto seq=[&](const auto& v){f<<v.size();for(auto x:v)f<<' '<<x;f<<'\n';};
     f<<"CUTS "<<d.cuts->revision<<' '<<d.cuts->definitions.size()<<'\n';
     for(const auto& c:d.cuts->definitions){
@@ -305,7 +315,10 @@ def patch_tree(source, engine):
         C203Trace::nextProgress=5;
         auto replayOptions=o;
         const auto& bi=impl_->bidirectional;
-        if(o.balanceBidirectional && bi.hasBalance && bi.configuredFraction==o.meetingFraction && bi.configuredSplitResource==o.splitResource)
+        const auto replaySlots=bi.frontierSlots;
+        if(o.balanceBidirectional && bi.hasBalance && bi.configuredFraction==o.meetingFraction &&
+           bi.configuredSplitResource==o.splitResource && bi.alignedBalance==o.routeoptSupply &&
+           (o.level==PricingLevel::Exact || o.routeoptSupply))
             replayOptions.meetingFraction=bi.balancedFraction;
         C203Trace::replay(impl_->data.stage,d,replayOptions);
         C203Trace::emit("pricing_begin",{{"stage",double(r.stageId)},{"node",double(r.context.nodeId)},
@@ -337,7 +350,7 @@ def patch_tree(source, engine):
             {"frontier_connections",double(z.frontierConnections)},
             {"threshold_queries",double(z.candidateThresholdQueries)},{"tuple_updates",double(z.candidateTupleUpdates)},
             {"bound_skips",double(z.boundSkips)},{"graph_seconds",z.graphBuildSeconds}});
-        if(C203Trace::selectedReplay() && C203Trace::capturePrice(impl_->data,d,o,replayOptions,r,
+        if(C203Trace::selectedReplay() && C203Trace::capturePrice(impl_->data,d,o,replayOptions,replaySlots,r,
             impl_->graph,bi.graph,RouteOpt::TOLERANCE,RouteOpt::RC_TOLERANCE))
             C203Trace::capturedPriceId=C203Trace::current;
         return r;

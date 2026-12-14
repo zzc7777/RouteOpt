@@ -144,6 +144,7 @@ SolverProfile makeSolverProfile(std::string_view name) {
         o.nodeCg.cuts.routeoptSchedule=true;
         o.nodeCg.pricing.bidirectionalBucketBounds=true;
         o.nodeCg.routeoptSchedule=true;o.nodeCg.softBox=true;
+        o.enumeration.ngCompletion=true;
         o.nodeCg.routeoptColumnLifecycle=true;
         o.nodeCg.rmp.relaxCapacity=true;
         o.nodeCg.pricing.routeoptSupply=true;o.nodeCg.pricing.frontierJoins=true;
@@ -323,6 +324,22 @@ SolverArguments parseSolverArguments(std::span<const std::string_view> arguments
     // irrespective of command-line order. Legacy --stage-seconds remains stage-only.
     if(values.contains("stage-seconds"))applySolverOption(parsed.profile,"stage-seconds",values.at("stage-seconds"));
     for(const auto& [key,value]:values)if(key!="profile" && key!="stage-seconds")applySolverOption(parsed.profile,key,value);
+    auto& o=parsed.profile.options;
+    if(parsed.profile.name=="aligned" && o.strategy==BranchStrategy::AggregatedUndirectedEdge &&
+       o.nodeCg.ng.enabled && values.contains("branch-testing") &&
+       (values.at("branch-testing")=="fixed"||values.at("branch-testing")=="bkf")) {
+        // Non-learning RouteOpt: the first BKF request uses N, subsequent
+        // estimates use M. One winner, no separate exact playoff.
+        auto& t=o.branchTesting;
+        t.lpCandidates=t.useBkf?60:30;t.heuristicCandidates=3;t.exactCandidates=1;
+        if(t.useBkf) {t.lpPopulation=100;t.heuristicPopulation=4;}
+        // No independent 0.1/0.25 s cap cutting off otherwise productive
+        // tests. Formal LP, stage, and label/iteration limits still apply.
+        t.nodeSeconds=t.stageSeconds=o.timeLimitSeconds;
+        t.lpSeconds=o.nodeCg.rmp.timeLimitSeconds;t.heuristicSeconds=o.nodeCg.timeLimitSeconds;
+        t.maxHeuristicIterations=std::max<std::size_t>(1,o.nodeCg.maxIterations);
+        t.maxLabels=std::max<std::size_t>(1,o.nodeCg.pricing.maxLabels);
+    }
     validateSolverProfile(parsed.profile);
     return parsed;
 }
@@ -335,6 +352,7 @@ std::string solverOptionFields(const BpOptions& o) {
         << " enumeration=" << truth(o.enumeration.enabled) << " enumeration_seconds=" << o.enumeration.timeLimitSeconds
         << " enumeration_labels=" << o.enumeration.maxLabels << " enumeration_routes=" << o.enumeration.maxRoutes
         << " enumeration_relative_gap=" << o.enumeration.maxRelativeGap
+        << " enumeration_ng_completion=" << truth(o.enumeration.enabled && o.enumeration.ngCompletion && c.ng.enabled)
         << " node_seconds=" << c.timeLimitSeconds << " lp_seconds=" << c.rmp.timeLimitSeconds
         << " pricing_seconds=" << p.timeLimitSeconds << " max_iterations=" << c.maxIterations
         << " max_labels_per_start=" << p.maxLabels << " bucket_count=" << p.bucketCount
@@ -418,6 +436,7 @@ std::string solverOptionFields(const BpOptions& o) {
         << " rmp_dual_simplex=" << truth(c.rmp.dualSimplex)
         << " branch_testing=" << truth(o.branchTesting.enabled) << " branch_history=" << truth(o.branchTesting.useHistory)
         << " branch_bkf=" << truth(o.branchTesting.useBkf) << " branch_lp_candidates=" << o.branchTesting.lpCandidates
+        << " branch_lp_population=" << o.branchTesting.lpPopulation << " branch_heuristic_population=" << o.branchTesting.heuristicPopulation
         << " branch_heuristic_candidates=" << o.branchTesting.heuristicCandidates << " branch_exact_candidates=" << o.branchTesting.exactCandidates
         << " branch_node_seconds=" << o.branchTesting.nodeSeconds << " branch_stage_seconds=" << o.branchTesting.stageSeconds
         << " branch_lp_seconds=" << o.branchTesting.lpSeconds << " branch_heuristic_seconds=" << o.branchTesting.heuristicSeconds
@@ -444,11 +463,183 @@ void writeSolverRunLog(std::ostream& out,const BpOptions& options) {
 }
 void writeEffectiveSolverProfile(std::ostream& out,const SolverProfile& profile,std::string_view backend) {
     auto text=stream();
-    text<<"CONFIG schema=1 profile="<<std::quoted(profile.name)<<" profile_revision="<<(profile.name=="aligned"?7:1)
+    text<<"CONFIG schema=1 profile="<<std::quoted(profile.name)<<" profile_revision="<<(profile.name=="aligned"?10:1)
         <<" profile_status="<<(profile.name=="aligned"?"candidate":"frozen-defaults")
         <<" solver="<<std::quoted(std::string(backend))<<" options_id="<<solverOptionsId(profile.options)
         <<' '<<solverOptionFields(profile.options)<<'\n';
     out<<text.str();
+}
+namespace {
+// Read only the finished CG log; no timer, formatting or I/O inside pricing.
+// All distances are the variable route cost (no fixedCostAfterTau).
+const char* pricingWorkName(RootPricingWork value) {
+    switch(value) {
+    case RootPricingWork::Initial: return "initial";
+    case RootPricingWork::NgRecovery: return "ng_recovery";
+    case RootPricingWork::NgStrengthen: return "ng_strengthen";
+    case RootPricingWork::NgMandatory: return "ng_mandatory";
+    case RootPricingWork::NgRollback: return "ng_rollback";
+    case RootPricingWork::CutRcc: return "cut_rcc";
+    case RootPricingWork::CutRank1: return "cut_rank1";
+    case RootPricingWork::CutArc: return "cut_arc";
+    case RootPricingWork::Retirement: return "retirement";
+    case RootPricingWork::CutShrink: return "cut_shrink";
+    case RootPricingWork::CutRollback: return "cut_rollback";
+    case RootPricingWork::CapacityRepair: return "capacity_repair";
+    }
+    throw std::logic_error("invalid pricing work type");
+}
+const char* enumerationResultName(EnumerationStatus status) {
+    switch(status) {
+        case EnumerationStatus::Complete:return "Complete";
+        case EnumerationStatus::TimeLimit:return "TimeLimit";
+        case EnumerationStatus::ResourceLimit:return "ResourceLimit";
+        case EnumerationStatus::Error:return "Error";
+        case EnumerationStatus::NotApplicable:return "NotApplicable";
+    }
+    return "Unknown";
+}
+void writeTrialProgress(std::ostream& out,const BranchProbeReport& report) {
+    out<<" probe_seconds="<<report.seconds<<" probe_cg="<<report.pricingCalls;
+    out<<" seed_before="<<report.seedColumns<<" seed_after="<<report.keptSeedColumns;
+    constexpr const char* names[]={"lp","heur","exact"};
+    double sideSeconds[3]{};
+    for(std::size_t k=0;k<report.choices.size();++k) {
+        std::size_t pairs=0,sides=0;
+        const BranchProbeSample* first=nullptr;
+        for(const auto& sample:report.samples)if(static_cast<std::size_t>(sample.level)==k) {
+            ++sides;
+            sideSeconds[k]+=sample.seconds;
+            if(!sample.side)first=&sample;
+            else {
+                if(first && first->completed && sample.completed &&
+                   first->candidate.decision==sample.candidate.decision)++pairs;
+                first=nullptr;
+            }
+        }
+        out<<" probe_"<<names[k]<<"="<<report.choices[k].count<<'/'<<sides<<'/'<<pairs;
+    }
+    // Paired LP setup, screening and scoring are part of the enclosing
+    // probe_seconds only. Never add these components to formal pricing.
+    out<<" probe_side_seconds="<<sideSeconds[0]<<'/'<<sideSeconds[1]<<'/'<<sideSeconds[2];
+}
+void writeBranchChoice(std::ostream& out,const BpNodeRecord& node) {
+    out<<" parent="<<(node.parentId?std::to_string(*node.parentId):"NA")
+       <<" side="<<(node.incomingSide?(*node.incomingSide?"plus":"minus"):"NA");
+    if(!node.candidate)return;
+    const auto& pick=*node.candidate;
+    if(const auto* edge=std::get_if<ArcDecision>(&pick.decision)) {
+        auto endpoint=[&](const ArcEndpoint& e) {
+            if(e.kind==ArcEndpointKind::Customer)out<<'C'<<e.customerId;
+            else if(e.kind==ArcEndpointKind::Source)out<<'S'<<edge->arc.startKey;
+            else out<<'R';
+        };
+        out<<" choice="<<edge->arc.startKey<<':';endpoint(edge->arc.from);out<<'-';endpoint(edge->arc.to);
+    } else {
+        const auto& pair=std::get<RfDecision>(pick.decision);
+        const auto token=[](const RfElement& e){return e.kind==RfElementKind::Customer?'C':'K';};
+        out<<" choice=rf:"<<token(pair.first)<<pair.first.key<<'-'<<token(pair.second)<<pair.second.key;
+    }
+    out<<" flow="<<pick.flow;
+}
+void writeProgress(std::ostream& out,const BpResult& result) {
+    struct Calls { std::size_t light{},heavy{},exact{}; };
+    std::map<RootPricingWork,Calls> rootCalls;
+    for(const auto& node:result.nodes) {
+        std::size_t light=0,heavy=0,exact=0,added=0;
+        std::size_t levelCalls=0;
+        std::optional<PricingLevel> previous;
+        RmpPhase phase=RmpPhase::Feasibility;
+        for(const auto& it:node.iterations) {
+            added+=it.addedColumns;
+            const bool called=it.pricingStatistics.has_value();
+            const bool isLight=it.pricingLevel==PricingLevel::Light;
+            const bool isHeavy=it.pricingLevel==PricingLevel::Heavy;
+            if(called) {
+                if(previous!=it.pricingLevel || it.phase!=phase)levelCalls=0;
+                previous=it.pricingLevel;
+                phase=it.phase;
+                ++levelCalls;
+                if(isLight)++light;
+                else if(isHeavy)++heavy;
+                else ++exact;
+            }
+            if(&node!=&result.nodes.front())continue;
+            if(called) {
+                auto& totals=rootCalls[it.pricingWork];
+                if(isLight)++totals.light;
+                else if(isHeavy)++totals.heavy;
+                else ++totals.exact;
+            }
+            // Every exact call; periodic samples and exits for heuristics.
+            // Also record verified improvements even on LP-only iterations.
+            const bool sample=called && ((!isLight&&!isHeavy) || !it.addedColumns ||
+                // Stock cg.cpp prints periodic LP values after 'iter' calls
+                // but before the next call. Retain both sides of that boundary.
+                !it.heuristicEscalationReason.empty() || levelCalls%30<=1);
+            if(!sample && !it.integerImproved && !it.ngMemoryReduced && !it.ngRolledBack)continue;
+            const auto lb=it.bound && it.bound->phase==RmpPhase::Cost?
+                std::optional<double>{it.bound->lowerBound}:std::nullopt;
+            out<<"ROOT_PROGRESS schema=1 stage="<<result.stageId<<" it="<<it.iteration
+               <<" phase="<<(it.phase==RmpPhase::Cost?"cost":"feasibility")
+               <<" level="<<(!called?"none":isLight?"light":isHeavy?"heavy":"exact")
+               <<" light="<<light<<" heavy="<<heavy<<" exact="<<exact
+               <<" lp="<<optionalNumber(it.objective)<<" priced_lb="<<optionalNumber(lb)
+               <<" integer_proposal="<<optionalNumber(it.integerImproved?it.integerRouteCost:std::nullopt)
+               <<" added="<<it.addedColumns<<" cumulative_added="<<added
+               <<" level_calls="<<(called?levelCalls:0)<<" real_before="<<it.columnsBefore
+               <<" real_after="<<it.columnsAfter
+               <<" ng_recovery="<<truth(it.ngRecovery)<<" softbox="<<truth(it.softBoxActive)
+               <<" work="<<(called?pricingWorkName(it.pricingWork):"none")
+               <<" model="<<it.modelRevision;
+            if(!it.ngDecision.empty()) {
+                out<<" ng_decision="<<it.ngDecision<<" ng_pass_seconds="<<it.ngPassSeconds
+                   <<" ng_reference_seconds="<<it.ngReferenceSeconds<<" ng_repeated="<<it.ngPositiveRepeatedColumns
+                   <<" ng_no_successor="<<truth(it.ngNoSuccessor);
+            }
+            // Only the matching exact certificate owns the priced row set.
+            // Includes zero-dual rows. This is not the separator update count.
+            if(it.bound) {
+                std::size_t rcc=0,lm=0,arc=0;
+                if(it.bound->cuts)for(const auto& c:it.bound->cuts->definitions) {
+                    if(c.family==Cuts::CutFamily::Rcc)++rcc;
+                    if(c.family==Cuts::CutFamily::LmSrc) {
+                        ++lm;
+                        if(c.memoryMode==Cuts::LmMemoryMode::Arc)++arc;
+                    }
+                }
+                out<<" priced_rcc="<<rcc<<" priced_lm="<<lm<<" priced_arc_lm="<<arc;
+            } else out<<" priced_rcc=NA priced_lm=NA priced_arc_lm=NA";
+            out<<" action="<<std::quoted(it.action)<<'\n';
+        }
+        if(&node==&result.nodes.front())for(const auto& [work,calls]:rootCalls)
+            out<<"ROOT_WORK schema=1 stage="<<result.stageId<<" work="<<pricingWorkName(work)
+               <<" light="<<calls.light<<" heavy="<<calls.heavy<<" exact="<<calls.exact<<'\n';
+        for(const auto& update:node.upperChanges)
+            out<<"UB_PROGRESS schema=1 stage="<<result.stageId<<" node="<<node.context.nodeId
+               <<" seconds="<<update.seconds<<" route_ub="<<update.routeCost<<" source="<<update.source<<'\n';
+        out<<"BP_PROGRESS schema=1 stage="<<result.stageId<<" node="<<node.context.nodeId
+           <<" entry_lb="<<optionalNumber(node.entryGlobalLowerBound)<<" entry_ub="<<optionalNumber(node.entryUpperBound)
+           <<" depth="<<node.depth<<" node_lb="<<optionalNumber(node.nodeLowerBound)
+           <<" ub_updates="<<node.upperChanges.size()
+           <<" work_groups="<<(&node==&result.nodes.front()?rootCalls.size():0)
+           <<" status="<<rootStatusName(node.cgStatus)<<" light="<<light<<" heavy="<<heavy
+           <<" exact="<<exact<<" added="<<added;
+        writeBranchChoice(out,node);
+        if(node.probeIndex)writeTrialProgress(out,result.branchProbes.at(*node.probeIndex));
+        if(node.enumerationStatus)
+            out<<" enum_status="<<enumerationResultName(*node.enumerationStatus)
+               <<" enum_threshold="<<node.enumerationThreshold<<" enum_labels="<<node.enumerationLabels
+               <<" enum_joins="<<node.enumerationJoins<<" enum_candidates="<<node.enumerationCandidates
+               <<" enum_routes="<<node.enumeratedRoutes<<" support_labels="<<node.completionLabels
+               <<" support_reused="<<node.reusedLabels
+               <<" support_checks="<<node.completionChecks<<" support_prunes="<<node.completionPrunes
+               <<" support_step="<<node.enumerationStep
+               <<" enum_search_seconds="<<node.routeEnumerationSeconds<<" enum_final_seconds="<<node.finalMipSeconds
+               <<" enum_solver_seconds="<<node.finalSolverSeconds<<" enum_recovered_rows="<<node.recoveredRows;
+        out<<" action="<<std::quoted(node.action)<<'\n';
+    }
+}
 }
 void writeSolverMetrics(std::ostream& out,const BpResult& result) {
     long double optimize=0,read=0,verify=0,registration=0,snapshot=0;
@@ -543,6 +734,8 @@ void writeSolverMetrics(std::ostream& out,const BpResult& result) {
                 <<" logical_round="<<r.logicalRound<<" priced_revision="<<(r.pricedRevision?std::to_string(*r.pricedRevision):"NA")
                 <<" baseline_reset="<<int(r.resetBaseline)<<" rolled_back="<<int(r.rolledBack)
                 <<" active_rcc_before="<<r.activeRccBefore<<" active_lm_before="<<r.activeLmBefore
+                <<" mean_route_length="<<optionalNumber(r.averageRouteLength)
+                <<" separation_memory="<<(!r.separationMemory?"NA":*r.separationMemory==Cuts::LmMemoryMode::Arc?"arc":"node")
                 <<" candidates="<<r.candidateCount<<" work="<<r.work<<" seconds="<<r.seconds
                 <<" discovery_work="<<r.discoveryWork<<" commit_work="<<r.commitWork
                 <<" discovery_seconds="<<r.discovery.seconds<<" nonzero_columns="<<r.discovery.nonzeroColumns
@@ -552,6 +745,7 @@ void writeSolverMetrics(std::ostream& out,const BpResult& result) {
                 <<" memory_seconds="<<r.discovery.memorySeconds<<" selections="<<r.discovery.selections
                 <<" selection_seconds="<<r.discovery.selectionSeconds<<" verification_seconds="<<r.discovery.verificationSeconds
                 <<" bound_before="<<optionalNumber(r.boundBefore)<<" bound_after="<<optionalNumber(r.boundAfter)
+                <<" before_retirement_revision="<<(r.referenceBeforeRetirement?std::to_string(*r.referenceBeforeRetirement):"NA")
                 <<" repricing_seconds="<<optionalNumber(r.repricingSeconds)
                 <<" effective_round_limit="<<r.effectiveMaxRounds<<" effective_work_limit="<<r.effectiveMaxWork
                 <<" effective_update_limit="<<r.effectiveMaxUpdates<<" effective_rcc_limit="<<r.effectiveMaxActiveRcc
@@ -562,6 +756,7 @@ void writeSolverMetrics(std::ostream& out,const BpResult& result) {
             <<" root_schedule="<<truth(root.cutStatistics.rootScheduleUsed)
             <<" root_status="<<rootStatusName(root.cgStatus)<<" root_lp_closed="<<truth(root.cgStatus==RootCgStatus::LpConverged)
             <<" rounds="<<root.cutStatistics.rounds<<" work="<<root.cutStatistics.work<<'\n';
+        writeProgress(text,result);
     }
     out<<text.str();
 }

@@ -26,7 +26,7 @@ void help() {
                  "           --max-labels N --batch-size N --bucket-count N --lm-quota N\n"
                  "           --exact-batch-size N (EXACT per-start supply cap; default inherits --batch-size)\n"
                  "           --cut-rounds N --cut-work N --cut-updates N --cut-management on|off\n"
-                 "           --cut-schedule legacy|routeopt --domain-updates on|off (aligned rev7: routeopt/on)\n"
+                 "           --cut-schedule legacy|routeopt --domain-updates on|off (aligned rev10: routeopt/on)\n"
                  "           --root-cuts on|off (candidate root strengthening schedule)\n"
                  "           --root-cut-rounds N --root-cut-updates N --root-cut-work N\n"
                  "           --root-lm-quota N --root-lm-states N --root-repricing-seconds N\n"

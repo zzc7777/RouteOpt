@@ -96,6 +96,15 @@ namespace {
             sample(c,false,2),sample(c,true,2),sample(d,false,1),sample(d,true,10)};
         auto missing=sample(a,true,1e6);missing.completed=false;samples.push_back(missing);
         auto ranked=state.rank(candidates,samples,100,4);
+        {
+            BranchTestingState balanced(1,BranchStrategy::StartDirectedArc);
+            const std::vector<BranchProbeSample> noisy{sample(a,false,1000),sample(a,true,1),
+                sample(b,false,3),sample(b,true,3),sample(c,false,2),sample(c,true,2),sample(d,false,2000)};
+            check(same(state.rank(candidates,noisy,100,4).front(),a),"raw score control");
+            const auto chosen=balanced.rankRouteOpt(candidates,noisy,100);
+            check(same(chosen.front(),b)&&same(chosen.back(),d),"unbalanced side not capped or partial pair scored");
+            check(*noisy.front().objective==1100 && balanced.statistics().samples==6,"raw LP changed or partial history recorded");
+        }
         check(same(ranked[0],d) && same(ranked[1],b) && same(ranked[2],c) && same(ranked[3],a),"paired ranking or stable ties wrong");
         auto none=state.rank(candidates,{},100,3);for(std::size_t i=0;i<none.size();++i)check(same(none[i],candidates[i]),"incomplete order changed");
         auto bad=samples;bad.front().level=ProbeLevel::Exact;rejects([&]{state.rank(candidates,bad,100,4);});
@@ -123,6 +132,21 @@ namespace {
         return (omega+k)*sum/panels;
     }
     void bkf(){
+        {
+            BranchTestingState aligned(1,BranchStrategy::AggregatedUndirectedEdge);
+            const auto first=aligned.bestK(ProbeLevel::Lp,130,60,{},0,100);
+            const auto second=aligned.bestK(ProbeLevel::Lp,130,60,{},0,100);
+            const auto heuristic=aligned.bestK(ProbeLevel::Heuristic,100,3,{},0,4);
+            const auto later=aligned.bestK(ProbeLevel::Heuristic,100,3,{},0,4);
+            check(first.count==100 && second.count==60 && heuristic.count==4 && later.count==3,
+                  "calibration N and fallback M must be distinct");
+            close(first.alpha,.6,"LP calibration fraction");
+            close(heuristic.alpha,.75,"heuristic calibration fraction");
+            BranchTestingState small(1,BranchStrategy::AggregatedUndirectedEdge);
+            const auto fewer=small.bestK(ProbeLevel::Lp,18,60,{},0,100);
+            check(fewer.count==18,"calibration cannot exceed the actual candidate pool");
+            close(fewer.alpha,.6,"changing availability changed the calibration ratio");
+        }
         const auto level=ProbeLevel::Lp;std::size_t cases=0;
         for(std::size_t cap:{8u,16u,24u})for(bool fullPool:{false,true})for(double omega:{1.,8.,64.})for(double beta:{.25,2.,6.,12.}){
             BranchTestingState state(1,BranchStrategy::StartDirectedArc);

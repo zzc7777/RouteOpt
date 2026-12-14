@@ -1,5 +1,6 @@
 // A11 bounded tests. Route universes and integer audits are independent of ng CG.
 #include "bp_controller.hpp"
+#include "node_cg_internal.hpp"
 #include "simulation_controller.hpp"
 #include "ng_oracle.hpp"
 #include <iostream>
@@ -50,6 +51,11 @@ void memory() {
     for(int i=1;i<=data->n();++i)check(noSupport->neighborhoods[i].count()==1,"self memory lost");
 }
 void recovery() {
+    NodeCgDetail::NgProgress progress;progress.referenceSeconds=30.;
+    progress.observeDssrPass(3.);close(progress.referenceSeconds,3.);
+    ++progress.recoveryRounds;progress.observeDssrPass(7.);
+    ++progress.recoveryRounds;progress.observeDssrPass(1.);
+    close(progress.referenceSeconds,7.);
     auto s=fractional();const auto all=enumerateStage(s);const auto full=solveFullLp(all);
     check(full.routeCost.has_value(),"full LP oracle failed");close(*full.routeCost,30);
     for(auto backend:backends) {
@@ -59,6 +65,12 @@ void recovery() {
         close(*answer.snapshot->lp.objective,*full.routeCost);
         check(answer.ngReductions==1&&answer.ngMemoryEntriesRemoved>0,"actual CG reduction not exercised");
         check(answer.ngRollbacks==0,"ample-budget reduction rolled back");
+        check(std::any_of(answer.iterations.begin(),answer.iterations.end(),[](const auto& it){
+            return it.ngDecision=="recovered" && it.ngPassSeconds>=0. && it.ngReferenceSeconds>0.;
+        }),"missing successful ng recovery observation");
+        check(std::any_of(answer.iterations.begin(),answer.iterations.end(),[](const auto& it){
+            return it.pricingStatistics && it.pricingWork==RootPricingWork::NgRecovery;
+        }),"missing pricing on the reduced domain");
         check(answer.snapshot->bound&&answer.snapshot->bound->lowerBound<=*full.routeCost+1e-6,"recovered bound invalid");
         const auto oldRevision=answer.ng->revision;const auto memory=answer.ng->neighborhoods;
         for(bool side:{false,true,false}) {
@@ -83,6 +95,11 @@ void rollback() {
         check(r.ng->revision>original->revision+1&&r.ng->neighborhoods==original->neighborhoods,"rollback identity/content wrong");
         const auto rolled=std::find_if(r.iterations.begin(),r.iterations.end(),[](const auto& it){return it.ngRolledBack;});
         check(rolled!=r.iterations.end()&&r.iterations.back().iteration>rolled->iteration,"rollback returned an old closure");
+        check(rolled->ngDecision=="rollback" && rolled->ngReferenceSeconds>0. && rolled->ngPassSeconds>=0.,
+              "rollback was reported as a completed ng pass");
+        check(std::any_of(rolled+1,r.iterations.end(),[](const auto& it){
+            return it.pricingStatistics && it.pricingWork==RootPricingWork::NgRollback;
+        }),"missing pricing on the restored domain");
 
         // A selective augmentation filters both old non-elementary columns.
         // Rollback must restore those exact stage RouteIds, not merely seed singletons.
@@ -99,7 +116,35 @@ void rollback() {
         auto hard=o;hard.timeLimitSeconds=0;auto stopped=DVRP_NodeSolver{}.solve(cycleSession,cyclic,hard);
         check(stopped.status==RootCgStatus::TimeLimit&&!stopped.snapshot,"hard cutoff became recoverable soft rollback");
         auto retry=DVRP_NodeSolver{}.solve(cycleSession,cyclic,o);
-        check(retry.status==RootCgStatus::LpConverged&&retry.ngRollbacks==1,"failed call contaminated retry");
+        // callPricingAtBeg is once per successful root, not once per solve().
+        // The zero-second stop above precedes beginRootNg and cannot reopen it.
+        check(retry.status==RootCgStatus::LpConverged&&retry.snapshot&&!retry.rootNgPreprocessStarted&&
+              !retry.ngRollbacks&&cycleSession.rootNgState()==RootNgRunState::Completed,
+              "completed root preprocessing restarted");
+        close(*retry.snapshot->lp.objective,20);
+        check(retry.ng->neighborhoods==sparse->neighborhoods,"retry changed saved ng");
+        for(auto id:ids)check(std::find(retry.inheritableRoutes.begin(),retry.inheritableRoutes.end(),id)!=
+            retry.inheritableRoutes.end(),"retry lost saved RouteId");
+
+        // Interrupt *inside* the first root, then re-use that exact session.
+        StageSolveSession first(c);auto memory=makeNgState(first.data(),1);
+        const auto saved=first.remember({{0,{0,{3,5,3,5}},20,0},{1,{0,{8,17,8,17}},20,1}});
+        NodeState initial{{0,BranchStrategy::StartDirectedArc,{}},saved,memory};
+        auto limited=o;limited.pricing.maxLabels=0;
+        auto interrupted=DVRP_NodeSolver{}.solve(first,initial,limited);
+        check(interrupted.status==RootCgStatus::ResourceLimit&&interrupted.snapshot&&
+              !interrupted.snapshot->bound&&!interrupted.retainedLowerBound,
+              "the first incomplete pricing should retain the LP only: "+interrupted.message);
+        check(interrupted.rootNgPreprocessStarted&&first.rootNgState()==RootNgRunState::Interrupted,
+              "interrupted root was marked complete");
+        auto fresh=DVRP_NodeSolver{}.solve(first,initial,o);
+        check(fresh.status==RootCgStatus::LpConverged&&fresh.snapshot&&fresh.rootNgPreprocessStarted&&
+              fresh.ngAugmentations==1&&fresh.ngRollbacks==1&&first.rootNgState()==RootNgRunState::Completed,
+              "failed call contaminated retry: "+fresh.message);
+        close(*fresh.snapshot->lp.objective,20);
+        check(memory->revision==1&&fresh.ng->neighborhoods==memory->neighborhoods,"retry mutated parent ng");
+        for(auto id:saved)check(std::find(fresh.inheritableRoutes.begin(),fresh.inheritableRoutes.end(),id)!=
+            fresh.inheritableRoutes.end(),"retry rollback lost RouteId");
     }
 }
 void matrix() {

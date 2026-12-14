@@ -93,6 +93,9 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
     struct BranchOrigin { BranchCandidate candidate;double objective;bool side;std::size_t k;double alpha; };
     std::map<std::size_t,BranchOrigin> branchOrigins; // Stage-local; no probe identities enter this map.
     auto elapsed=[&]{return std::chrono::duration<double>(Clock::now()-began).count();};
+    auto recordUpper=[&](const char* source) {
+        result.nodes.back().upperChanges.push_back({elapsed(),result.incumbent->routeCost,source});
+    };
     auto remaining=[&] {
         double left=o.timeLimitSeconds-elapsed();
         if(left<=0)throw Stop{BpStatus::TimeLimit,"stage BP time budget exhausted"}; return left;
@@ -138,6 +141,7 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
             if(!result.incumbent || witness.routeCost<result.incumbent->routeCost) {
                 result.incumbent=witness;
                 if(!result.firstIncumbentSeconds)result.firstIncumbentSeconds=elapsed();
+                recordUpper("cg_session"); // LP or mid-CG column-pool witness.
                 updateBounds();
             }
         });
@@ -171,7 +175,9 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
             if(auto it=branchOrigins.find(node.id);it!=branchOrigins.end()) {origin=it->second;branchOrigins.erase(it);}
             require(node.id==node.payload.context.nodeId,"tree/context node identity mismatch");
             auto& log=result.nodes.emplace_back(); log.context=node.payload.context; log.parentId=node.parentId;
+            if(node.parentId)log.incomingSide=node.payload.branchSide;
             log.depth=node.depth; log.inheritedLowerBound=node.lowerBound;
+            log.entryGlobalLowerBound=result.lowerBound;log.entryUpperBound=result.upperBound;
             log.inheritedCuts=node.payload.cuts;
             const auto nodeBegan=Clock::now();
             auto logTime=[&]{log.seconds=std::chrono::duration<double>(Clock::now()-nodeBegan).count();};
@@ -212,6 +218,7 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
                 if(!result.incumbent || verified.routeCost<result.incumbent->routeCost) {
                     result.incumbent=std::move(verified);
                     if(!result.firstIncumbentSeconds)result.firstIncumbentSeconds=cgStartSeconds+*cg.firstIntegerSeconds;
+                    recordUpper("cg_return");
                 }
                 log.incumbentCost=result.incumbent->routeCost;
                 if(cg.incumbent->routeCost<node.lowerBound ||
@@ -314,8 +321,10 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
             if(recovered.status==IntegerRecoveryStatus::NumericalUnresolved)throw Stop{BpStatus::NumericalUnresolved,recovered.message};
             if(recovered.witness) {
                 if(recovered.witness->routeCost<bound)throw Stop{BpStatus::NumericalUnresolved,"node witness is below its certified bound"};
-                if(!result.incumbent||recovered.witness->routeCost<result.incumbent->routeCost)
+                if(!result.incumbent||recovered.witness->routeCost<result.incumbent->routeCost) {
                     result.incumbent=std::move(recovered.witness);
+                    recordUpper("recovery");
+                }
                 if(!result.firstIncumbentSeconds)result.firstIncumbentSeconds=elapsed();
             }
             updateBounds(); log.incumbentCost=result.upperBound;
@@ -351,6 +360,7 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
                     log.postCgPoolMipWitnessFound=true;
                     if(!result.incumbent || verified.routeCost<result.incumbent->routeCost) {
                         result.incumbent=std::move(verified);log.postCgPoolMipImproved=true;
+                        recordUpper("post_cg_pool");
                         if(!result.firstIncumbentSeconds)result.firstIncumbentSeconds=elapsed();
                     }
                     if(!result.firstPoolMipSeconds)result.firstPoolMipSeconds=elapsed();
@@ -373,8 +383,19 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
                (*result.upperBound-bound)<=o.enumeration.maxRelativeGap*std::max(1.,std::abs(*result.upperBound))) {
                 const double enumStart=elapsed(), certifiedUb=*result.upperBound;
                 ++result.enumerationCalls;
-                auto enumerated=enumerateImprovingRoutes(session->data(),cg,certifiedUb,o.enumeration,remaining());
+                auto enumerated=enumerateImprovingRoutes(session->data(),cg,certifiedUb,o.enumeration,remaining(),
+                                                         &session->pricing(),o.nodeCg.routeoptSchedule?&*result.incumbent:nullptr);
                 log.enumerationStatus=enumerated.status;log.enumeratedRoutes=enumerated.columns.size();
+                log.enumerationLabels=enumerated.generatedLabels;
+                log.enumerationJoins=enumerated.joinChecks;
+                log.enumerationCandidates=enumerated.candidateRoutes;
+                log.completionLabels=enumerated.completionLabels;
+                log.reusedLabels=enumerated.reusedLabels;
+                log.completionChecks=enumerated.completionChecks;
+                log.completionPrunes=enumerated.completionPrunes;
+                log.enumerationStep=enumerated.enumerationStep;
+                log.routeEnumerationSeconds=enumerated.seconds;
+                log.enumerationThreshold=enumerated.reducedCostThreshold;
                 add(result.enumerationRoutes,enumerated.columns.size());
                 add(result.enumerationLabels,enumerated.generatedLabels);add(result.enumerationFixedArcs,enumerated.fixedArcs);
                 add(result.enumerationJoinChecks,enumerated.joinChecks);add(result.enumerationBoundPrunes,enumerated.boundPrunes);
@@ -389,13 +410,19 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
                     const auto maxInt=std::size_t(std::numeric_limits<int>::max());
                     const auto rows=s.customers.size()+s.externalStarts.size()+cg.context.decisions.size();
                     mip.maxNonzeros=rows && mip.maxColumns>maxInt/rows?maxInt:rows*mip.maxColumns;
-                    auto solved=solvePoolMip(s,cg.context,enumerated.columns,mip,remaining());
+                    const auto* rowsForMip=o.nodeCg.routeoptSchedule?cg.snapshot->lp.cuts.get():nullptr;
+                    auto solved=solvePoolMip(session->data()->stage,cg.context,enumerated.columns,mip,remaining(),rowsForMip);
+                    log.finalMipSeconds=solved.seconds;log.finalSolverSeconds=solved.mipSeconds;
+                    log.recoveredRows=solved.recoveredRows;
                     if(solved.rejectedColumns)
                         throw Stop{BpStatus::Error,"complete enumeration supplied a rejected final-MIP column"};
                     if(solved.witness) {
                         auto verified=validateIntegerRoutes(s,cg.context,solved.witness->routes);
                         if(verified.routeCost<bound)throw Stop{BpStatus::NumericalUnresolved,"enumeration witness below node bound"};
-                        if(verified.routeCost<result.incumbent->routeCost)result.incumbent=std::move(verified);
+                        if(verified.routeCost<result.incumbent->routeCost) {
+                            result.incumbent=std::move(verified);
+                            recordUpper("enumeration");
+                        }
                     }
                     if(solved.status==PoolMipStatus::Error)throw Stop{BpStatus::Error,solved.message};
                     // Full improvement-domain certificate: every omitted integer
@@ -423,7 +450,8 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
             if(o.branchTesting.enabled) {
                 const double probeStart=elapsed();
                 auto tested=testBranchCandidates(session->data(),cg,selection,o.nodeCg,o.branchTesting,branchHistory,
-                    node.depth,remaining(),result.branchTestingSeconds,result.upperBound,o.maxCatalogRoutes);
+                    node.depth,remaining(),result.branchTestingSeconds,result.upperBound,o.maxCatalogRoutes,
+                    session.get());
                 result.branchTestingSeconds+=tested.seconds;
                 if(tested.incumbent) {
                     auto verified=validateIntegerRoutes(s,tested.incumbent->context,tested.incumbent->routes);
@@ -431,12 +459,14 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
                     if(!result.incumbent || verified.routeCost<result.incumbent->routeCost) {
                         result.incumbent=std::move(verified);
                         if(!result.firstIncumbentSeconds)result.firstIncumbentSeconds=probeStart+tested.firstIntegerSeconds.value_or(tested.seconds);
+                        recordUpper("branch_probe");
                     }
                     tested.incumbent.reset(); // Sole witness owner is the stage ledger, not every node log.
                 }
                 if(tested.selected)selection.selected=tested.selected;
                 chosenBudget=tested.choices[0];
                 result.branchProbes.push_back(std::move(tested));
+                log.probeIndex=result.branchProbes.size()-1;
                 updateBounds();log.incumbentCost=result.upperBound;remaining();
                 if(result.upperBound && bound>=*result.upperBound-tolerance(*result.upperBound,o)) {
                     log.action="close node by independently verified probe incumbent and parent bound";
@@ -446,16 +476,24 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
             for(const auto& old:node.payload.context.decisions)
                 require(!sameVariable(old,selection.selected->decision),"branching again on an already fixed variable");
             const auto [leftId,rightId]=tree->nextChildIds();
-            auto children=makeChildren(s,node.payload.context,selection,leftId,rightId);
+            // RouteOpt creates the forced-edge node first. Keep the restriction,
+            // the history outcome and the queue ID attached to the same side.
+            const bool positiveFirst=o.nodeCg.routeoptSchedule&&o.strategy==BranchStrategy::AggregatedUndirectedEdge;
+            auto children=makeChildren(s,node.payload.context,selection,
+                positiveFirst?rightId:leftId,positiveFirst?leftId:rightId);
+            if(positiveFirst)std::swap(children.first,children.second);
             if(o.branchTesting.enabled) {
-                branchOrigins.emplace(leftId,BranchOrigin{*selection.selected,lpObjective,false,chosenBudget.count,chosenBudget.alpha});
-                branchOrigins.emplace(rightId,BranchOrigin{*selection.selected,lpObjective,true,chosenBudget.count,chosenBudget.alpha});
+                branchOrigins.emplace(leftId,BranchOrigin{*selection.selected,lpObjective,positiveFirst,chosenBudget.count,chosenBudget.alpha});
+                branchOrigins.emplace(rightId,BranchOrigin{*selection.selected,lpObjective,!positiveFirst,chosenBudget.count,chosenBudget.alpha});
             }
             log.candidate=selection.selected; remaining();
+            if(o.inheritParentRoutes && o.nodeCg.routeoptSchedule && o.nodeCg.routeoptColumnLifecycle &&
+               !o.nodeCg.lpReuse.enabled && o.strategy==BranchStrategy::AggregatedUndirectedEdge)
+                thinBranchSeeds(*cg.snapshot,cg.inheritableRoutes);
             tree->replaceActive(NodeState{std::move(children.first),o.inheritParentRoutes?cg.inheritableRoutes:std::vector<RouteId>{},cg.ng,cg.cuts,node.depth+1,cg.cutActivity,
-                                          o.inheritParentRoutes?cg.basis:nullptr,o.inheritParentRoutes?cg.modelToken:std::nullopt,lpObjective,false},
+                                          o.inheritParentRoutes?cg.basis:nullptr,o.inheritParentRoutes?cg.modelToken:std::nullopt,lpObjective,positiveFirst},
                                 NodeState{std::move(children.second),o.inheritParentRoutes?cg.inheritableRoutes:std::vector<RouteId>{},cg.ng,cg.cuts,node.depth+1,cg.cutActivity,
-                                          o.inheritParentRoutes?cg.basis:nullptr,o.inheritParentRoutes?cg.modelToken:std::nullopt,lpObjective,true});
+                                          o.inheritParentRoutes?cg.basis:nullptr,o.inheritParentRoutes?cg.modelToken:std::nullopt,lpObjective,!positiveFirst});
             add(result.nodesCreated,2); ++result.nodesSplit; log.action="branch into two restricted CG nodes"; logTime();
         }
     } catch(const Stop& e) { result.status=e.status; result.message=e.why; }

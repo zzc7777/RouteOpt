@@ -14,9 +14,24 @@
 #include <set>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 #include <deque>
 
 namespace RouteOpt::Application::DVRP {
+    double RootCgBound::integerRouteLowerBound(const StageProblem& s) const {
+        // VRPTW ceilTransformedNumberRelated, applied to a fully priced bound.
+        // routeOptDistance truncates every arc to d/10. An integer solution
+        // has n customer arrivals and at most n+|K| returns (including empty
+        // continuations). All summands are nonnegative. Protect both the grid
+        // boundary and reconstruction of a witness by floating additions.
+        if(phase!=RmpPhase::Cost || stageId!=s.stageId || !(lowerBound>0.) || !std::isfinite(lowerBound))
+            return lowerBound;
+        const double guard=std::max(1e-8,64*std::numeric_limits<double>::epsilon()*
+            (2.*s.customers.size()+s.externalStarts.size()+4.)*(lowerBound+1.));
+        if(guard>=.01)return lowerBound;
+        return std::max(lowerBound,std::ceil((lowerBound-guard)*10.)/10.-guard);
+    }
+
     namespace {
         using Clock = std::chrono::steady_clock;
         struct NumericalFailure : std::runtime_error { using std::runtime_error::runtime_error; };
@@ -558,6 +573,7 @@ namespace RouteOpt::Application::DVRP {
             };
             auto box=enterBox(node?node->parentLpObjective.value_or(0.):0.);
             std::optional<double> previousCostObjective;
+            bool refreshForCleanup=false;
             poolSchedule.newColumns=model->columns().size();
             auto level=o.useHeuristicPricing?PricingLevel::Light:PricingLevel::Exact;
             // cg.cpp: enter each pricing level with barrier, then reoptimize
@@ -570,9 +586,11 @@ namespace RouteOpt::Application::DVRP {
             auto advance=[&] {costMethod=RmpLpMethod::Barrier;level=level==PricingLevel::Light?PricingLevel::Heavy:PricingLevel::Exact;productiveRounds=productiveSoftLimitRounds=0;};
             // A new domain invalidates evidence, NOT necessarily the LP model.
             // RouteOpt updates rows/columns on the current model and reoptimizes.
+            auto workReason=RootPricingWork::Initial;
             auto rebuild=[&](const std::vector<StageRoute>& keep,RootCgIteration& log) {
                 box=enterBox(box.previousNodeLp);
                 previousCostObjective.reset();
+                refreshForCleanup=false;
                 result.snapshot.reset();result.inheritableRoutes.clear();
                 result.status=RootCgStatus::Error;
                 {
@@ -610,12 +628,18 @@ namespace RouteOpt::Application::DVRP {
                 ngProgress.saved=result.ng;ngProgress.savedRoutes=allRoutes();
                 ngProgress.trialObjective=objective;ngProgress.recovering=recovery;
                 ngProgress.trialStarted=elapsed();
-                ngProgress.trialDeadline=ngProgress.trialStarted+
+                // The relative clock belongs to augmentation, not DSSR.
+                // Hard stage, LP and pricing limits still apply throughout.
+                ngProgress.trialDeadline=recovery && o.routeoptSchedule?
+                    std::numeric_limits<double>::infinity():ngProgress.trialStarted+
                     o.ng.adaptive.hardTimeFactor*ngProgress.referenceSeconds;
             };
             auto rollbackNg=[&](RootCgIteration& log) {
                 remaining(); // A hard stop is never converted into a recoverable soft stop.
                 require(bool(ngProgress.saved),"ng rollback without checkpoint");
+                log.ngDecision="rollback";
+                log.ngPassSeconds=elapsed()-(ngProgress.recovering?ngRoundBegan:ngProgress.trialStarted);
+                log.ngReferenceSeconds=ngProgress.referenceSeconds;
                 auto restored=restoreNgState(*result.ng,*ngProgress.saved);
                 auto keep=ngProgress.savedRoutes;
                 for(const auto& column:model->columns()) {
@@ -624,6 +648,7 @@ namespace RouteOpt::Application::DVRP {
                 result.ng=restored;ro.ng=restored;
                 ngProgress.saved.reset();ngProgress.savedRoutes.clear();ngProgress.recovering=false;
                 ngProgress.ordinaryStopped=true;ngProgress.previousBound.reset();
+                workReason=RootPricingWork::NgRollback;
                 ++result.ngRollbacks;log.ngRolledBack=true;log.action="rollback ng trial; rebuild and reprice saved domain";
                 log.elapsedSeconds=elapsed();rebuild(keep,log);ngRoundBegan=elapsed();
             };
@@ -659,6 +684,7 @@ namespace RouteOpt::Application::DVRP {
                         result.cutLoop.arcMemory=true;result.cutLoop.tailCounter=0;result.cutLoop.maxRepricingSeconds=0;
                         cutConverted=true;cutPricingLimit=std::numeric_limits<double>::infinity();
                         ++result.cutStatistics.arcConversions;
+                        workReason=RootPricingWork::CutArc;
                         log.action="convert node cut memory to arc memory; retry current cut round";
                         rebuild(keep,log);return true;
                     }
@@ -678,7 +704,41 @@ namespace RouteOpt::Application::DVRP {
                 cutAwaitingValidation=false;
                 cutPricingLimit=std::numeric_limits<double>::infinity();
                 box={};box.initialized=true;resetLevel();level=PricingLevel::Exact;
+                workReason=RootPricingWork::CutRollback;
                 log.action="rollback difficult cut round; reoptimize and certify restored domain";
+                return true;
+            };
+            std::optional<NodeCgDetail::RetirementReference> retirement;
+            auto submitBatch=[&](const RmpLpResult& lp,RootCgIteration& log,Clock::time_point deadline,
+                                 const NodeCgDetail::RetirementReference* prior=nullptr) {
+                auto next=nextCuts(*shared,lp,model->columns(),o.cuts,deadline,result,
+                                   o.absoluteGapTolerance,o.relativeGapTolerance,&cutSupportHistory,o.pricing.splitResource,prior);
+                if(!next)return false;
+                if(o.cuts.routeoptSchedule) {
+                    inspectedClosedRows=false;
+                    cutCheckpoint=model->checkpoint();cutCheckpointNg=result.ng;
+                    cutCheckpointCuts=result.cuts;cutCheckpointActivity=result.cutActivity;
+                    cutCheckpointObjective=*lp.objective;cutAwaitingValidation=true;
+                    cutRepricing=true;cutConverted=false;
+                    const bool nodeMemory=std::any_of(next->definitions.begin(),next->definitions.end(),
+                        [](const auto& c){return c.family==Cuts::CutFamily::LmSrc && c.memoryMode==Cuts::LmMemoryMode::Node;});
+                    const bool hasLm=std::any_of(next->definitions.begin(),next->definitions.end(),
+                        [](const auto& c){return c.family==Cuts::CutFamily::LmSrc;});
+                    cutPricingLimit=!hasLm?std::numeric_limits<double>::infinity():
+                        (nodeMemory && result.rootNode?o.cuts.nodeMemoryPricingSeconds:o.cuts.arcMemoryPricingSeconds);
+                }
+                auto keep=allRoutes();
+                // RouteOpt separates RCC as well in the Rank-1 phase. Ordinary
+                // mode publishes exactly the last nonempty single-family batch.
+                const bool rank1=o.cuts.routeoptSchedule
+                    ?(o.cuts.mode==CutMode::LmSrc || (o.cuts.mode==CutMode::Both && result.cutLoop.rank1Phase))
+                    :result.cutRounds.back().family==Cuts::CutFamily::LmSrc;
+                workReason=rank1?RootPricingWork::CutRank1:RootPricingWork::CutRcc;
+                log.action=prior?"commit cuts on reoptimized retirement LP":"commit cuts and rebuild Phase-I";
+                log.elapsedSeconds=elapsed();
+                result.cuts=next;ro.cuts=next;
+                result.cutStatistics.active=std::max(result.cutStatistics.active,next->definitions.size());
+                rebuild(keep,log);
                 return true;
             };
             for (;;) {
@@ -703,6 +763,7 @@ namespace RouteOpt::Application::DVRP {
                 const bool validateRows=o.routeoptSchedule && !o.lpReuse.enabled && cutAwaitingValidation;
                 const auto requested=o.routeoptSchedule && !o.lpReuse.enabled
                     ?(validateRows?RmpLpMethod::Dual:costMethod):RmpLpMethod::Configured;
+                const bool refreshing=std::exchange(refreshForCleanup,false) && requested==RmpLpMethod::Primal;
                 const auto lp=rmp.solveLp(log.lpTimeLimit,requested);
                 if(lp.phase==RmpPhase::Cost) {
                     log.requestedLpMethod=requested;
@@ -738,6 +799,10 @@ namespace RouteOpt::Application::DVRP {
                 }
                 if (lp.status!=RmpLpStatus::OptimalRmp)
                     throw Stop{lp.status==RmpLpStatus::TimeLimit?RootCgStatus::TimeLimit:RootCgStatus::Error,lp.message};
+                // Only the very first LP after retirement can use this scheduling
+                // reference. A phase change, repair, cleanup or interruption
+                // unconditionally loses the shortcut, never a pricing proof.
+                const auto afterRetirement=std::exchange(retirement,std::nullopt);
                 if(lp.phase==RmpPhase::Feasibility && box.initialized) {
                     // Cleanup during perturbation may have lost feasibility.
                     // Finish this domain without restarting the same perturbation.
@@ -772,7 +837,12 @@ namespace RouteOpt::Application::DVRP {
                     log.action="begin EXACT after unperturbed reoptimization";
                     log.elapsedSeconds=elapsed();continue;
                 }
-                if(lp.phase==RmpPhase::Cost && o.routeoptColumnLifecycle) {
+                const bool alignedCleanup=o.routeoptSchedule && !o.lpReuse.enabled;
+                const bool initializingBox=alignedCleanup && o.softBox && o.useHeuristicPricing && !box.initialized;
+                if(lp.phase==RmpPhase::Cost && o.routeoptColumnLifecycle && !validateRows && !initializingBox) {
+                    // cg.cpp starts each level against the last node value, not
+                    // against a transient validation/softbox or previous-level LP.
+                    if(requested==RmpLpMethod::Barrier)previousCostObjective=box.previousNodeLp;
                     // RouteOpt optimize_lp_one_iter.cpp: after objective change,
                     // a large model is repeatedly cleaned by rc quantile. Keep
                     // the same pricing level/softbox center and reoptimize; a
@@ -780,7 +850,14 @@ namespace RouteOpt::Application::DVRP {
                     const bool changed=previousCostObjective &&
                         std::abs(*previousCostObjective-*lp.objective)>std::max(TOLERANCE*std::abs(*lp.objective),TOLERANCE);
                     previousCostObjective=*lp.objective;
-                    if(changed && rmp.routeOptColumnCount()>10000) {
+                    if((changed || refreshing) && rmp.routeOptColumnCount()>10000) {
+                        // rm_cols.cpp reoptimizes before reading the raw reduced
+                        // costs. Account for this solve in the normal budget/log.
+                        if(alignedCleanup && !refreshing) {
+                            refreshForCleanup=true;costMethod=RmpLpMethod::Primal;
+                            log.action="refresh cleanup reduced costs with primal simplex";
+                            log.elapsedSeconds=elapsed();remaining();continue;
+                        }
                         std::size_t removed=0;
                         {Meter meter{result.lpReuse.cleanupSeconds};++result.lpReuse.cleanupCalls;
                          removed=rmp.cleanColumnsRouteOpt(lp);}
@@ -839,7 +916,11 @@ namespace RouteOpt::Application::DVRP {
                 // RouteOpt. External overloads are excluded by their own rows.
                 const bool noPerturbation=!lp.softBoxActive ||
                     (o.routeoptSchedule && mode==DVRP_NodeSolver::Mode::Full && lp.maxSoftBoxValue<TOLERANCE);
-                if(lp.phase==RmpPhase::Cost && lp.relaxCapacity && noPerturbation) {
+                // processCGTesting fixes the parent's rows. A capacity-relaxed
+                // integer proposal must still pass the physical witness check;
+                // only full solving may repair such a route with a new RCC.
+                const bool fixedTrialRows=o.routeoptSchedule && mode==DVRP_NodeSolver::Mode::HeuristicProbe;
+                if(lp.phase==RmpPhase::Cost && lp.relaxCapacity && noPerturbation && !fixedTrialRows) {
                     bool integral=true;
                     for(double x:lp.lambda)if(std::abs(x)>TOLERANCE && std::abs(x-1)>TOLERANCE)integral=false;
                     std::vector<std::vector<int>> overloaded;
@@ -858,6 +939,7 @@ namespace RouteOpt::Application::DVRP {
                         result.cuts=std::move(pinned);ro.cuts=result.cuts;
                         require(result.cuts->definitions.size()>old,"capacity repair made no progress");
                         result.cutStatistics.newRcc+=result.cuts->definitions.size()-old;
+                        workReason=RootPricingWork::CapacityRepair;
                         log.action="repair integer capacity violation with RCC";rebuild(routes,log);costMethod=RmpLpMethod::Dual;continue;
                     }
                 }
@@ -902,9 +984,26 @@ namespace RouteOpt::Application::DVRP {
                         remaining();
                     }
                 }
+                if(afterRetirement && lp.phase==RmpPhase::Cost && !lp.softBoxActive &&
+                   *lp.artificialSum<=TOLERANCE && !log.integerRouteCost && lp.cuts==afterRetirement->reduced) {
+                    // callPricing -> findNonActiveCuts -> dual reopt -> cutting.
+                    // An unbranchable ng solution must first return to mandatory
+                    // refinement on a freshly priced domain.
+                    const bool maySeparate=!result.ng || !node || result.context.strategy==BranchStrategy::None ||
+                        selectCandidate(s,result.context,lp,rmp.columns()).status==BranchSelectionStatus::CandidateFound;
+                    if(maySeparate) {
+                        const auto deadline=Clock::now()+std::chrono::duration_cast<Clock::duration>(
+                            std::chrono::duration<double>(std::min(remaining(),1e8)));
+                        if(submitBatch(lp,log,deadline,&*afterRetirement))continue;
+                    }
+                }
                 if(mode==DVRP_NodeSolver::Mode::HeuristicProbe && level==PricingLevel::Exact)
                     throw Stop{RootCgStatus::HeuristicProbeFinished,"branch heuristic probe stopped before EXACT; no closure proof"};
                 auto po=o.pricing; po.timeLimitSeconds=std::min(po.timeLimitSeconds,remaining());
+                // callPricingAtBeg: use the initial traversal until root closure.
+                // DSSR, later rounds and inherited probes use the post-root order.
+                po.orderByBucketArcs=o.routeoptSchedule && po.routeoptSupply &&
+                    o.ng.adaptive.enabled && ngProgress.reductionConsidered;
                 // The orchestration boundary accepts witnesses, never an unchecked
                 // numeric UB from PricingOptions. Both values exclude fixed cost.
                 po.incumbentRouteCost=stageUpperBound;
@@ -912,6 +1011,7 @@ namespace RouteOpt::Application::DVRP {
                     po.incumbentRouteCost=upper;
                 if(result.incumbent && (!po.incumbentRouteCost || result.incumbent->routeCost<*po.incumbentRouteCost))
                     po.incumbentRouteCost=result.incumbent->routeCost;
+                log.pricingWork=workReason;
                 po.level=level;log.pricingLevel=level;
                 if(level==PricingLevel::Exact && o.exactMaxNegativeRoutesPerStart)
                     po.maxNegativeRoutesPerStart=*o.exactMaxNegativeRoutesPerStart;
@@ -928,7 +1028,13 @@ namespace RouteOpt::Application::DVRP {
                 }
                 // Mixing is part of the same node deadline, never a fresh budget.
                 po.timeLimitSeconds=std::min(po.timeLimitSeconds,remaining());
-                if(level==PricingLevel::Exact && cutRepricing)po.timeLimitSeconds=std::min(po.timeLimitSeconds,cutPricingLimit);
+                po.cutDirectionSeconds.reset();
+                if(level==PricingLevel::Exact && cutRepricing && std::isfinite(cutPricingLimit)) {
+                    if(o.routeoptSchedule && po.direction==PricingDirection::Bidirectional &&
+                       po.backend==PricingBackend::BucketGraph)
+                        po.cutDirectionSeconds=cutPricingLimit;
+                    else po.timeLimitSeconds=std::min(po.timeLimitSeconds,cutPricingLimit);
+                }
                 if(ngProgress.saved)po.timeLimitSeconds=std::min(po.timeLimitSeconds,std::max(0.,ngProgress.trialDeadline-elapsed()));
                 log.pricingTimeLimit=po.timeLimitSeconds;
                 log.pricingStartedSeconds=elapsed();
@@ -1008,12 +1114,15 @@ namespace RouteOpt::Application::DVRP {
                 for (const auto& k:p.starts) log.minimumReducedCosts.emplace(k.startKey,k.minimumReducedCost);
                 auto bound=RootCgDetail::computeBound(s,lp,p);
                 log.bound=bound;result.snapshot->bound=bound;
-                if(bound.phase==RmpPhase::Cost)
-                    result.retainedLowerBound=std::max(result.retainedLowerBound.value_or(0),bound.lowerBound);
+                if(bound.phase==RmpPhase::Cost) {
+                    const double integerBound=o.routeoptSchedule && mode==DVRP_NodeSolver::Mode::Full
+                        ?bound.integerRouteLowerBound(s):bound.lowerBound;
+                    result.retainedLowerBound=std::max(result.retainedLowerBound.value_or(0),integerBound);
+                }
                 auto upper=shared->upperBound();
                 if(stageUpperBound && (!upper || *stageUpperBound<*upper))upper=stageUpperBound;
                 if(o.routeoptSchedule && mode==DVRP_NodeSolver::Mode::Full && bound.phase==RmpPhase::Cost && upper &&
-                   bound.lowerBound>=*upper-(o.absoluteGapTolerance+o.relativeGapTolerance*std::max(1.,*upper))) {
+                   *result.retainedLowerBound>=*upper-(o.absoluteGapTolerance+o.relativeGapTolerance*std::max(1.,*upper))) {
                     result.pruningUpperBound=upper;
                     result.status=RootCgStatus::IntegerGapClosed;
                     result.message="integer gap closed by full pricing bound and physical witness; LP closure not claimed";
@@ -1059,11 +1168,18 @@ namespace RouteOpt::Application::DVRP {
                         const double gapTolerance=o.absoluteGapTolerance+o.relativeGapTolerance*std::max(1.,std::abs(closedObjective));
                         if(ngProgress.saved) {
                             if(elapsed()>=ngProgress.trialDeadline) {rollbackNg(log);continue;}
+                            if(ngProgress.recovering) {
+                                log.ngPassSeconds=elapsed()-ngRoundBegan;
+                                if(o.routeoptSchedule)ngProgress.observeDssrPass(std::max(.001,log.ngPassSeconds));
+                                log.ngReferenceSeconds=ngProgress.referenceSeconds;
+                                log.ngDecision="recover_more";
+                            }
                             if(ngProgress.recovering && closedObjective+gapTolerance<ngProgress.trialObjective) {
                                 log.ngRecovery=true;
                                 std::vector<std::size_t> repeated;
                                 for(std::size_t j=0;j<lp.lambda.size();++j)
                                     if(lp.lambda[j]>0&&hasRepeatedCustomers(rmp.columns()[j].route))repeated.push_back(j);
+                                log.ngPositiveRepeatedColumns=repeated.size();
                                 std::stable_sort(repeated.begin(),repeated.end(),[&](auto a,auto b){return lp.lambda[a]>lp.lambda[b];});
                                 std::vector<StageRoute> support;
                                 for(auto j:repeated){remaining();support.push_back(rmp.columns()[j].route);
@@ -1074,17 +1190,22 @@ namespace RouteOpt::Application::DVRP {
                                 std::vector<StageRoute> keep;
                                 for(const auto& col:rmp.columns()){remaining();if(ngRouteAllowed(col.route,*next,result.context))keep.push_back(col.route);else ++result.ngFilteredColumns;}
                                 ++ngProgress.recoveryRounds;++result.ngRecoveryRounds;
+                                workReason=RootPricingWork::NgRecovery;
                                 result.ng=next;ro.ng=next;log.action="recover pre-reduction ng LP target";
                                 log.elapsedSeconds=elapsed();rebuild(keep,log);ngRoundBegan=elapsed();continue;
                             }
                             const double duration=elapsed()-ngProgress.trialStarted;
                             if(ngProgress.recovering) {
-                                ngProgress.referenceSeconds=std::max(ngProgress.referenceSeconds,duration);
+                                if(!o.routeoptSchedule)ngProgress.referenceSeconds=std::max(ngProgress.referenceSeconds,duration);
+                                log.ngDecision="recovered";log.ngReferenceSeconds=ngProgress.referenceSeconds;
                             } else {
                                 const double gain=std::max(0.,closedObjective-ngProgress.trialObjective)/std::max(1.,std::abs(closedObjective));
-                                if(duration>adaptive.softTimeFactor*ngProgress.referenceSeconds ||
-                                    gain<ngProgress.bestRelativeGain*adaptive.tailOff || gain<=o.ng.minimumRelativeImprovement)
-                                    ngProgress.ordinaryStopped=true;
+                                log.ngPassSeconds=duration;log.ngReferenceSeconds=ngProgress.referenceSeconds;
+                                const bool timed=duration>adaptive.softTimeFactor*ngProgress.referenceSeconds;
+                                const bool tail=gain<ngProgress.bestRelativeGain*adaptive.tailOff;
+                                const bool small=gain<=o.ng.minimumRelativeImprovement;
+                                if(timed || tail || small)ngProgress.ordinaryStopped=true;
+                                log.ngDecision=timed?"soft_time":tail?"tail_off":small?"small_gain":"strengthened";
                                 ngProgress.bestRelativeGain=std::max(ngProgress.bestRelativeGain,gain);
                             }
                             ngProgress.saved.reset();ngProgress.savedRoutes.clear();ngProgress.recovering=false;
@@ -1101,6 +1222,7 @@ namespace RouteOpt::Application::DVRP {
                                     for(std::size_t i=0;i<reduced->neighborhoods.size();++i)
                                         result.ngMemoryEntriesRemoved+=result.ng->neighborhoods[i].count()-reduced->neighborhoods[i].count();
                                     result.ng=reduced;ro.ng=reduced;++result.ngReductions;log.ngMemoryReduced=true;
+                                    workReason=RootPricingWork::NgRecovery;
                                     log.action="reduce ng by LP support; recover prior LP target";
                                     log.elapsedSeconds=elapsed();rebuild(routes,log);ngRoundBegan=elapsed();continue;
                                 }
@@ -1117,10 +1239,16 @@ namespace RouteOpt::Application::DVRP {
                         ngProgress.previousBound=bound.lowerBound;
                         if(mandatory)++result.ngMandatoryAugmentations;else ++result.ngAugmentations;
                         result.ng=next;ro.ng=next;
+                        workReason=mandatory?RootPricingWork::NgMandatory:RootPricingWork::NgStrengthen;
                         log.action=mandatory?"mandatory ng refinement":"selective ng augmentation";log.elapsedSeconds=elapsed();
                         rebuild(keep,log);continue;
                     }
                     if(result.rootNgPreprocessStarted && !ngProgress.saved) {
+                        if(!ngProgress.ordinaryStopped && !log.ngDecision.empty()) {
+                            // An accepted pass had no successor. Leave the
+                            // completed pass's outcome available in ngDecision.
+                            log.ngNoSuccessor=true;
+                        }
                         // Root preprocessing is over before cutting starts. Later
                         // cut closures/children may still request mandatory ng.
                         ngProgress.ordinaryStopped=true;
@@ -1153,9 +1281,13 @@ namespace RouteOpt::Application::DVRP {
                         for(const auto& cut:result.cuts->definitions)
                             if(std::none_of(retired->definitions.begin(),retired->definitions.end(),[&](const auto& c){return c.id==cut.id;}))
                                 {retiredIds.push_back(cut.id);(cut.family==Cuts::CutFamily::Rcc?retiredRcc:retiredLm)++;}
+                        workReason=RootPricingWork::Retirement;
                         log.action="retire inactive cuts and rebuild Phase-I";log.elapsedSeconds=elapsed();
                         remaining();
                         // No allocating operations between invalidating evidence and publication.
+                        if(o.routeoptSchedule && o.cuts.routeoptSchedule && mode==DVRP_NodeSolver::Mode::Full &&
+                           !result.cutLoop.stopped && !o.cuts.lm.shrinkMemory && o.inPlaceDomainUpdates && !o.lpReuse.enabled)
+                            retirement=NodeCgDetail::RetirementReference{bound.lowerBound,lp.cuts->revision,retired};
                         result.snapshot.reset();result.status=RootCgStatus::Error;
                         result.cuts=retired;ro.cuts=retired;
                         log.retiredCutIds.swap(retiredIds);
@@ -1168,7 +1300,8 @@ namespace RouteOpt::Application::DVRP {
                             // cannot certify the reduced row set for enumeration.
                             box.initialized=true;level=PricingLevel::Exact;
                             costMethod=RmpLpMethod::Dual;
-                            log.action="retire near-zero dual rows; certify reduced RMP";
+                            log.action=retirement?"retire near-zero dual rows; reoptimize for next cut round":
+                                "retire near-zero dual rows; certify reduced RMP";
                         }
                         continue;
                     }
@@ -1181,36 +1314,14 @@ namespace RouteOpt::Application::DVRP {
                             const auto& a=result.cuts->definitions[i];const auto& b=reduced->definitions.at(i);
                             removed+=a.memory.size()-b.memory.size()+a.arcMemory.size()-b.arcMemory.size();
                         }
+                        workReason=RootPricingWork::CutShrink;
                         log.action="shrink cut memory and rebuild Phase-I";log.elapsedSeconds=elapsed();remaining();
                         result.snapshot.reset();result.status=RootCgStatus::Error;
                         result.cuts=reduced;ro.cuts=reduced;++result.cutStatistics.memoryReductions;
                         result.cutStatistics.memoryEntriesRemoved+=removed;
                         rebuild(keep,log);continue;
                     }
-                    auto next=nextCuts(*shared,lp,rmp.columns(),o.cuts,deadline,result,
-                                       o.absoluteGapTolerance,o.relativeGapTolerance,&cutSupportHistory);
-                    if(next) {
-                        if(o.cuts.routeoptSchedule) {
-                            inspectedClosedRows=false;
-                            cutCheckpoint=model->checkpoint();cutCheckpointNg=result.ng;
-                            cutCheckpointCuts=result.cuts;cutCheckpointActivity=result.cutActivity;
-                            cutCheckpointObjective=*lp.objective;cutAwaitingValidation=true;
-                            cutRepricing=true;cutConverted=false;
-                            const bool nodeMemory=std::any_of(next->definitions.begin(),next->definitions.end(),
-                                [](const auto& c){return c.family==Cuts::CutFamily::LmSrc && c.memoryMode==Cuts::LmMemoryMode::Node;});
-                            const bool hasLm=std::any_of(next->definitions.begin(),next->definitions.end(),
-                                [](const auto& c){return c.family==Cuts::CutFamily::LmSrc;});
-                            cutPricingLimit=!hasLm?std::numeric_limits<double>::infinity():
-                                (nodeMemory && result.rootNode?o.cuts.nodeMemoryPricingSeconds:o.cuts.arcMemoryPricingSeconds);
-                        }
-                        std::vector<StageRoute> keep;keep.reserve(rmp.columns().size());
-                        for(const auto& col:rmp.columns()){remaining();keep.push_back(col.route);}
-                        log.action="commit cuts and rebuild Phase-I";log.elapsedSeconds=elapsed();
-                        result.snapshot.reset();result.status=RootCgStatus::Error;
-                        result.cuts=next;ro.cuts=next;
-                        result.cutStatistics.active=std::max(result.cutStatistics.active,next->definitions.size());
-                        rebuild(keep,log);continue;
-                    }
+                    if(submitBatch(lp,log,deadline))continue;
                 }
                 if(result.status==RootCgStatus::LpConverged && !o.routeoptSchedule)
                     shared->observeRouteLength(rmp.columns());

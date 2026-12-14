@@ -41,12 +41,6 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         if(options.level!=PricingLevel::Exact && elapsed>=std::min(options.heuristicTimeLimitSeconds,softDeadlineSeconds))
             throw HeuristicQuotaReached{};
     }
-    void Budget::checkDominance() const {
-        // Bounded sampling only inside comparisons; all search/recovery boundaries
-        // and the final certificate still check immediately.
-        if(comparisonsUntilCheck==0){checkSearch();comparisonsUntilCheck=64;}
-        --comparisonsUntilCheck;
-    }
     bool resourceCertifiesVisitLimit(const PreparedStage& p,double maxCapacity,double earliestStart,const Budget& budget,bool relaxCapacity) {
         if(!budget.options.resourceCertifiedVisitDominance || budget.options.level!=PricingLevel::Exact || !p.ng || p.n()==0)
             return false;
@@ -121,7 +115,9 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                 v.local[slot]=static_cast<Slot>(v.initial.size());
                 const auto add=Rank1Cuts::multiplier(c,j);
                 v.initial.push_back(static_cast<unsigned char>(add));
-                if(add)v.seeds.push_back(slot);
+                v.global.push_back(slot);
+                v.penalties.push_back(rule.penalty);
+                if(add)v.seeds.push_back(v.local[slot]);
             };
             if(!rule.arc) {
                 for(int j:c.memory)touch(j);
@@ -150,16 +146,27 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         for(int j=1;j<=p.n();++j){b.check();customers[j]=d.customers.at(p.stage.customers[j-1].id);}
         bool hasRcc=false;
         if(p.cuts)for(const auto& c:p.cuts->definitions)if(c.family==Cuts::CutFamily::Rcc)hasRcc=true;
-        if(!hasRcc)return;
-        rcc.assign(std::size_t(stride)*stride,0.);
+        if(hasRcc)rcc.assign(std::size_t(stride)*stride,0.);
         // Preserve the old per-arc definition order, including tiny nonzero duals.
-        for(int from=1;from<=p.n();++from)for(int to=1;to<=p.n();++to) {
+        if(hasRcc)for(int from=1;from<=p.n();++from)for(int to=1;to<=p.n();++to) {
             b.check();double sum=0;
             for(const auto& c:p.cuts->definitions)
                 if(c.family==Cuts::CutFamily::Rcc && RCCs::internalConnection(c,from,to))sum+=d.cutDuals.at(c.id);
             // Nonfinite arithmetic is rejected on USE, as before; unreachable arcs
             // must not introduce a new failure merely because they were prepared.
             rcc[std::size_t(from)*stride+to]=sum;
+        }
+        if(b.options.routeoptSupply && !b.options.safeArcs.enabled) {
+            const double weight=d.phase==RmpPhase::Cost?1.:0.;
+            arcPrices.resize(std::size_t(stride)*stride);
+            for(int i=1;i<=p.n();++i) {
+                b.check();
+                for(int j=1;j<stride;++j) {
+                    const auto at=std::size_t(i)*stride+j;
+                    const double other=j<=p.n()?customers[j]:0.;
+                    arcPrices[at]=weight*p.distances[i][j]-(.5*customers[i]+.5*other)-(hasRcc?rcc[at]:0.);
+                }
+            }
         }
     }
     Work::Work(const PreparedStage& p,const StartSpec& k,const RmpDuals& d,const Budget& b,PricingStatistics& st,
@@ -169,6 +176,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
          ownedCosts(preparedCosts?std::nullopt:std::optional<RoundCosts>{std::in_place,p,d,b}),
          costs(preparedCosts?*preparedCosts:*ownedCosts),
          workspace(memory?*memory:ownedWorkspace),labels(workspace.labels) {
+        if(auto it=d.capacityDuals.find(k.startKey);it!=d.capacityDuals.end())halfCapacityDual=.5*it->second;
         workspace.clearLabels(); // No residue survives a pricing call/start.
         forcedNext.assign(data.n()+2,-1); forcedPrevious.assign(data.n()+2,-1);
         requiredNeighbors.resize(data.n()+2);
@@ -265,31 +273,35 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         if(!width)return;
         auto* out=m.lmStates.data()+next.lmState;
         std::copy(target.initial.begin(),target.initial.end(),out);
+        const auto& origin=vertices[previous.vertex].global;
         for(std::size_t i=0;i<previous.lmCount;++i) {
-            const auto c=m.lmActive[previous.lmBegin+i];
+            const auto active=m.lmActive[previous.lmBegin+i];
+            const auto c=origin[active];
             const auto offset=target.local[c];
             if(offset==absent || !retains(c,previous.vertex,next.vertex))continue;
             const int add=out[offset];
-            int sum=add+residue(m,previous,c);
+            int sum=add+m.lmStates[previous.lmState+active];
             if(sum>=rules[c].denominator) {
                 sum-=rules[c].denominator;
                 next.rc=checked(next.rc+rules[c].penalty);
             }
             out[offset]=static_cast<unsigned char>(sum);
-            if(!add)m.lmActive.push_back(c); // Positive incoming residue, no new multiplier.
+            if(!add)m.lmActive.push_back(offset); // Carry into target's indices.
         }
         // Seeded slots include both restarts and retained arcs. A carry to
         // exactly zero must not reseed or leave an entry in the active list.
-        for(auto c:target.seeds)if(out[target.local[c]])m.lmActive.push_back(c);
+        for(auto offset:target.seeds)if(out[offset])m.lmActive.push_back(offset);
         next.lmCount=static_cast<Slot>(m.lmActive.size()-next.lmBegin);
     }
     bool LmPlan::dominates(const SearchWorkspace& m,const Label& a,const Label& b) const {
         double value=a.rc;
-        const auto& local=vertices[a.vertex].local; // Same endpoint already checked.
+        // Same endpoint: use the active index directly for both states and
+        // the compensation, as in Rank1RCController::doR1CDominance.
+        const auto& penalties=vertices[a.vertex].penalties;
         for(std::size_t i=0;i<a.lmCount;++i) {
-            const auto c=m.lmActive[a.lmBegin+i],offset=local[c];
+            const auto offset=m.lmActive[a.lmBegin+i];
             if(!b.lmCount || m.lmStates[a.lmState+offset]>m.lmStates[b.lmState+offset]) {
-                value=checked(value+rules[c].penalty);
+                value=checked(value+penalties[offset]);
                 if(value>b.rc)return false;
             }
         }
@@ -301,7 +313,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         const auto& l=shorter?a:b;
         const auto& active=shorter?front.lmActive:back.lmActive;
         for(std::size_t i=0;i<l.lmCount;++i) {
-            const auto c=active[l.lmBegin+i];
+            const auto c=vertices[l.vertex].global[active[l.lmBegin+i]];
             if(!retains(c,a.vertex,b.vertex))continue;
             if(residue(front,a,c)+residue(back,b,c)>=rules[c].denominator) {
                 rc=checked(rc+rules[c].penalty);
@@ -330,12 +342,16 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         if(departure && *departure>time)++stats.safeArcJumps;
         return departure;
     }
-    std::optional<Label> Work::extend(std::size_t parent,int j) {
-        budget.checkSearch();
+    std::optional<Label> Work::extend(std::size_t parent,int j,const CompletionGate* gate) {
+        budget.checkHotLoop();
         const auto& previous=labels.at(parent);
         // A capacity crossing label remains a complete prefix for return/join.
         // Cutting the NEW load instead would miss demand > half-capacity routes.
-        if(previous.load>capacityFrontier){++stats.capacityFrontierStops;return {};}
+        const bool crossesCapacity=previous.load>capacityFrontier;
+        if(crossesCapacity) {
+            ++stats.capacityFrontierStops;
+            if(!collectCapacityCrossings())return {};
+        }
         if(previous.visited.test(j) || (data.ng && previous.visits>=static_cast<std::size_t>(data.n())))return {};
         if(previous.pendingNext!=-1 && previous.pendingNext!=j)return {};
         if(!arcAllowed(previous.vertex,j))return {};
@@ -346,10 +362,13 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             if(pending!=-1 || previous.visited.test(neighbor))return {};
             pending=neighbor;
         }
-        auto visited=previous.visited;
-        if(data.ng)visited &= data.ng->neighborhoods.at(j);
-        visited.set(j);
-        if(!rfAllowed(visited,false))return {};
+        auto updatedMemory=[&]() {
+            auto visited=previous.visited;
+            if(data.ng)visited &= data.ng->neighborhoods.at(j);
+            visited.set(j);
+            return visited;
+        };
+        if(hasRfMemory && !rfAllowed(updatedMemory(),false))return {};
         const auto& c=data.stage.customers.at(j-1);
         const double length=arc(previous.vertex,j);
         const double load=checked(previous.load+c.demand);
@@ -357,21 +376,40 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         const double time=checked(begin+c.serviceTime);
         if((!duals.relaxCapacity && load>start.remainingCapacity+TOLERANCE) || begin>c.dueDate+TOLERANCE
             || time>data.stage.returnDepot.deadline+TOLERANCE)return {};
-        if(time>forwardLimit) {
+        // RouteOpt's time resource is service START, not completion. Keep
+        // completion on the label for travel, waits and the return deadline.
+        // initializeLabels seeds feasible one-customer paths in both directions;
+        // updateLabel applies the split only on the next extension.
+        if(crossesCapacity || (budget.options.routeoptSupply?(parent!=0 && begin>forwardLimit):time>forwardLimit)) {
             if(budget.options.frontierJoins) {
-                frontier.push_back({parent,j});++stats.frontierConnections;
+                if(budget.options.routeoptSupply)crossingsByArc[{previous.vertex,j}].push_back(parent);
+                else frontier.push_back({parent,j});
+                ++stats.frontierConnections;
             }
             return {};
         }
+        if(gate && !gate->accepts(true,workspace,previous,j,time))return {};
         Label next;next.visits=previous.visits+1;next.vertex=j;next.pendingNext=pending;next.time=time;next.load=load;
         next.cost=checked(previous.cost+length);
-        next.rc=checked(checked(previous.rc+weight*length)-customerDual(j)-branchDual(previous.vertex,j));
-        if(data.cuts)next.rc=checked(next.rc-cutDual(previous.vertex,j));
+        if(!costs.arcPrices.empty())next.rc=checked(previous.rc+arcPrice(previous.vertex,j,length));
+        else {
+            next.rc=checked(checked(previous.rc+weight*length)-customerDual(j)-branchDual(previous.vertex,j));
+            if(data.cuts)next.rc=checked(next.rc-cutDual(previous.vertex,j));
+        }
         if(!costs.rank1.rules.empty())costs.rank1.extend(workspace,previous,next);
-        next.visited=visited;next.predecessor=parent;
+        // updateLabel only materializes pi for a feasible extension on
+        // this side of the split. Crossings keep the parent's memory.
+        next.visited=updatedMemory();next.predecessor=parent;
         return next;
     }
     bool Work::dominates(const Label& a,const Label& b) {
+        // Enumeration does not screen by reduced cost before calling us.
+        if(a.vertex==b.vertex && a.rc<=budget.dominanceLimit(b.rc))return dominanceCore(a,b);
+        budget.checkDominance();++stats.dominanceChecks;
+        return false;
+    }
+    bool Work::dominanceCore(const Label& a,const Label& b) {
+        assert(a.vertex==b.vertex && a.rc<=budget.dominanceLimit(b.rc));
         budget.checkDominance();++stats.dominanceChecks;
         if(a.pendingNext!=b.pendingNext)return false;
         // With a time-dependent mask and no jumps, even labels in the SAME
@@ -380,12 +418,12 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         if(safeFilter && !budget.options.safeArcs.jumpArcs && a.time!=b.time)return false;
         // Preserve the baseline's cheap resource tests BEFORE bitset operations.
         if(budget.options.level==PricingLevel::Exact) {
-            if(!(a.vertex==b.vertex && a.time<=b.time && (duals.relaxCapacity || a.load<=b.load) && a.rc<=b.rc))return false;
+            if(!(a.time<=b.time && (duals.relaxCapacity || a.load<=b.load)))return false;
             if(data.ng) {
                 if(visitLimitCertified)++stats.visitComparisonsSkipped;
                 else if(a.visits>b.visits)return false;
             }
-            if((a.visited & ~b.visited).any()
+            if(((a.visited & b.visited) ^ a.visited).any()
                 || (hasRfMemory && (a.visited & rfMask)!=(b.visited & rfMask)))return false;
             if(a.lmCount && !costs.rank1.dominates(workspace,a,b))return false;
             if(visitLimitCertified && a.visits>b.visits)++stats.forwardReverseVisitDominations;
@@ -393,12 +431,11 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         }
         // RouteOpt dominance.hpp: LIGHT omits resources/memory, HEAVY omits memory.
         // RF obligations stay identical at ALL levels; expansion validates the selected elementary/ng domain.
-        if(a.vertex!=b.vertex || a.rc>b.rc)return false;
         if(budget.options.level==PricingLevel::Heavy && (a.time>b.time || (!duals.relaxCapacity && a.load>b.load)))return false;
         return !hasRfMemory || (a.visited & rfMask)==(b.visited & rfMask);
     }
     std::size_t Work::retain(Label l) {
-        budget.checkSearch();
+        budget.checkHotLoop();
         if(otherRetainedLabels>=budget.options.maxLabels || labels.size()>=budget.options.maxLabels-otherRetainedLabels)
             throw Interrupted{PricingStatus::ResourceLimit,"retained label budget exceeded"};
         if(budget.options.level!=PricingLevel::Exact) {
@@ -411,17 +448,19 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         return id;
     }
     std::optional<std::size_t> Work::insert(std::vector<std::size_t>& list,Label next) {
-        return insertUndominated(*this,workspace,list,std::move(next));
+        return insertUndominated(*this,workspace,budget,list,std::move(next));
     }
     void Work::complete(std::size_t id) {
-        budget.checkSearch();
+        budget.checkHotLoop();
         const auto& l=labels.at(id);
         if(l.vertex==0 && start.kind==StartKind::Origin)return;
         if(l.pendingNext!=-1)return;
         if(!rfAllowed(l.visited,true) || !arcAllowed(l.vertex,data.n()+1))return;
         const double length=arc(l.vertex,data.n()+1);
         if(checked(l.time+length)>data.stage.returnDepot.deadline+TOLERANCE)return;
-        const double rc=checked(l.rc+weight*length-branchDual(l.vertex,data.n()+1)),cost=checked(l.cost+length);
+        const auto sink=data.n()+1;
+        const double rc=checked(costs.arcPrices.empty()?l.rc+weight*length-branchDual(l.vertex,sink):
+            l.rc+arcPrice(l.vertex,sink,length)),cost=checked(l.cost+length);
         if(rc<bestRc) { bestRc=rc;bestCost=cost;bestLabel=id; }
         if(rc<RC_TOLERANCE && budget.options.maxNegativeRoutesPerStart>1) {
             const auto less=[](const FinishedLabel& a,const FinishedLabel& b) {

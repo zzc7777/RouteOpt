@@ -1,7 +1,7 @@
 # DVRP 改善域路线枚举与最终 MIP
 
-> 状态：枚举主链及成熟列池调度已通过 CPLEX/Gurobi Release 相关专项；完整验收和速度收益尚未验证
-> 最后更新：2026-12-03
+> 状态：已完成（rev9 已接线并通过 CPLEX Release 回归；仅指本节点改善域枚举，不代表原版枚举树或性能验收）
+> 最后更新：2026-12-13
 > 对应组件：A07；包含仅服务本次改善域的弧筛选，不代表原版所有 RC fixing 已完整迁移。
 
 ## 1. 解决什么问题
@@ -11,6 +11,8 @@
 它不同于 A05 的列池 MIP：A05 只处理已经发现的路线，找不到更好解不能结束节点；A07 必须先取得改善域完整性，才有权利用最终 MIP 的下界结束节点。
 
 目前默认关闭。生产 CLI 使用 `--enumeration on` 开启，关闭不改变原 BP 流程。当前默认触发相对 gap 不超过 5%，枚举单次软时限 2 秒、每起点双向记录合计上限 100 万、输出路线代表上限 10 万；参数属于 `BpOptions::enumeration`，并非按实例名选择。
+
+`--profile aligned --enumeration on` 配合 ng 时启用 rev9 同价完成表。`CONFIG enumeration_ng_completion=true` 表示该配置允许建表，是否真正触发见节点的 `enum_status`、`support_step`。辅助表与物理枚举共用每个起点的标签预算，不额外分配第二份。仅枚举阶段受 2 秒限制，后续整数模型共用阶段剩余时间。
 
 ## 2. 从输入到输出的调用链
 
@@ -46,12 +48,13 @@ CG很早期的列池可能只有差方案。若A05的机会都在早期用完，
 
 | 位置与方法 | 职责 |
 | --- | --- |
-| [bp_controller.cpp](C:/Users/zczhang/Documents/Codex/2026-07-16/zhengzhong-you-routeopt-https-github-com/Cpp/RouteOpt/packages_dvrp/application/dvrp/src/branch_and_price/src/bp_controller.cpp)：`DVRP_BpController::solve` | 唯一生产调度入口；决定是否枚举、调用最终 MIP、维护树分区与有效界 |
-| [node_enumeration.hpp](C:/Users/zczhang/Documents/Codex/2026-07-16/zhengzhong-you-routeopt-https-github-com/Cpp/RouteOpt/packages_dvrp/application/dvrp/src/enumeration/include/node_enumeration.hpp) | 选项和结果契约；不拥有动态状态或搜索树 |
-| [node_enumeration.cpp](C:/Users/zczhang/Documents/Codex/2026-07-16/zhengzhong-you-routeopt-https-github-com/Cpp/RouteOpt/packages_dvrp/application/dvrp/src/enumeration/src/node_enumeration.cpp)：`enumerateImprovingRoutes` | 核对当前证书，逐起点执行枚举；只有全部完成才发布路线集合 |
+| [bp_controller.cpp](../../../packages_dvrp/application/dvrp/src/branch_and_price/src/bp_controller.cpp)：`DVRP_BpController::solve` | 唯一生产调度入口；决定是否枚举、调用最终 MIP、维护树分区与有效界 |
+| [node_enumeration.hpp](../../../packages_dvrp/application/dvrp/src/enumeration/include/node_enumeration.hpp) | 选项和结果契约；不拥有动态状态或搜索树 |
+| [node_enumeration.cpp](../../../packages_dvrp/application/dvrp/src/enumeration/src/node_enumeration.cpp)：`enumerateImprovingRoutes` | 核对当前证书，逐起点执行枚举；只有全部完成才发布路线集合 |
 | 同文件：`CompletionBounds`、`enumerateStart`、`Collector` | 构造松弛界与弧筛选；双向同集枚举；拼接、回溯、复核和去重 |
-| [pool_mip.cpp](C:/Users/zczhang/Documents/Codex/2026-07-16/zhengzhong-you-routeopt-https-github-com/Cpp/RouteOpt/packages_dvrp/application/dvrp/src/heuristics/src/pool_mip.cpp)：`solvePoolMip` | 复用独立整数模型；返回池内见证与池下界，本身不声称全节点最优 |
-| [integer_witness.cpp](C:/Users/zczhang/Documents/Codex/2026-07-16/zhengzhong-you-routeopt-https-github-com/Cpp/RouteOpt/packages_dvrp/application/dvrp/src/stage/src/integer_witness.cpp)：`validateIntegerRoutes` | 独立检查覆盖、外部车辆、分支、容量、时间窗和实际成本 |
+| 同文件：`NgCompletion`；[pricing_controller.cpp](../../../packages_dvrp/application/dvrp/src/pricing/src/pricing_controller.cpp) 的 `ClosedHalves::take` | 逐起点建立可接续性辅助表；条件完全一致时，一次性移交前后向定价工作区 |
+| [pool_mip.cpp](../../../packages_dvrp/application/dvrp/src/heuristics/src/pool_mip.cpp)：`solvePoolMip` | 复用独立整数模型；返回池内见证与池下界，本身不声称全节点最优 |
+| [integer_witness.cpp](../../../packages_dvrp/application/dvrp/src/stage/src/integer_witness.cpp)：`validateIntegerRoutes` | 独立检查覆盖、外部车辆、分支、容量、时间窗和实际成本 |
 
 原定价的 `Work::extend/validateSequence` 和 `BackwardSearch::extend` 提供资源与割状态传播。枚举不调用普通定价的候选数量截断，也不把测试枚举器作为生产实现。
 
@@ -77,6 +80,8 @@ $$\boxed{\bar c_r<U-L+\delta.}$$
 
 实现取 `delta = min(0, minimumReducedCost - rcRoundingGuard)`，阈值保留额外数值边界带；不直接拿历史 `retainedLowerBound` 代替当前对偶证书。阶段数据对象、模型版本、分支、ng、割和对偶必须一致。
 
+对齐调度下，BP 还把已经核查的阶段整数见证传给枚举器，枚举器按同一阶段再次复算。对兄弟节点的解只核对阶段可行性，它不会成为本节点的解。每条行驶弧都是 0.1 的整数倍；减去不参加比较的固定成本后，严格改善 949.8 的方案至多为 949.7。因此必要条件可以收紧到 $\bar c_r\le U-0.1-L+\delta$（新边界**包括等号**），并按 `2|N|+|K|` 个弧加项估计正向误差。若误差过大、不在格点或调用方只有标量，保留原来的并列边界。错阶段、缺覆盖或价格与见证冲突则拒绝；求得的 MIP 下界仍按原 U 截断。
+
 这里延续现有 CG 的浮点 guard 协议，并在松弛界累加中向下舍入；**不是区间求解器或有理数精确证明**。测试验证该数值口径的行为，不将有限实验表述为所有浮点输入的严格保证。
 
 ## 5. 枚举时实际做什么
@@ -85,9 +90,22 @@ $$\boxed{\bar c_r<U-L+\delta.}$$
 
 `CompletionBounds` 计算最多 $|N|$ 次客户访问的前后向松弛界。它保留客户、弧分支与 RCC 的价格，忽略资源限制、重复访问限制和非负 lm-SRC 进位费用，因此得到可用于安全排除的下界。如果任何前后访问数量组合都不能让某条弧进入改善域，本次枚举排除该弧。
 
-`enumerateStart` 以前后向半路径枚举，并用这些界过滤不可能进入 gap 的标签。前向记录最早服务完成时间，后向记录最晚服务完成时间；中点取该起点开始时间与返场期限的中间值。全部客户在中点前完成的路线直接返场，跨越中点的路线通过桥弧拼接。
+### 5.1 同价完成表如何工作
 
-拼接检查完整客户集不相交、起点容量、时间、分支状态及 lm-SRC 余数进位。`Collector` 回溯客户序列，重新检查成本和检验数，再按“起点、完整客户集合、显式分支行系数”保留较便宜代表。
+原版枚举继续利用最后一次定价已有的前后向标签。这里将“能否找到足够便宜的另一半”与“最后要提交哪条真实路线”分开。开启 `EnumerationOptions::ngCompletion` 且 LP 有 ng 状态时，`enumerateStart` 才创建 `NgCompletion`；否则仍走有限步松弛界和普通拼接。
+
+1. 先在**同一份**对偶、起点和割状态下，构造前后向 ng 半程。若只有原始起点，最后一次是符合条件且没有候选的完整双向 EXACT，才尝试接收已算好的半程；具体条件见[双向模块导读](DVRP双向精确定价流程与方法导读.md)。接收后转换半弧价格、按完成时间重新分桶。跨阶段、价格有变化、外部起点、容量分界等情况直接重新构造，不共用其他起点的表。
+2. `lastHalf` 先向后补余下部分，再向前补。每次补完用 `refresh` 重算桶内最小检验数和累计最小值；辅助表仍按原定价的容量策略，不能用已放松的载重否决一个替代标签。访问次数只有在资源能证明上限时才可省去相应比较。
+3. `possible` 先用父标签、桥弧和对侧桶的累计界判断有无希望，再逐项检查时刻、未放松的容量、访问记忆和 Rank-1 拼接费用。比如检验数门槛为 2，前缀和桥弧合计 4，所有兼容桶的最小值都至少为 −1，就可以停止这次扩展。通过筛选只说明**还不能排除**，不说明已经有可行路线。
+4. 两向辅助表中留存的记录（包括移交取得的记录）从本起点同一份标签额度中扣除，剩下的才供真实枚举使用。若构建到一半用完额度，整次枚举退出，不拿残表排除路线。
+
+### 5.2 实际枚举与代表
+
+`enumerateStart` 以前后向半路径枚举真实路线，始终使用完整访问集合和实际容量。前向记录最早服务完成时间，后向记录最晚服务完成时间；中点取该起点开始时间与返场期限的中间值。全部客户在中点前或恰在中点完成，可直接返场。使用完成表时，前向只记录第一次严格越过中点的连接，再拿该连接尝试拼接；未开启时仍逐客户尝试。辅助表借来的分界与实际路线切分时刻不必相同。
+
+拼接检查完整客户集不相交、起点容量、时间、分支状态及 lm-SRC 余数进位。每个起点拥有自己的 `Collector`。同一客户集合、同一显式分支行系数保留真实行驶成本较小者，按行驶顺序累加，成本相同时按客户序列打破并列。例如两条路线都服务 {2,5}，但只有一条经过已定价的正分支弧 2→5，它们不能合并。
+
+完成表路径用 `collect` 先保存两端的下标，遇到分支限制或成本并列才按需恢复序列；`emit` 在该起点结束前还原每个胜出的代表，用 `validateSequence` 重算时窗、容量、成本、检验数并重新核对分支和无重复访问。基线路径仍逐条恢复后再去重。两条路径都要求所有起点完成才交出列。
 
 ### 为什么不能使用普通定价的子集支配
 
@@ -97,11 +115,16 @@ $$\boxed{\bar c_r<U-L+\delta.}$$
 
 ## 6. 最终 MIP 为什么可以结束节点
 
-例如当前证书下界为 30、已有路线方案成本为 40、$\delta\approx0$，则只需保留检验数不超过约 10 的必要路线代表。完整枚举后，任何未被代表的整数方案都不可能优于 40。
+例如当前证书下界为 30、已有可行解成本为 40、$\delta\approx0$，标量模式只需考虑检验数不超过约 10 的必要代表；由已核查的格点见证触发时约为 9.9（均另留舍入保护）。同一集合可能还有许多顺序也能改善 40，但其代表不更贵且不改变起点、覆盖和分支行。
 
-最终 MIP 建立客户覆盖、外部起点等式和必要正弧分支行；列已经通过完整路线限制检查。有效 cuts 不必加入这个整数模型：它们已用于界和枚举筛选，所有合法整数解本来就满足它们。
+最终 MIP 建立客户覆盖、外部起点等式和必要正弧分支行。对齐调度在完整枚举后额外传入这个节点的有效 `CutState`，`solvePoolMip` 检查阶段对象身份，按实际客户 ID 映射索引，重新构造两类行：
 
-设这个完整改善池的 MIP 有效下界为 $B$，全节点的可用下界为 $\min(U,B)$：池内方案至少为 $B$，被省略方案至少为 $U$。池不可行只表示节点没有更好的方案，不表示原节点全域不可行。
+- RCC 转为按路线计数的形式：$\sum_r 1[r\cap S\ne\varnothing]\lambda_r\ge |S|-b_S$，$b_S$ 为已有内部边形式右端。一次经过集合中三个客户仍只计一辆车。外部起点剩余容量不大于标准容量，依然成立。
+- 客户 Rank-1 用完整记忆系数 $\lfloor(\sum_{i\in r}w_i)/q\rfloor$，保留该行右端，不按 ng 或记忆集重置。例：基集 {2,5,8}、乘子 1/2，路线 2→9→5 的系数是 1。单客户行对无重复路线恒为零，跳过。
+
+这些行只用于强化最终模型的松弛，不改变合法整数覆盖；其系数只取决于所选客户集，因此换用较便宜的同组路线也不会破坏它们。A05 的早期/成熟池 MIP、普通未传割的接口都不恢复这些行。
+
+设完整改善池的 MIP 有效下界为 $B$。任何成本小于 $U$ 的合法方案，都能在池内找到成本不高于该方案的替代解，所以原方案也至少为 $B$；其余方案至少为 $U$。因此可使用的全节点下界是 $\min(U,B)$。池不可行只表示没有更好的方案，不表示整个原节点不可行。
 
 新的整数方案先独立核查，再更新上界。只有节点界达到当前合法上界，BP 才关闭该节点；有限列池自身的最优状态不能单独作为终结依据。
 
@@ -109,19 +132,28 @@ $$\boxed{\bar c_r<U-L+\delta.}$$
 
 ## 7. 中断、所有权与仍然存在的差异
 
-- 枚举临时工作区归本次调用所有，不修改普通 pricing 缓存、动态状态或当前 RMP。
+- 枚举拥有临时工作区。若发生一次性移交，定价器失去那份可移交标记和标签数组，下次定价正常重建。枚举不写原 RMP、节点 ng、分支或动态状态。
 - 时间、标签、路线或分配上限导致 `TimeLimit/ResourceLimit` 时，清空输出路线集合；剩余阶段时间允许时继续普通 BP。
 - 数据、证书或算术错误返回 `Error`，生产 BP 停止并报告，不能把错误当成“没有改善路线”。
 - 最终 MIP 限时可保留经过核查的整数见证及可靠池下界；阶段总时限到达仍停止，动态层不继续派车。
-- 原版使用已有 EXACT 标签、桶图和专用枚举调度加强过滤；本版枚举是双向队列与有限步松弛界，没有复用原版整套枚举桶图及自适应触发逻辑。
+- rev9 已有同价 EXACT 半程移交和 ng 双向补全；原版跨节点复用整个枚举池、反复进行列检查和后续变量固定的链条没有完整接入。
 - 当前枚举结果只用于本节点收尾，不建立跨子节点持久化枚举池；失败后保持普通 BP。
+- 原版 [pricing_macro.hpp](../../../packages/application/cvrp/src/pricing/include/pricing_macro.hpp) 把常规枚举路线额度设为 500 万，但 [tellIf4MIP](../../../packages/application/cvrp/src/node/include/node.hpp) 用的是另一个条件：进入枚举状态、节点未终结、有效池大小加当前模型列数不超过 1 万。原版可在这两步之间检查列、缩小池或继续分支。DVRP 有 10 万代表上限，完整后直接求本节点最终 MIP；不能把两个额度视作同一个旋钮。
 - 因此应分别评价“改善域完整性/安全终结”和“是否达到原版速度”，不能以功能接通代替性能证据。
+
+### 日志读法
+
+先看节点 `enum_status` 和 `support_step`。例如[RC201 隔离对照](../结果/性能模式静态56例与RouteOpt同机对照.md#7-rev8-后的小范围对照不代替首轮)中 `support_labels=4851`、`support_reused=3818`，后者包含在前者里，其余 1033 条是新生成的辅助记录。它们不等于实际枚举路线数。`support_checks`、`support_prunes` 分别计对侧标签检查和被辅助表否决的扩展，不是同一个分母。
+
+`enum_search_seconds` 为枚举过程，`enum_final_seconds` 为最终整数模型完整调用，`enum_solver_seconds` 是后者内部的优化时间，不能重复相加。`enum_recovered_rows` 计该次恢复的割行。总计时 `enumeration_seconds` 已包含最终模型；不同调用要按节点区分。
 
 ## 8. 验证入口
 
-专项测试为 [node_enumeration_test.cpp](C:/Users/zczhang/Documents/Codex/2026-07-16/zhengzhong-you-routeopt-https-github-com/Cpp/RouteOpt/packages_dvrp/application/dvrp/test/branch_and_price/node_enumeration_test.cpp)，CTest 前缀为 `dvrp_node_enumeration_`。
+专项测试为 [node_enumeration_test.cpp](../../../packages_dvrp/application/dvrp/test/branch_and_price/node_enumeration_test.cpp)，CTest 前缀为 `dvrp_node_enumeration_`。
 
 本轮覆盖独立全集中的改善方案必要路线代表、四弧及 RF 限制、ng 与 Node/Arc 割、多起点资源差异、外部空返、空阶段、中断、同编号异数据旧证书和 BP 最终收尾。测试 oracle 不调用生产枚举器或支配实现。
+
+rev9 增加同价移交与冷建的代表一致性、分界相等和等待、单资源放松与真实容量、同一份标签限额、辅助表中断、格点见证与标量回退、最终模型恢复行及非零元数等检查。2026-12-13 的 CPLEX Release 全套 431 项通过；日常复核可在已经构建的相同配置下使用 `ctest --test-dir <构建目录> -C Release -R dvrp_node_enumeration_ --output-on-failure`。
 
 2026-12-03 成熟列池修正后的相关专项结果如下；同一批测试在两个后端各执行一次，不能相加为98项互不重复的案例。
 
@@ -130,7 +162,7 @@ $$\boxed{\bar c_r<U-L+\delta.}$$
 | CPLEX Release | 49/49，16.80秒 | `closure-cplex.log` |
 | Gurobi Release | 49/49，22.44秒 | `closure-gurobi-02.log` |
 
-包含枚举6项、ng调度5项，以及分层定价/CG、对偶稳定化、列池MIP和配置回归；不是全量回归。成熟列池的 `final_mip` 扩展检查覆盖单槽预留、关闭枚举、零节点/阶段额度、未闭合节点、cutoff先剪枝，以及有限池资源失败不能替代完整枚举证明。完整当前记录统一见[性能报告§11.5](C:/Users/zczhang/Documents/Codex/2026-07-16/zhengzhong-you-routeopt-https-github-com/Cpp/RouteOpt/reference/docs/结果/DVRP性能主链对齐验证与速度结果.md#115-成熟池调用修复与双后端专项)。
+包含枚举6项、ng调度5项，以及分层定价/CG、对偶稳定化、列池MIP和配置回归；不是全量回归。成熟列池的 `final_mip` 扩展检查覆盖单槽预留、关闭枚举、零节点/阶段额度、未闭合节点、cutoff先剪枝，以及有限池资源失败不能替代完整枚举证明。完整当前记录统一见[性能报告§11.5](../结果/DVRP性能主链对齐验证与速度结果.md#115-成熟池调用修复与双后端专项)。
 
 枚举随机组固定种子 `20261203`，与独立全集 MIP 比较96次，其中64组同时开启枚举与 adaptive ng；不表示每组都实际触发缩减或枚举。新增 RF 限制已通过。LP30/IP40手工组实际经完整枚举和 MIP 关闭节点，标签中断组继续普通 BP。
 
@@ -138,6 +170,6 @@ $$\boxed{\bar c_r<U-L+\delta.}$$
 
 首次Gurobi运行的 `closure-gurobi.log` 中34项因未设置既有许可证路径而加载失败，记录保留。第二次只为当前测试进程设置该路径，未修改系统环境或许可证文件；之后得到上表结果，不把初次运行改写为通过。
 
-Debug/ASAN及全量回归尚未重跑。功能接通和小实例正确性证据不代表性能已接近原版，成熟池调度的性能效果也不由上述专项耗时推出。
+上述 12 月 3 日专项不含 Debug/ASAN 或全量回归；rev9 也未据此宣称通过 ASAN。功能接通和小实例正确性证据不代表性能已接近原版，成熟池调度的性能效果也不由上述专项耗时推出。
 
-此前四例30秒组合筛查见[性能报告§11](C:/Users/zczhang/Documents/Codex/2026-07-16/zhengzhong-you-routeopt-https-github-com/Cpp/RouteOpt/reference/docs/结果/DVRP性能主链对齐验证与速度结果.md#11-恢复后的组件增量与四例30秒筛查2026-12-03)。那8次运行中枚举调用均为0，既不是成熟列池新调度的测试，也不能证明A07在大实例上的速度收益。
+此前四例30秒组合筛查见[性能报告§11](../结果/DVRP性能主链对齐验证与速度结果.md#11-恢复后的组件增量与四例30秒筛查2026-12-03)。那8次运行中枚举调用均为0，既不是成熟列池新调度的测试，也不能证明A07在大实例上的速度收益。

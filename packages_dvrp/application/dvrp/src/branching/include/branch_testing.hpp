@@ -15,6 +15,8 @@ namespace RouteOpt::Application::DVRP {
         std::size_t lpCandidates{30},heuristicCandidates{3},exactCandidates{2};
         double nodeSeconds{2},stageSeconds{10},lpSeconds{.1},heuristicSeconds{.25},exactSeconds{.5};
         std::size_t maxHeuristicIterations{20},maxExactIterations{100},maxLabels{20000};
+        // Optional RouteOpt BKF N. Zero retains the original DVRP policy.
+        std::size_t lpPopulation{},heuristicPopulation{};
     };
     void validateBranchTestingOptions(const BranchTestingOptions&);
     struct BranchProbeSample {
@@ -43,12 +45,15 @@ namespace RouteOpt::Application::DVRP {
         BranchTestingState(std::size_t stageId,BranchStrategy strategy);
         std::vector<BranchCandidate> screen(std::span<const BranchCandidate>,std::size_t cap,bool useHistory);
         bool record(const BranchProbeSample&,double parentObjective);
+        // Rank and learn one complete-pair layer. Raw trial objectives are never edited.
+        std::vector<BranchCandidate> rankRouteOpt(std::span<const BranchCandidate>,
+            std::span<const BranchProbeSample>,double parentObjective);
         // Samples must belong to one testing level. Complete two-sided scores lead;
         // unscored candidates keep their input order and are never given fake lifts.
         std::vector<BranchCandidate> rank(std::span<const BranchCandidate>,
             std::span<const BranchProbeSample>,double parentObjective,std::size_t cap) const;
         BranchKChoice bestK(ProbeLevel,std::size_t available,std::size_t cap,
-            std::optional<double> upperBound,double lowerBound);
+            std::optional<double> upperBound,double lowerBound,std::size_t population=0);
         void observeNode(double lift,std::size_t depth,bool side,std::size_t selectedK,
             double alpha,double nodeSeconds);
         void observeTesting(ProbeLevel,double seconds,std::size_t pairs);

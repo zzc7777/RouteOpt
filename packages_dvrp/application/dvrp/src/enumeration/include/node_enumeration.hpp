@@ -12,6 +12,7 @@ struct EnumerationOptions {
     double timeLimitSeconds{2.0};
     std::size_t maxLabels{1000000}, maxRoutes{100000};
     double maxRelativeGap{0.05};
+    bool ngCompletion{false}; // Build start-specific completion tables before elementary enumeration.
 };
 struct EnumerationResult {
     EnumerationStatus status{EnumerationStatus::NotApplicable};
@@ -21,6 +22,9 @@ struct EnumerationResult {
     double seconds{}, upperBound{}, certifiedLowerBound{}, reducedCostThreshold{};
     std::size_t generatedLabels{}, dominanceChecks{}, boundPrunes{}, startsCompleted{};
     std::size_t joinChecks{}, candidateRoutes{}, fixedArcs{};
+    std::size_t completionLabels{}, completionChecks{}, completionPrunes{};
+    std::size_t reusedLabels{}; // Included in completionLabels and its quota.
+    const char* enumerationStep{"start"};
     std::size_t stageId{}, modelRevision{};
     OptimizationStamp stamp;
     BranchContext context;
@@ -28,6 +32,6 @@ struct EnumerationResult {
 };
 EnumerationResult enumerateImprovingRoutes(std::shared_ptr<const StageData>,
     const RootCgResult&, double verifiedUpperBound, const EnumerationOptions&,
-    double remainingSeconds);
+    double remainingSeconds,DVRP_PricingController* price=nullptr,const IntegerWitness* witness=nullptr);
 }
 #endif

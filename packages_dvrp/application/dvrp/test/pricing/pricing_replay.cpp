@@ -60,16 +60,22 @@ void verifyGraph(std::istream& f,const PricingDetail::BucketGraph& g) {
         for(const auto& component:bin)verifySequence(f,component);
     }
 }
-void verifyGraphs(std::istream& f,const std::shared_ptr<const StageData>& data,const RmpDuals& d,PricingOptions o) {
+void verifyGraphs(std::istream& f,const std::shared_ptr<const StageData>& data,const RmpDuals& d,PricingOptions o,
+                  PricingDetail::BucketAxis axis,int version) {
     using namespace PricingDetail;
-    // Topology-only preflight. It does not spend or extend the measured price() budget.
+    // V2 stores the historical completion-time graph. Verify that archive
+    // separately; actual pricing may rebuild a service-start topology.
     o.timeLimitSeconds=60;
     PreparedStage stage(data,d.context);stage.cuts=d.cuts;stage.ng=d.ng;
     Budget budget{Clock::now(),o};PricingStatistics stats;
     Work rules(stage,data->stage.originStart,d,budget,stats,nullptr,nullptr,false);
-    const auto forward=buildBucketGraph(rules);
+    // V3 used sorted SCCs even on the capacity and service-start axes.
+    // Match the archived order exactly, then price with the current controller.
+    const auto order=version==3?BucketOrder::CapturedV3:
+        o.orderByBucketArcs?BucketOrder::RetainedArcs:BucketOrder::Current;
+    const auto forward=buildBucketGraph(rules,false,0,0,axis,order);
     verifyGraph(f,forward);
-    verifyGraph(f,buildBucketGraph(rules,true,forward.buckets.size(),forward.adjacencyEntries));
+    verifyGraph(f,buildBucketGraph(rules,true,forward.buckets.size(),forward.adjacencyEntries,axis,order));
 }
 bool near(double a,double b,double eps=1e-9) {
     return std::isfinite(a)&&std::isfinite(b)&&std::abs(a-b)<=eps*std::max({1.,std::abs(a),std::abs(b)});
@@ -139,26 +145,57 @@ void verifyModel(std::istream& f,const RmpDuals& d) {
     std::cout<<"LP columns="<<nc<<" rows="<<nr<<" objective="<<objective<<" repricing="<<repricing
              <<" cut_soft_limit="<<soft<<" coefficients=verified\n";
 }
-PricingResult readCapture(std::istream& f,const std::shared_ptr<const StageData>& data,RmpDuals& d,PricingOptions& o) {
+PricingResult readCapture(std::istream& f,const std::shared_ptr<const StageData>& data,RmpDuals& d,PricingOptions& o,
+                          int version,std::map<int,std::size_t>& slots) {
     const auto n=data->stage.customers.size();
     std::size_t call{};bool balanced{},hasUpper{};double configured{},upper{},tol{},rcTol{};
     expect(f,"CALL");
     f>>call>>configured>>balanced>>o.bidirectionalHeuristics>>o.cacheBucketGraph>>o.safeArcs.enabled
      >>o.safeArcs.jumpArcs>>o.safeArcs.maxWork>>hasUpper>>upper>>tol>>rcTol;
-    require(call && data->stage.externalStarts.empty() && d.relaxCapacity && d.ng && d.phase==RmpPhase::Cost &&
+    const bool time=o.splitResource==BidirectionalSplitResource::Time && d.relaxCapacity;
+    const bool capacity=version>=3 && o.splitResource==BidirectionalSplitResource::Capacity && !d.relaxCapacity;
+    require(call && data->stage.externalStarts.empty() && (time || capacity) && d.ng && d.phase==RmpPhase::Cost &&
             o.backend==PricingBackend::BucketGraph && o.direction==PricingDirection::Bidirectional &&
-            o.splitResource==BidirectionalSplitResource::Time && !o.safeArcs.enabled && o.cacheBucketGraph &&
+            !o.safeArcs.enabled && o.cacheBucketGraph &&
             o.bucketCount && o.maxGraphNodes<=100000 && o.maxGraphArcs<=5000000 &&
             o.meetingFraction>=0 && o.meetingFraction<=1 && (balanced || configured==o.meetingFraction),
-            "unsupported v2 pricing domain");
+            "unsupported cut replay domain");
+    using Axis=PricingDetail::BucketAxis;
+    auto axis=Axis::Completion;
+    if(version>=3) {
+        int raw{};bool limited{};double seconds{};
+        expect(f,"TRIAL");f>>raw>>limited>>seconds;
+        if(o.routeoptSupply)axis=capacity?Axis::Capacity:Axis::ServiceStart;
+        require(f && raw==int(axis) && std::isfinite(seconds) && seconds>=0 &&
+                (limited || seconds==0.),"invalid replay trial");
+        if(limited)o.cutDirectionSeconds=seconds;
+    }
+    if(version>=5) {
+        int raw{};expect(f,"ORDER");f>>raw;
+        using Order=PricingDetail::BucketOrder;
+        require(f && (raw==int(Order::Current) ||
+                      (raw==int(Order::RetainedArcs) && axis!=Axis::Completion)),
+                "invalid replay bucket order");
+        o.orderByBucketArcs=raw==int(Order::RetainedArcs);
+    }
+    if(version>=4) {
+        expect(f,"SLOTS");
+        const auto entries=count(f,data->sourceDistances.size());
+        for(std::size_t i=0;i<entries;++i) {
+            int key{};std::size_t size{};
+            require(bool(f>>key>>size)&&slots.emplace(key,size).second,"invalid replay frontier slots");
+        }
+    }
     require(tol==RouteOpt::TOLERANCE && rcTol==RouteOpt::RC_TOLERANCE,"pricing tolerances changed");
     if(hasUpper)o.incumbentRouteCost=upper;
     readCuts(f,data,d);validateNgState(*d.ng,*data);
-    verifyGraphs(f,data,d,o);
+    verifyGraphs(f,data,d,o,axis,version);
     std::cout<<"INPUT call="<<call<<" model="<<d.modelRevision<<" ng="<<d.stamp.ngRevision
              <<" cut_revision="<<d.stamp.cutRevision<<" cuts="<<d.cutDuals.size()
              <<" configured_fraction="<<configured<<" balance="<<balanced<<" effective_fraction="<<o.meetingFraction
-             <<" graph=verified time_limit="<<o.timeLimitSeconds<<" batch="<<o.maxNegativeRoutesPerStart<<'\n';
+             <<" captured_graph="<<(axis==Axis::Completion?"verified_completion":
+                                    axis==Axis::Capacity?"verified_capacity":"verified_service_start")
+             <<" time_limit="<<o.timeLimitSeconds<<" batch="<<o.maxNegativeRoutesPerStart<<'\n';
     expect(f,"RESULT");PricingResult r;auto& z=r.statistics;int status{};
     f>>status>>r.seconds>>z.meetingPoint>>z.forwardSeconds>>z.backwardSeconds>>z.joinSeconds
      >>z.forwardLabels>>z.backwardLabels>>z.dominanceChecks>>z.joinChecks;
@@ -222,7 +259,7 @@ int main(int argc,char** argv) {
     try {
         if(argc<2||argc>3)throw std::invalid_argument("usage: dvrp_pricing_replay snapshot.txt [control]");
         std::ifstream f(argv[1]);std::string schema;int version{};f>>schema>>version;
-        if(schema!="DVRP_REPLAY"||(version!=1&&version!=2))throw std::invalid_argument("unknown replay format");
+        if(schema!="DVRP_REPLAY"||version<1||version>5)throw std::invalid_argument("unknown replay format");
         std::cout<<std::setprecision(17);
         StageProblem s;std::size_t n{},external{};
         f>>s.stageId>>std::quoted(s.instanceName)>>s.currentTime>>s.fixedCostAfterTau
@@ -252,7 +289,8 @@ int main(int argc,char** argv) {
             d.ng=std::move(ng);
         }
         std::optional<PricingResult> reference;
-        if(version==2)reference=readCapture(f,data,d,o);
+        std::map<int,std::size_t> slots;
+        if(version>=2)reference=readCapture(f,data,d,o,version,slots);
         if(!f)throw std::invalid_argument("truncated replay input");
         std::string trailing;if(f>>trailing)throw std::invalid_argument("extra replay input");
         if(argc==3) {
@@ -263,13 +301,16 @@ int main(int argc,char** argv) {
         if(reference){
             // The original call had two cache hits. Warm just the graphs:
             // zero label capacity stops before the first backward record.
-            auto seed=o;seed.maxLabels=0;seed.timeLimitSeconds=60;
+            auto seed=o;seed.maxLabels=0;seed.timeLimitSeconds=60;seed.cutDirectionSeconds.reset();
             const auto warm=p.price(d,seed);
             require(warm.status==PricingStatus::ResourceLimit && warm.statistics.graphBuilds==2 &&
                     !warm.statistics.generatedLabels,"could not prime topology cache");
             summary("CAPTURED",*reference);std::cout<<'\n';
         }
+        if(version>=4)PricingDetail::ReplayAccess::restoreSlots(p,std::move(slots));
         auto r=p.price(d,o);
+        std::cout<<"ACTUAL graph="<<(o.routeoptSupply && !o.safeArcs.enabled && o.direction==PricingDirection::Bidirectional
+            ? (o.splitResource==BidirectionalSplitResource::Capacity?"capacity":"service_start"):"completion")<<'\n';
         summary("REPLAY",r);
         std::cout<<" frontier="<<r.statistics.frontierConnections<<" threshold_queries="<<r.statistics.candidateThresholdQueries
                  <<" graph_hits="<<r.statistics.graphCacheHits<<" extensions="<<r.statistics.extendedLabels<<'\n';

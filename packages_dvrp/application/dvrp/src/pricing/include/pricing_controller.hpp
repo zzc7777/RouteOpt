@@ -7,6 +7,7 @@
 #include <memory>
 
 namespace RouteOpt::Application::DVRP {
+    namespace PricingDetail { struct ReplayAccess; struct ClosedHalves; }
     enum class PricingBackend { PlainLabeling, BucketGraph };
     enum class PricingDirection { Forward, Bidirectional };
     enum class BidirectionalSplitResource { Time, Capacity };
@@ -30,18 +31,25 @@ namespace RouteOpt::Application::DVRP {
         PricingDirection direction{PricingDirection::Forward};
         bool bidirectionalHeuristics{false}; // Cost LIGHT/HEAVY only; Phase-I remains forward.
         bool shareBackwardLabels{true};
-        BidirectionalSplitResource splitResource{BidirectionalSplitResource::Time}; // Bidirectional frontier only; buckets stay time-based.
+        // Also chooses the bucket axis for aligned bidirectional supply;
+        // other backends keep the completion-time graph.
+        BidirectionalSplitResource splitResource{BidirectionalSplitResource::Time};
         double meetingFraction{0.5};
         bool balanceBidirectional{true};
-        bool bidirectionalBucketBounds{false}; // Reuse completed backward buckets; Exact/bidirectional/bucket only.
+        bool bidirectionalBucketBounds{false}; // Completed backward buckets: Exact, or aligned heuristic supply only.
         bool resourceCertifiedVisitDominance{false}; // Exact/ng only: omit visits comparison after a resource certificate; retain every length guard.
         double heuristicTimeLimitSeconds{0.25}; // Soft elapsed-call quota checked during search; recovery uses hard deadline.
         std::size_t heuristicMaxLabels{5000}; // Per start. Exact ignores both soft quotas.
         bool heuristicEarlySupply{false}; // Heuristics may stop a start after collecting a negative-route batch; never a certificate.
         bool routeoptSupply{false}; // Incremental rc_std / deferred recovery, as in RouteOpt.
-        bool frontierJoins{false}; // Collect time-frontier arcs while extending.
+        bool frontierJoins{false}; // Collect split-crossing arcs while extending.
         SafeArcOptions safeArcs;
         std::optional<double> incumbentRouteCost; // CG supplies an independently verified STAGE UB, excluding fixed cost.
+        // Cut trial only. The usual all-start time limit still covers the entire call.
+        std::optional<double> cutDirectionSeconds;
+        // Rebuild the aligned, resource-axis SCCs on actual bucket successors
+        // after the initial root solve. This is ordering, not gap fixing.
+        bool orderByBucketArcs{false};
     };
     PricingDirection effectivePricingDirection(RmpPhase,const PricingOptions&);
     struct PricedRoute {
@@ -105,11 +113,15 @@ namespace RouteOpt::Application::DVRP {
         void bindNg(std::shared_ptr<const NgState> state);
         void bindCuts(std::shared_ptr<const CutState> state);
         void bindContext(const BranchContext& context); // Serial session; resets node-specific rules.
+        // Seed a separate search in this same stage. No labels, prices or proof cache.
+        void copyProbeTraversal(const DVRP_PricingController& parent);
         ~DVRP_PricingController();
         DVRP_PricingController(const DVRP_PricingController&) = delete;
         DVRP_PricingController& operator=(const DVRP_PricingController&) = delete;
         PricingResult price(const RmpDuals& duals, const PricingOptions& options) const;
     private:
+        friend struct PricingDetail::ReplayAccess;
+        friend struct PricingDetail::ClosedHalves;
         struct Impl;
         std::unique_ptr<Impl> impl_;
     };

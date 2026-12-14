@@ -133,6 +133,9 @@ void inheritance() {
     RootCgOptions o(PricingBackend::BucketGraph);o.cuts.mode=CutMode::LmSrc;o.cuts.scope=CutScope::EveryNode;
     o.cuts.maxRounds=1;o.cuts.maxUpdatesPerRound=1;
     auto parent=DVRP_NodeSolver{}.solve(session,root,o);check(parent.status==RootCgStatus::LpConverged && parent.cuts,parent.message);
+    check(std::any_of(parent.iterations.begin(),parent.iterations.end(),[](const auto& it){
+        return it.pricingStatistics && it.pricingWork==RootPricingWork::CutRank1;
+    }),"ordinary lm-SRC batch was not counted as Rank-1 pricing");
     auto choice=selectCandidate(s,parent.context,parent.snapshot->lp,parent.snapshot->columns);
     check(choice.status==BranchSelectionStatus::CandidateFound,"fixture root must branch");
     auto children=makeChildren(s,parent.context,choice,7,8);const auto old=parent.cuts->definitions;std::map<int,double> values;
@@ -282,6 +285,10 @@ void routeoptCutPath(ScheduleCase scenario) {
         check(stats.stopReason==CutStopReason::IntegerGapClosed,"cut loop missed integer closure");
         close(*root.lpObjective,*oracle.routeCost);close(*r.lowerBound,*oracle.routeCost);
         check(!rounds.empty(),"cut scheduler never attempted separation");
+        const auto work=scenario==ScheduleCase::RccCloses?RootPricingWork::CutRcc:RootPricingWork::CutRank1;
+        check(std::any_of(root.iterations.begin(),root.iterations.end(),[work](const auto& it){
+            return it.pricingStatistics && it.pricingWork==work;
+        }),"missing pricing in the expected RouteOpt separation phase");
         if(scenario==ScheduleCase::RccCloses) {
             // With Q=2, RCC already removes the same half-pair solution as 3-SRC.
             check(rounds.size()==1 && rounds.front().family==CutFamily::Rcc &&
@@ -308,6 +315,56 @@ void routeoptCutPath(ScheduleCase scenario) {
     }
 }
 void routeoptSchedule() {
+    // Half-pairs with Q=2. A slack pair RCC is retired first. The next
+    // separation sees the *new* optimum, not the pricing certificate of the
+    // old LP. If Q=3 the time window leaves the LP fractional without a new RCC.
+    for(bool add:{true,false})for(bool inPlace:{true,false}) {
+        auto instance=fractional();
+        if(!add) {
+            instance.originStart.remainingCapacity=3;
+            for(auto& c:instance.customers){c.serviceTime=10;c.dueDate=25;}
+        }
+        auto solve=[&](std::size_t limit) {
+            StageSolveSession session(instance);NodeState node{{0,BranchStrategy::StartDirectedArc,{}}};
+            node.cuts=session.withRccCuts({{3,5}});
+            RootCgOptions o(PricingBackend::BucketGraph);
+            o.routeoptSchedule=o.cuts.routeoptSchedule=true;o.inPlaceDomainUpdates=inPlace;
+            o.cuts.mode=CutMode::Rcc;o.maxIterations=limit;
+            return DVRP_NodeSolver{}.solve(session,node,o);
+        };
+        auto r=solve(300);
+        check(r.cutStatistics.retiredRcc==1 && !r.cutRounds.empty(),r.message);
+        const auto& first=r.cutRounds.front();
+        check(bool(first.referenceBeforeRetirement)==inPlace,"wrong cut reference domain");
+        if(inPlace)check(first.oldRevision==*first.referenceBeforeRetirement+1,"retirement origin lost");
+        check(first.boundBefore.has_value(),"missing prior cut-loop reference");close(*first.boundBefore,30);
+        const auto step=std::find_if(r.iterations.begin(),r.iterations.end(),[](const auto& it){
+            return it.action=="commit cuts on reoptimized retirement LP";
+        });
+        check((step!=r.iterations.end())==(add && inPlace),"unexpected submission at the retirement LP");
+        if(add) {
+            check(r.status==RootCgStatus::IntegerGapClosed && r.incumbent && r.retainedLowerBound,r.message);
+            close(*r.retainedLowerBound,40);close(r.incumbent->routeCost,40);
+            check(std::any_of(r.iterations.begin(),r.iterations.end(),[](const auto& it){
+                return it.pricingStatistics && it.pricingWork==RootPricingWork::CutRcc;
+            }),"RCC pricing attributed to an earlier domain");
+            if(inPlace) {
+                check(!step->bound && !step->pricingStatus && step->requestedLpMethod==RmpLpMethod::Dual,
+                      "post-retirement LP masqueraded as a closed CG");
+                auto stopped=solve(step->iteration);
+                check(stopped.status==RootCgStatus::IterationLimit && stopped.retainedLowerBound &&
+                      !stopped.snapshot && stopped.cutLoop.pendingCuts && !stopped.cutRounds.front().boundAfter &&
+                      !stopped.cutRounds.front().pricedRevision,"unpriced submission leaked a proof");
+                close(*stopped.retainedLowerBound,30);
+            }
+        } else {
+            check(r.status==RootCgStatus::LpConverged && r.snapshot && r.snapshot->bound &&
+                  r.snapshot->bound->cuts==r.cuts && r.snapshot->lp.stamp==r.snapshot->bound->stamp &&
+                  !r.cutLoop.pendingCuts && r.cuts->definitions.empty(),r.message);
+            close(*r.snapshot->lp.objective,30);
+            close(*r.snapshot->lp.objective,fullCutLp(instance,r));
+        }
+    }
     {
         NodeCgDetail::Rank1SupportHistory history;
         RmpLpResult lp;lp.lambda={1e-8,.0002,0.,.8};

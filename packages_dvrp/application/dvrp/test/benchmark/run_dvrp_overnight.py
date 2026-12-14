@@ -27,7 +27,7 @@ import run_routeopt_baseline as b
 import run_static_gap as gap
 
 ROOT = h.ROOT
-SCHEMA = 2
+SCHEMA = 5
 REPRESENTATIVES = ('c101', 'c201', 'r101', 'r201', 'rc101', 'rc201')
 DEFAULT_CASES = [x for x in b.CASES if x != 'r208']
 RECENT = ['--exact-batch-size', '1000', '--bidirectional-heuristics', 'on',
@@ -92,7 +92,9 @@ def policy_fields(case):
     type1 = a.family(case) == 'type1'
     return dict(resource_mode='full' if type1 else 'single',
                 split_resource='capacity' if type1 else 'time',
-                branching='arc-undirected-aggregate', branch_testing='true', branch_bkf='true')
+                branching='arc-undirected-aggregate', branch_testing='true', branch_bkf='true',
+                branch_lp_population='100', branch_heuristic_population='4',
+                branch_lp_candidates='60', branch_heuristic_candidates='3', branch_exact_candidates='1')
 
 
 def command_for(exe, fixture, task, cfg):
@@ -112,7 +114,7 @@ def internal_seconds(cfg):
 
 def expected_echo(variant):
     enhanced = variant != 'core'
-    return dict(solver='"CPLEX"', profile_revision='7', rank1_search='adaptive', branching='arc', pricing='plain' if variant == 'plain' else 'bucket',
+    return dict(solver='"CPLEX"', profile_revision='10', rank1_search='adaptive', branching='arc', pricing='plain' if variant == 'plain' else 'bucket',
                 pricing_direction='bidirectional', ng='true', ng_initial_size='8',
                 max_labels_per_start='4000000', cut_mode='3', root_cuts='false', search_cutoff='NA',
                 cut_schedule='routeopt', domain_updates='true',
@@ -120,7 +122,7 @@ def expected_echo(variant):
                 routeopt_supply='true', frontier_joins='true', batch_size='30' if enhanced else '16',
                 effective_exact_batch='1000' if enhanced else '16',
                 bidirectional_heuristics=str(enhanced).lower(), ng_adaptive=str(enhanced).lower(),
-                enumeration=str(enhanced).lower(), pool_mip='false')
+                enumeration=str(enhanced).lower(), enumeration_ng_completion=str(enhanced).lower(), pool_mip='false')
 
 
 def check_echo(row, variant, cfg, case=None):
@@ -239,7 +241,7 @@ def verify(out, manifest, full=False):
     if b.read_json(out/'ready.json')['manifestHash'] != b.digest(out/'manifest.json'):
         raise ValueError('Manifest changed; cannot mix batches')
     if manifest.get('schema')!=SCHEMA or manifest.get('variants')!=VARIANTS:
-        raise ValueError('Overnight protocol/configuration changed; use a NEW batch for rev7')
+        raise ValueError('Overnight protocol/configuration changed; use a NEW batch for rev10')
     if b.changed(out, manifest['frozen']):
         raise ValueError('Frozen runtime/input/evidence changed')
     a.verify_audit_tools(out/manifest['preparation'], manifest['tools'])
@@ -368,9 +370,9 @@ def report(out, manifest, rows):
     lines = ['# 当前DVRP夜间静态瓶颈测试', '',
              f"完成 {len(ordered)}/{len(manifest['tasks'])}；状态：{counts}。原始尝试共{len(rows)}次。", '',
              '完整100客户、时间0公开、无外部起点、CPLEX/单线程/no-u。每项单次筛查，不是稳定中位数。',
-             ('RouteOpt 对照策略：aligned rev7，聚合无向弧与 BKF，C1/R1/RC1 使用 full + 容量分界，其余使用 single + 时间分界；均为时间桶。'
+             ('RouteOpt 对照策略：aligned rev10，聚合无向弧与 BKF，C1/R1/RC1 使用 full + 容量分界与容量桶，其余使用 single + 时间分界与服务开始时刻桶。'
               if manifest['config'].get('routeoptPolicy') else
-              'current=aligned rev7+EXACT1000+双向启发式+根ng自适应+枚举，桶图/单资源/软盒/K5、N1—N5及Rank-1候选对齐；不额外强制池MIP。core=显式16列/前向启发式并关闭自适应ng/枚举；plain=current的普通标签。'),
+              'current=aligned rev10+EXACT1000+双向启发式+根ng自适应+枚举，桶图/单资源/软盒/K5、N1—N5及Rank-1候选对齐；不额外强制池MIP。core=显式16列/前向启发式并关闭自适应ng/枚举；plain=current的普通标签。'),
              'current/core改变多个组件，只判断组合效果；plain还会改变供列顺序，不能直接当作固定dual内核消融。',
              '不重跑RouteOpt；论文口径Gurobi/带上界时间不能与本批直接计算算法倍率。', '',
              '| 实例 | 配置 | 状态 | 秒 | UB | LB | 核查 | 初步瓶颈提示 |',
@@ -391,6 +393,34 @@ def report(out, manifest, rows):
         fields = [m.get(k, 'NA') for k in ('root_lp_closed','nodes','cg_iterations','lp_total_seconds',
                   'light_seconds','heavy_seconds','exact_seconds','join_seconds','enumeration_seconds','first_incumbent_seconds')]
         lines.append('| ' + '/'.join((r['case'], r['variant'])) + ' | ' + ' | '.join(map(str, [*fields, r['execution'].get('peakMiB')])) + ' |')
+    lines += ['', '## 根节点与整树进度', '',
+              'L/H/E 为 LIGHT、HEAVY、EXACT 正式定价次数，不含分支试探。访问含直接剪枝，求解只计进入列生成的节点。',
+              '根定价界是完整精确定价所得连续下界的历史最大值；不以受限 LP 目标代替。'
+              '根整数提案不表示全树最后上界；全树 UB 只记录核验后的严格改善。'
+              '来源、阶段观测时间、节点入口的全局上下界及割过程见 summary.json。缺失不记零。', '',
+              '| 实例/配置 | 访问/求解节点 | 根 L/H/E | 全树 L/H/E | 根定价界 | 根整数提案变化 | 全树 UB 改善 |',
+              '| --- | ---: | ---: | ---: | ---: | --- | --- |']
+    for r in ordered:
+        nodes = r.get('nodeProgress') or []
+        roots = r.get('rootProgress') or []
+        m = r.get('metrics') or {}
+        calls = '/'.join(str(m.get(k + '_calls', 'NA')) for k in ('light', 'heavy', 'exact'))
+        root_calls = '/'.join(nodes[0][k] for k in ('light', 'heavy', 'exact')) if nodes else 'NA'
+        lbs = [v for step in roots if (v := a.numeric(step.get('priced_lb'))) is not None]
+        proposals = [step['integer_proposal'] for step in roots if step.get('integer_proposal') not in ('NA', None)]
+        visits = str(len(nodes)) if nodes else 'NA'
+        improvements = [step['route_ub'] + ' (' + step['source'] + ')' for step in r.get('upperProgress', [])]
+        lines.append('| ' + key(r) + ' | ' + visits + '/' + str(m.get('nodes', 'NA')) + ' | ' +
+                     root_calls + ' | ' + calls + ' | ' + str(max(lbs, default='NA')) +
+                     ' | ' + (' → '.join(proposals) or 'NA') + ' | ' + (' → '.join(improvements) or 'NA') + ' |')
+    if any(r.get('rootWork') for r in ordered):
+        lines += ['', '## 根节点：各阶段正式定价次数', '',
+                  '按触发本轮定价的操作分组。数字是 LIGHT/HEAVY/EXACT，不含强分支试探。', '',
+                  '| 实例/配置 | 触发原因及调用次数 |', '| --- | --- |']
+        for r in ordered:
+            items = [step['work'] + ' ' + '/'.join(step[k] for k in ('light', 'heavy', 'exact'))
+                     for step in r.get('rootWork', [])]
+            lines.append('| ' + key(r) + ' | ' + ('；'.join(items) or 'NA') + ' |')
     lines += ['', '## K5列生命周期', '',
               '| 实例/配置 | 根终结状态 | 清列次数 | 删除列 | 目录存活 | 目录峰值 | 目录回收 |',
               '| --- | --- | ---: | ---: | ---: | ---: | ---: |']

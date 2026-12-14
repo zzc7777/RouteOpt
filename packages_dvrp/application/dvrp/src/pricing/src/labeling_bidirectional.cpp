@@ -94,19 +94,54 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             }
             double cutoff() const {
                 ++w.stats.candidateThresholdQueries;
+                // Heuristics publish negative columns only (RouteOpt rc_std).
+                // EXACT must also certify a positive minimum for every start.
+                if(w.budget.options.routeoptSupply && w.budget.options.level!=PricingLevel::Exact)
+                    return batchThreshold;
                 return std::max(best.rc,batchThreshold);
             }
             PricedRoute recover(const Joined& q) const {
                 StageRoute route;route.startKey=w.start.startKey;route.customerSequence=sequence(q);
                 return w.validateSequence(std::move(route),q.cost,q.rc);
             }
-            void join(const BucketGraph* graph) {
+            void join(const BucketGraph* graph,bool backwardFinished) {
                 Timer timer(w.stats.joinSeconds),search(w.stats.searchSeconds);
+                // pricing_functors.hpp also offers return paths immediately on
+                // backward insertion. Suffix labels are shared across starts, so
+                // replay their insertion order once per *actual* source. This
+                // includes valid labels later displaced from a bucket. The
+                // following f==0 joins are exactly this connection, not a new
+                // opportunity to update the supply threshold.
+                const bool directSuffix=w.budget.options.routeoptSupply;
+                if(directSuffix) {
+                    const auto& source=w.labels.front();
+                    for(std::size_t id=1;id<b.labels.size();++id) {
+                        w.budget.checkDominance();
+                        const auto& tail=b.labels[id];
+                        const int j=tail.vertex;
+                        if(tail.pendingNext!=-1 || !w.arcAllowed(0,j) ||
+                           (!w.duals.relaxCapacity && tail.load>w.start.remainingCapacity+TOLERANCE))continue;
+                        const double distance=w.sourceDistances[j];
+                        const auto& c=w.data.stage.customers[j-1];
+                        if(std::max(checked(w.start.startTime+distance),c.readyTime)+c.serviceTime>tail.time)continue;
+                        const double bridge=w.costs.arcPrices.empty()?w.weight*distance-w.branchDual(0,j)-w.cutDual(0,j):w.arcPrice(0,j,distance);
+                        const double rc=checked(source.rc+bridge+tail.rc);
+                        if(rc>cutoff())continue;
+                        add({0,id,checked(distance+tail.cost),rc});
+                        if(w.budget.options.level!=PricingLevel::Exact && w.budget.options.heuristicEarlySupply &&
+                           negative.size()>=w.budget.options.maxNegativeRoutesPerStart)
+                            throw HeuristicBatchReady{};
+                    }
+                }
                 // Gather only undominated labels; sorted bounds are round-local.
                 const auto bins=graph?graph->lower.size():std::size_t(1);
                 // Heuristic backward search may stop inside an SCC. Rebuild a
                 // fresh active-label index, never consume unfinished bucket bounds.
-                const bool bounds=graph && w.budget.options.bidirectionalBucketBounds && w.budget.options.level==PricingLevel::Exact;
+                // run_labeling.hpp uses the sorted suffix bins for LIGHT and
+                // HEAVY too. In a heuristic they bound *retained* suffixes
+                // only. A quota exit can leave a bin unsorted or unsealed.
+                const bool bounds=graph && backwardFinished && w.budget.options.bidirectionalBucketBounds &&
+                    (w.budget.options.level==PricingLevel::Exact || w.budget.options.routeoptSupply);
                 std::vector<std::vector<std::size_t>> byBin;
                 if(bounds) {
                     if(b.memory.buckets.size()!=std::size_t(w.data.n())*bins)
@@ -115,25 +150,30 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                 } else {
                     byBin.resize(std::size_t(w.data.n())*bins);
                     for(std::size_t id=1;id<b.labels.size();++id)if(b.labels[id].active) {
-                        w.budget.checkSearch();const auto& l=b.labels[id];
-                        byBin[(graph?graph->bin(l.time):0)*w.data.n()+l.vertex-1].push_back(id);
+                        w.budget.checkHotLoop();const auto& l=b.labels[id];
+                        byBin[(graph?graph->backwardBin(l):0)*w.data.n()+l.vertex-1].push_back(id);
                     }
                     for(auto& ids:byBin)std::sort(ids.begin(),ids.end(),[&](auto a,auto c){
-                        w.budget.checkSearch();return b.labels[a].rc==b.labels[c].rc?a<c:b.labels[a].rc<b.labels[c].rc;});
+                        w.budget.checkHotLoop();return b.labels[a].rc==b.labels[c].rc?a<c:b.labels[a].rc<b.labels[c].rc;});
                 }
-                auto connection=[&](std::size_t f,int j) {
+                auto price=[&](int i,int j,double distance) {
+                    return checked(w.costs.arcPrices.empty()?w.weight*distance-w.branchDual(i,j)-w.cutDual(i,j):
+                                   w.arcPrice(i,j,distance));
+                };
+                auto connection=[&](std::size_t f,int j,double arcLength=-1.,double edgePrice=0.) {
+                    if(f==0 && directSuffix)return;
                     if(!w.labels[f].active)return;
                     const auto& front=w.labels[f];
-                        w.budget.checkSearch();
+                        w.budget.checkHotLoop();
                         if((front.pendingNext!=-1 && front.pendingNext!=j) || !w.arcAllowed(front.vertex,j))return;
                         const auto departure=w.filteredDeparture(front.vertex,j,front.time);
                         if(!departure)return;
                         const auto& customer=w.data.stage.customers[j-1];
-                        const double distance=w.arc(front.vertex,j);
+                        const double distance=arcLength<0?w.arc(front.vertex,j):arcLength;
                         const double earliest=checked(std::max(checked(*departure+distance),customer.readyTime)+customer.serviceTime);
                         if(earliest>w.data.stage.returnDepot.deadline+TOLERANCE)return;
-                        const double bridge=checked(w.weight*distance-w.branchDual(front.vertex,j)-w.cutDual(front.vertex,j));
-                        const auto first=graph?graph->bin(earliest):0;
+                        const double bridge=arcLength<0?price(front.vertex,j,distance):edgePrice;
+                        const auto first=graph?graph->firstJoinBin(j,earliest,front.load):0;
                         auto scan=[&](std::size_t bin) {
                             const auto index=bin*w.data.n()+j-1;
                             const auto& ids=bounds?b.memory.buckets[index].labels:byBin[index];
@@ -161,11 +201,11 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                             }
                         };
                         if(bounds) {
-                            // Later backward buckets allow later completion.
+                            // Later bins allow later completion or more residual capacity.
                             // Scan in that order so their cumulative minimum is
                             // a bound on ALL remaining candidate suffixes.
                             for(std::size_t bin=first;bin<bins;++bin) {
-                                w.budget.checkSearch();++w.stats.joinBucketBoundChecks;
+                                w.budget.checkHotLoop();++w.stats.joinBucketBoundChecks;
                                 const auto& bucket=b.memory.buckets[bin*w.data.n()+j-1];
                                 if(bucket.prefixMinimumRc==INF || checked(front.rc+bridge+bucket.prefixMinimumRc)>cutoff()) {
                                     ++w.stats.joinSuffixBoundSkips;++w.stats.boundSkips;break;
@@ -180,8 +220,14 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                             for(std::size_t bin=bins;bin>first;){--bin;scan(bin);}
                         }
                 };
-                if(w.budget.options.frontierJoins && std::isfinite(w.forwardLimit)) {
-                    for(const auto& crossing:w.frontier)connection(crossing.parent,crossing.next);
+                if((w.budget.options.frontierJoins && std::isfinite(w.forwardLimit)) || w.collectCapacityCrossings()) {
+                    if(w.budget.options.routeoptSupply) {
+                        for(const auto& [edge,ids]:w.crossingsByArc) {
+                            const auto [i,j]=edge;
+                            const double d=w.arc(i,j),bridge=price(i,j,d);
+                            for(auto id:ids)connection(id,j,d,bridge);
+                        }
+                    } else for(const auto& crossing:w.frontier)connection(crossing.parent,crossing.next);
                 } else {
                     // The forward load includes the endpoint i. As in the
                     // capacity-first RouteOpt split, join at i -> j only
@@ -194,20 +240,36 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                     }
                 }
             }
-            StartPricingResult result(std::vector<PricedRoute>& candidates) const {
+            StartPricingResult result(std::vector<PricedRoute>& candidates) {
                 StartPricingResult r;r.startKey=w.start.startKey;
                 if(best.forward==NO_LABEL)return r;
+                if(w.budget.options.routeoptSupply && !negative.empty()) {
+                    // cleanNegativeTuple sorts solely by raw price, not by
+                    // local label IDs. Keep an independently tracked minimum
+                    // even when that path did not enter the tuple stream.
+                    std::sort(negative.begin(),negative.end(),
+                              [](const Joined& a,const Joined& b){return a.rc<b.rc;});
+                    if(negative.front().rc==best.rc)best=negative.front();
+                }
                 r.hasFeasibleRoute=true;r.bestRoute=recover(best);r.minimumReducedCost=r.bestRoute->reducedCost;
                 if(*r.minimumReducedCost>=RC_TOLERANCE)return r;
                 candidates.push_back(*r.bestRoute);std::set<std::vector<int>> seen{r.bestRoute->route.customerSequence};
                 if(w.budget.options.level!=PricingLevel::Exact && best.backward!=NO_LABEL)++w.stats.heuristicJoinedNegativeCandidates;
-                auto pending=negative;std::sort(pending.begin(),pending.end(),less);
-                for(const auto& q:pending) {
+                // Final use of the tuple stream. cleanNegativeTuple compares
+                // the last *kept* price, not all earlier reconstructed paths.
+                // Use raw tuple prices throughout this sorted scan: replayed
+                // witness sums can round differently across cut positions.
+                if(!w.budget.options.routeoptSupply)std::sort(negative.begin(),negative.end(),less);
+                double lastPrice=best.rc;
+                for(const auto& q:negative) {
                     if(candidates.size()>=w.budget.options.maxNegativeRoutesPerStart)break;
-                    if((w.budget.options.routeoptSupply || w.budget.options.level!=PricingLevel::Exact) &&
+                    if(w.budget.options.routeoptSupply) {
+                        if(std::abs(lastPrice-q.rc)<TOLERANCE)continue;
+                    } else if(w.budget.options.level!=PricingLevel::Exact &&
                         std::any_of(candidates.begin(),candidates.end(),[&](const auto& r){return std::abs(r.reducedCost-q.rc)<TOLERANCE;}))continue;
                     auto witness=recover(q);
                     if(seen.insert(witness.route.customerSequence).second) {
+                        lastPrice=q.rc;
                         if(w.budget.options.level!=PricingLevel::Exact && q.backward!=NO_LABEL)++w.stats.heuristicJoinedNegativeCandidates;
                         candidates.push_back(std::move(witness));
                     }
@@ -241,6 +303,11 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         std::vector<std::vector<PricedRoute>> candidates(starts.size());
         const bool capacitySplit=budget.options.splitResource==BidirectionalSplitResource::Capacity;
         const bool heuristic=budget.options.level!=PricingLevel::Exact;
+        // RouteOpt starts the first forward pass before initialising its
+        // opposite depot seeds. In DVRP suffixes run first and are shared;
+        // take the same snapshot for every start of this pricing call.
+        const bool coldSupply=heuristic && budget.options.routeoptSupply &&
+            budget.options.frontierJoins && !memory.opposingSeedsReady;
         const bool partitionHeuristic=heuristic && !budget.options.routeoptSupply;
         const bool measure=!heuristic && budget.options.routeoptSupply && budget.options.balanceBidirectional;
         memory.liveForward=memory.liveBackward=0;
@@ -268,7 +335,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                 backwardBudget.softLabelLimit=budget.options.heuristicMaxLabels
                     ?std::max(std::size_t(1),budget.options.heuristicMaxLabels/3):0;
             }
-            const Budget& backwardScope=heuristic?backwardBudget:budget;
+            const Budget& backwardScope=(heuristic || budget.options.cutDirectionSeconds)?backwardBudget:budget;
             Work rules(data,*starts[group.starts.front()],duals,backwardScope,result.statistics,nullptr,&costs,false);
             // For each start, a prefix crossing rho*R leaves at most (1-rho)*R
             // for its suffix. The shared group's maximum R is a safe superset.
@@ -279,9 +346,15 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             if(certifiedVisits)++result.statistics.certifiedVisitBackwardGroups;
             ++result.statistics.backwardGroups;result.statistics.backwardReuseStarts+=group.starts.size()-1;
             std::optional<BackwardSearch> backwardStorage;
+            bool backwardFinished=false;
             try {
                 backwardStorage.emplace(rules,memory.backward,suffixCapacity,capacitySplit?-INF:meeting,certifiedVisits);
+                backwardStorage->seedCapacity=group.capacity;
+                if(budget.options.cutDirectionSeconds)
+                    backwardBudget.beginCutDirection(elapsed(),result.statistics.backwardSeconds);
                 backwardStorage->run(backwardGraph);
+                backwardFinished=true;
+                if(budget.options.routeoptSupply)memory.opposingSeedsReady=true;
             }catch(const HeuristicQuotaReached&) {
                 if(!heuristic)throw;
                 ++result.statistics.heuristicBackwardSoftStops;
@@ -305,7 +378,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                         ++result.statistics.heuristicForwardSoftStops;continue;
                     }
                 }
-                const Budget& forwardScope=heuristic?forwardBudget:budget;
+                const Budget& forwardScope=(heuristic || budget.options.cutDirectionSeconds)?forwardBudget:budget;
                 std::optional<Work> forwardStorage;
                 try {forwardStorage.emplace(data,*starts[at],duals,forwardScope,result.statistics,&forwardMemory,&costs);}
                 catch(const HeuristicQuotaReached&) {
@@ -313,6 +386,16 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                     ++result.statistics.heuristicForwardSoftStops;continue;
                 }
                 auto& w=*forwardStorage;
+                w.deferExtendedReturns=coldSupply && backwardFinished;
+                const bool reuseFrontier=budget.options.routeoptSupply && budget.options.frontierJoins;
+                if(reuseFrontier) {
+                    // RouteOpt clears concatenate_labels_in_forward_cg without
+                    // destroying its buckets. Reproduce the next traversal
+                    // order without retaining that map's predecessor indices.
+                    auto prior=memory.frontierSlots.find(w.start.startKey);
+                    if(prior!=memory.frontierSlots.end()&&prior->second>w.crossingsByArc.bucket_count())
+                        w.crossingsByArc.rehash(prior->second);
+                }
                 w.safeFilter=filters?filters->find(w.start.startKey):nullptr;w.filterGraph=forwardGraph;
                 if(w.safeFilter && !w.safeFilter->removed)w.safeFilter=nullptr;
                 if(capacitySplit){w.capacityFrontier=checked(fraction*w.start.remainingCapacity);++result.statistics.capacitySplitStarts;}
@@ -320,6 +403,8 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                 w.otherRetainedLabels=backward.labels.size();
                 result.statistics.peakRetainedLabels=std::max(result.statistics.peakRetainedLabels,w.labels.size()+w.otherRetainedLabels);
                 bool batchReady=false;
+                if(budget.options.cutDirectionSeconds)
+                    forwardBudget.beginCutDirection(elapsed(),result.statistics.forwardSeconds);
                 try {Timer timer(result.statistics.forwardSeconds);
                      if(forwardGraph)runBucket(w,*forwardGraph);else runPlain(w);}
                 catch(const HeuristicQuotaReached&) {
@@ -329,15 +414,26 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                     if(!heuristic)throw;
                     ++result.statistics.heuristicBatchStops;batchReady=true;
                 }
+                if(reuseFrontier)memory.frontierSlots[w.start.startKey]=w.crossingsByArc.bucket_count();
                 result.statistics.forwardLabels+=w.labels.size();
                 if(measure)memory.liveForward+=live(forwardMemory,forwardGraph);
                 // A partial forward/backward search still owns valid paths.
                 // Reserve the remaining start allowance for fresh-index joins.
                 if(heuristic){forwardBudget.softDeadlineSeconds=startDeadline;forwardBudget.comparisonsUntilCheck=0;}
                 JoinCollector collected{w,backward};
-                if(w.bestLabel!=NO_LABEL)collected.add({w.bestLabel,NO_LABEL,w.bestCost,w.bestRc});
-                for(const auto& q:w.negativeLabels)collected.add({q.id,NO_LABEL,q.cost,q.rc});
-                if(!batchReady)try {collected.join(backwardGraph);}
+                if(budget.options.routeoptSupply && budget.options.maxNegativeRoutesPerStart>1) {
+                    // Forward completions already passed addPathByRC. Continue
+                    // that tuple stream; the independent minimum is not a new
+                    // arrival, and must not move the threshold a second time.
+                    if(w.bestLabel!=NO_LABEL)collected.best={w.bestLabel,NO_LABEL,w.bestCost,w.bestRc};
+                    collected.negative.reserve(w.negativeLabels.size());
+                    for(const auto& q:w.negativeLabels)collected.negative.push_back({q.id,NO_LABEL,q.cost,q.rc});
+                    collected.batchThreshold=w.negativeThreshold;
+                } else {
+                    if(w.bestLabel!=NO_LABEL)collected.add({w.bestLabel,NO_LABEL,w.bestCost,w.bestRc});
+                    for(const auto& q:w.negativeLabels)collected.add({q.id,NO_LABEL,q.cost,q.rc});
+                }
+                if(!batchReady)try {collected.join(backwardGraph,backwardFinished);}
                 catch(const HeuristicQuotaReached&) {
                     if(!heuristic)throw;
                     ++result.statistics.heuristicJoinSoftStops;
@@ -347,8 +443,9 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                 }
                 answers[at]=collected.result(candidates[at]);
             }
-            // Release logical records before the next group; vector capacity is reused.
-            memory.backward.clearLabels();
+            // There is only one group for an eligible handoff. Any other
+            // backward run must initialize its own records as before.
+            if(!ClosedHalves::eligible(data,duals,budget.options))memory.backward.clearLabels();
         }
         if(!heuristic)result.starts=std::move(answers);
         for(auto& batch:candidates)for(auto& candidate:batch)result.candidates.push_back(std::move(candidate));

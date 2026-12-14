@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <deque>
+#include <limits>
 #include <map>
 #include <unordered_map>
 
@@ -100,14 +101,76 @@ struct Collector {
     double threshold;
     using Key=std::tuple<int,std::vector<int>,std::vector<int>>;
     std::map<Key,std::size_t> representatives;
-    void add(std::size_t forward,std::size_t back,double cost,double rc) {
-        w.budget.check();if(rc>threshold)return;
+    // The exact search has full visit memory. Keep first-discovery order,
+    // and separate any different branch coefficients even for equal sets.
+    // IDs are start-local; neither arena lends pointers to the collector.
+    const BranchSignature& signatures;
+    const std::vector<Signature>& frontSignatures;
+    const std::vector<Signature>& backSignatures;
+    bool useTags;
+    struct Tag {std::size_t front,tail;double cost,rc,ordered;};
+    std::vector<Tag> winners;
+    std::unordered_map<routeOptLong,std::map<Signature,std::size_t>> tags;
+    StageRoute recover(std::size_t forward,std::size_t back) const {
         StageRoute route;route.startKey=w.start.startKey;
         for(auto id=forward;w.labels.at(id).vertex!=0;id=w.labels[id].predecessor)
             route.customerSequence.push_back(w.data.stage.customers[w.labels[id].vertex-1].id);
         std::reverse(route.customerSequence.begin(),route.customerSequence.end());
         if(back!=NO_LABEL)for(auto id=back;backward.labels.at(id).vertex!=w.data.n()+1;id=backward.labels[id].predecessor)
             route.customerSequence.push_back(w.data.stage.customers[backward.labels[id].vertex-1].id);
+        return route;
+    }
+    void collect(std::size_t forward,std::size_t back,double cost,double rc) {
+        const auto& front=w.labels.at(forward);
+        const auto sink=w.data.n()+1;
+        if(!w.data.context.decisions.empty() && !routeAllowed(recover(forward,back),w.data.context))return;
+        ++out.candidateRoutes;
+        auto members=front.visited;
+        auto key=signatures.extend(frontSignatures.at(forward),front.vertex,
+                                   back==NO_LABEL?sink:backward.labels.at(back).vertex);
+        // Sum in driving order like validateSequence, including the return.
+        double ordered=front.cost;
+        int previous=front.vertex;
+        if(back!=NO_LABEL) {
+            members|=backward.labels.at(back).visited;
+            const auto& other=backSignatures.at(back);
+            for(std::size_t i=0;i<key.size();++i) {
+                require(key[i]+other[i]<=255,"enumeration branch signature overflow");
+                key[i]+=other[i];
+            }
+            for(auto id=back;backward.labels[id].vertex!=sink;id=backward.labels[id].predecessor) {
+                int j=backward.labels[id].vertex;
+                ordered=finite(ordered+w.arc(previous,j));previous=j;
+            }
+        }
+        ordered=finite(ordered+w.arc(previous,sink));
+        auto [it,added]=tags[members].emplace(std::move(key),winners.size());
+        if(added) {
+            if(out.columns.size()+winners.size()>=options.maxRoutes)throw RouteLimit{};
+            winners.push_back({forward,back,cost,rc,ordered});
+        } else {
+            auto& old=winners.at(it->second);
+            if(ordered<old.ordered || (ordered==old.ordered &&
+                 recover(forward,back).customerSequence<recover(old.front,old.tail).customerSequence))
+                old={forward,back,cost,rc,ordered};
+        }
+    }
+    void emit() {
+        for(const auto& tag:winners) {
+            w.budget.check();
+            auto route=recover(tag.front,tag.tail);
+            require(routeAllowed(route,w.data.context),"enumeration tag violates branch");
+            auto checked=w.validateSequence(std::move(route),tag.cost,tag.rc);
+            require(checked.cost==tag.ordered,"ordered tag cost changed on recovery");
+            auto set=checked.route.customerSequence;std::sort(set.begin(),set.end());
+            require(std::adjacent_find(set.begin(),set.end())==set.end(),"enumeration repeated customer");
+            out.columns.push_back({out.columns.size(),std::move(checked.route),checked.cost,-1});
+        }
+    }
+    void add(std::size_t forward,std::size_t back,double cost,double rc) {
+        w.budget.check();if(rc>threshold)return;
+        if(useTags) {collect(forward,back,cost,rc);return;}
+        StageRoute route=recover(forward,back);
         if(!routeAllowed(route,w.data.context))return;
         auto checked=w.validateSequence(std::move(route),cost,rc);
         std::vector<int> set=checked.route.customerSequence;std::sort(set.begin(),set.end());
@@ -141,10 +204,202 @@ struct Collector {
         add(id,NO_LABEL,finite(l.cost+distance),finite(l.rc+distance-w.branchDual(l.vertex,sink)));
     }
 };
-void enumerateStart(Work& w,EnumerationResult& out,const EnumerationOptions& options,double threshold) {
+// RouteOpt pricing/include/enumeration.hpp checks the opposite pricing
+// labels before inserting an elementary extension. Both tables use the same
+// closed node duals and start. Take the matching CG halves once or rebuild;
+// never share an incomplete search or another vehicle's resource envelope.
+struct NgCompletion final : CompletionGate {
+    double split;
+    bool byServiceStart{};
+    EnumerationResult& out;
+    Work& w;
+    Work prefix;
+    SearchWorkspace backStorage;
+    BackwardSearch suffix;
+    BucketGraph splitBins; // lower bounds only; adjacency is local to construction.
+
+    NgCompletion(EnumerationResult& result,Work& exact,const PreparedStage& ng,PricingStatistics& stats,
+                 PricingOptions& pricing,double meeting,const RmpDuals& supportDuals,DVRP_PricingController* price)
+        :split(meeting),out(result),w(exact),prefix(ng,w.start,supportDuals,w.budget,stats,nullptr,&w.costs),
+         suffix(prefix,backStorage,w.start.remainingCapacity,meeting,prefix.visitLimitCertified) {
+        // Both ng halves share the exact same pricing resource policy,
+        // including SINGLE_RESOURCE. Only the support may relax capacity.
+        prefix.forwardLimit=meeting;
+        out.enumerationStep="support_backward";
+        byServiceStart=price && ClosedHalves::take(*price,ng,supportDuals,pricing.maxLabels,
+                                                   prefix.workspace,backStorage,split);
+        if(byServiceStart) {
+            out.reusedLabels=prefix.labels.size()+backStorage.labels.size();
+            stats.generatedLabels+=out.reusedLabels-2; // Both constructors counted the two source records.
+        }
+        const auto backGraph=buildBucketGraph(prefix,true);
+        if(!byServiceStart)suffix.run(&backGraph);
+        prefix.otherRetainedLabels=suffix.labels.size();
+        out.enumerationStep="support_forward";
+        const auto frontGraph=buildBucketGraph(prefix);
+        if(!byServiceStart)runBucket(prefix,frontGraph);
+        require(frontGraph.axis==BucketAxis::Completion && backGraph.axis==BucketAxis::Completion &&
+                frontGraph.lower==backGraph.lower,"inconsistent completion time axes");
+        splitBins.lower=frontGraph.lower;
+        if(byServiceStart) {
+            reindex(backStorage,backGraph);
+            reindex(prefix.workspace,frontGraph);
+            // Reverse last-half only reads the complete initial prefix.
+            refresh<true>(prefix.workspace);
+        }
+        // During reverse expansion retain() reserves one prefix source.
+        // Account for the rest of that pool without counting it twice.
+        const auto cap=pricing.maxLabels;
+        pricing.maxLabels-=prefix.labels.size()-1;
+        suffix.meeting=-INF;
+        out.enumerationStep="last_backward";
+        lastHalf<false>(suffix,backStorage,backGraph);
+        refresh<false>(backStorage);
+        pricing.maxLabels=cap;
+        prefix.forwardLimit=INF;
+        out.enumerationStep="last_forward";
+        prefix.otherRetainedLabels=suffix.labels.size();
+        lastHalf<true>(prefix,prefix.workspace,frontGraph);
+        refresh<true>(prefix.workspace);
+    }
+    void reindex(SearchWorkspace& memory,const BucketGraph& graph) const {
+        memory.buckets.clear();memory.buckets.resize(graph.buckets.size());
+        for(std::size_t id=1;id<memory.labels.size();++id) {
+            w.budget.checkHotLoop();
+            auto& label=memory.labels[id];
+            if(!label.active)continue;
+            // A partial CG route has paid half the endpoint dual. The
+            // interior customer, RCC, branch and Rank-1 terms are unchanged.
+            label.rc=down(label.rc-.5*prefix.customerDual(label.vertex));
+            auto bin=graph.timeBin(label.vertex,label.time);
+            memory.buckets.at(bin*w.data.n()+label.vertex-1).labels.push_back(id);
+        }
+    }
+    // Expansion changes the contents and order of only one side.
+    // Rebuild rc2_bin and rc2_till_this_bin before using it as a bound.
+    template<bool forward>
+    void refresh(SearchWorkspace& memory) const {
+        const auto count=splitBins.lower.size();
+        for(int j=1;j<=w.data.n();++j) {
+            double cumulative=INF;
+            for(std::size_t i=0;i<count;++i) {
+                w.budget.checkHotLoop();
+                const auto b=forward?i:count-i-1;
+                auto& bin=memory.buckets.at(b*w.data.n()+j-1);
+                auto& ids=bin.labels;
+                std::sort(ids.begin(),ids.end(),[&](auto a,auto b){
+                    w.budget.checkDominance();
+                    return memory.labels[a].rc<memory.labels[b].rc;
+                });
+                bin.minimumRc=ids.empty()?INF:memory.labels[ids.front()].rc;
+                bin.prefixMinimumRc=cumulative=std::min(cumulative,bin.minimumRc);
+            }
+        }
+    }
+    // As in updateLabel<...,if_last_half,...>, a forward extension to
+    // j AFTER the split must have a compatible suffix at j after it.
+    // The opposite half covers that interval. Equality stays within
+    // the initial halves. Use only sorted, fully scanned opposite bins.
+    template<bool forward,class Search>
+    void lastHalf(Search& search,SearchWorkspace& memory,const BucketGraph& graph) {
+        auto& labels=memory.labels;
+        for(std::size_t id=0;id<labels.size();++id) {
+            w.budget.checkHotLoop();
+            if(!labels[id].active)continue;
+            auto extend=[&](int j) {
+                auto candidate=search.extend(id,j,this);
+                if(!candidate)return;
+                const auto b=graph.timeBin(j,candidate->time);
+                auto& bin=memory.buckets.at(b*w.data.n()+j-1);
+                // No predecessor references survive an arena reallocation.
+                search.insert(bin.labels,std::move(*candidate));
+            };
+            if(!id) {
+                for(int j=1;j<=w.data.n();++j)extend(j);
+            } else {
+                const int i=labels[id].vertex;
+                for(int j:graph.at(i,graph.timeBin(i,labels[id].time)).bucketArcs)extend(j);
+            }
+        }
+    }
+    // A feasible elementary route is ng-feasible. Upon exact dominance the
+    // replacement has at least as much residual resource, subset memory and
+    // sufficient reduced-cost compensation for *any* continuation. In
+    // particular it can still join this particular complementary half.
+    template<bool forward>
+    bool possible(const SearchWorkspace& pool,const Label& parent,int j,double time) const {
+        const int i=parent.vertex;
+        const int from=forward?i:j,to=forward?j:i;
+        const double bridge=down(down(w.arc(from,to)-w.branchDual(from,to))-w.cutDual(from,to));
+        const double base=down(parent.rc+bridge),limit=out.reducedCostThreshold;
+        const auto& lookup=forward?backStorage:prefix.workspace;
+        const auto start=splitBins.bin(forward?std::max(0.,time-TOLERANCE):time+TOLERANCE);
+        const auto count=forward?splitBins.lower.size()-start:start+1;
+        for(std::size_t i=0;i<count;++i) {
+            w.budget.checkDominance();
+            const auto b=forward?start+i:start-i;
+            const auto& bin=lookup.buckets.at(b*w.data.n()+j-1);
+            if(bin.prefixMinimumRc==INF || down(base+bin.prefixMinimumRc)>limit)break;
+            if(bin.minimumRc==INF || down(base+bin.minimumRc)>limit)continue;
+            for(auto id:bin.labels) {
+                w.budget.checkDominance();++out.completionChecks;
+                const auto& opposite=lookup.labels[id];
+                double rc=down(base+opposite.rc);
+                if(rc>limit)break;
+                if(forward?time>opposite.time+TOLERANCE:opposite.time>time+TOLERANCE)continue;
+                // A cheaper dominating ng substitute may have a larger load.
+                // Never reject it on a dimension relaxed in the support.
+                if((!prefix.duals.relaxCapacity && parent.load+opposite.load>w.start.remainingCapacity+TOLERANCE) ||
+                   (parent.visited&opposite.visited).any())continue;
+                if(forward?w.costs.rank1.concatenate(rc,limit,pool,parent,backStorage,opposite)
+                          :w.costs.rank1.concatenate(rc,limit,prefix.workspace,opposite,pool,parent))return true;
+            }
+        }
+        ++out.completionPrunes;
+        return false;
+    }
+    bool accepts(bool forward,const SearchWorkspace& pool,const Label& parent,
+                 int customer,double time) const override {
+        // Only last-half expansion skips the part already built in the
+        // initial pass. Elementary extensions always check the other side.
+        if(&pool==&prefix.workspace || &pool==&backStorage) {
+            const double boundary=byServiceStart ?
+                finite(split+w.data.stage.customers.at(customer-1).serviceTime):split;
+            // Addition may round a strict crossing to the boundary. Keep
+            // that narrow band even if the opposite half has no match yet.
+            if(byServiceStart && std::abs(time-boundary)<=TOLERANCE)return true;
+            if(forward?time<=boundary:time>=boundary)return false;
+        }
+        if(forward)return possible<true>(pool,parent,customer,time);
+        return possible<false>(pool,parent,customer,time);
+    }
+};
+
+void enumerateStart(Work& w,EnumerationResult& out,const EnumerationOptions& options,double threshold,
+                    const PreparedStage* ng,PricingStatistics& completionStats,PricingOptions& pricing,
+                    const RmpDuals& supportDuals,DVRP_PricingController* price) {
     const int n=w.data.n();const double meeting=w.start.startTime+(w.data.stage.returnDepot.deadline-w.start.startTime)*.5;
     w.forwardLimit=meeting;
+    out.enumerationStep="bounds";
     CompletionBounds bounds(w,threshold,out);
+    std::optional<NgCompletion> table;
+    if(ng) {
+        // The per-start budget refers to pricing. While constructing the
+        // lookup reserve the already retained elementary source; afterwards
+        // keep both lookup arenas charged during elementary enumeration.
+        if(pricing.maxLabels<=w.labels.size())
+            throw Interrupted{PricingStatus::ResourceLimit,"no space for completion labels"};
+        pricing.maxLabels-=w.labels.size();
+        // Both directions here are dedicated to the same start. Unlike
+        // shared CG suffixes, they use the same visit-limit certificate.
+        pricing.resourceCertifiedVisitDominance=true;
+        table.emplace(out,w,*ng,completionStats,pricing,meeting,supportDuals,price);
+        pricing.resourceCertifiedVisitDominance=false;
+        const auto retained=table->prefix.labels.size()+table->suffix.labels.size();
+        pricing.maxLabels=options.maxLabels-retained;
+    }
+    const CompletionGate* gate=table?&*table:nullptr;
+    out.enumerationStep="elementary_backward";
     SearchWorkspace backMemory;
     BackwardSearch back(w,backMemory,w.start.remainingCapacity,meeting);
     BranchSignature signatures(w);
@@ -157,7 +412,7 @@ void enumerateStart(Work& w,EnumerationResult& out,const EnumerationOptions& opt
     while(!queue.empty()) {
         w.budget.check();const auto id=queue.front();queue.pop_front();
         if(!back.labels[id].active)continue;
-        for(int j=1;j<=n;++j)if(bounds.allowed[j][back.labels[id].vertex])if(auto next=back.extend(id,j)) {
+        for(int j=1;j<=n;++j)if(bounds.allowed[j][back.labels[id].vertex])if(auto next=back.extend(id,j,gate)) {
             const auto remaining=n-static_cast<int>(next->visits);
             if(!std::isfinite(bounds.toHead[remaining][j])||down(next->rc+bounds.toHead[remaining][j])>threshold){++out.boundPrunes;continue;}
             auto signature=signatures.extend(backSignatures[id],j,back.labels[id].vertex);
@@ -172,13 +427,18 @@ void enumerateStart(Work& w,EnumerationResult& out,const EnumerationOptions& opt
         }
     }
     w.otherRetainedLabels=back.labels.size();
-    Collector collector{w,back,out,options,threshold};
+    out.enumerationStep="elementary_forward";
+    // Time is service completion here. The split is strict: equality
+    // extends the prefix; the first later arc is recorded by Work::extend.
+    // Do not enable the pricing half-arc convention for this enumeration.
+    pricing.frontierJoins=table.has_value();
+    Collector collector{w,back,out,options,threshold,{},signatures,frontSignatures,backSignatures,table.has_value()};
     queue.push_back(0);
     while(!queue.empty()) {
         w.budget.check();const auto id=queue.front();queue.pop_front();
         if(!w.labels[id].active)continue;
         collector.direct(id,bounds);
-        for(int j=1;j<=n;++j)if(bounds.allowed[w.labels[id].vertex][j])if(auto next=w.extend(id,j)) {
+        for(int j=1;j<=n;++j)if(bounds.allowed[w.labels[id].vertex][j])if(auto next=w.extend(id,j,gate)) {
             const auto remaining=n-static_cast<int>(next->visits);
             if(!std::isfinite(bounds.suffix[remaining][j])||down(next->rc+bounds.suffix[remaining][j])>threshold){++out.boundPrunes;continue;}
             auto signature=signatures.extend(frontSignatures[id],w.labels[id].vertex,j);
@@ -192,33 +452,46 @@ void enumerateStart(Work& w,EnumerationResult& out,const EnumerationOptions& opt
             group.push_back(retained);queue.push_back(retained);
         }
     }
+    pricing.frontierJoins=false;
+    out.enumerationStep="joins";
     std::vector<std::vector<std::size_t>> suffixes(n+1);
     for(std::size_t id=1;id<back.labels.size();++id)if(back.labels[id].active)suffixes[back.labels[id].vertex].push_back(id);
     for(auto& ids:suffixes)std::sort(ids.begin(),ids.end(),[&](auto a,auto b){return back.labels[a].rc<back.labels[b].rc;});
-    for(std::size_t id=0;id<w.labels.size();++id)if(w.labels[id].active) {
+    const auto join=[&](std::size_t id,int j) {
         const auto& front=w.labels[id];
-        for(int j=1;j<=n;++j) {
-            w.budget.check();if(!bounds.allowed[front.vertex][j]||!w.arcAllowed(front.vertex,j)
-                ||(front.pendingNext!=-1&&front.pendingNext!=j))continue;
-            const auto& c=w.data.stage.customers[j-1];const double distance=w.arc(front.vertex,j);
-            const double earliest=finite(std::max(front.time+distance,c.readyTime)+c.serviceTime);
-            const double bridge=finite(distance-w.branchDual(front.vertex,j)-w.cutDual(front.vertex,j));
-            for(auto tail:suffixes[j]) {
-                w.budget.checkDominance();++out.joinChecks;const auto& b=back.labels[tail];
-                double rc=finite(front.rc+bridge+b.rc);if(rc>threshold)break;
-                if(earliest>b.time||front.load+b.load>w.start.remainingCapacity+TOLERANCE
-                    ||(front.visited&b.visited).any()||(b.pendingNext!=-1&&b.pendingNext!=front.vertex))continue;
-                w.costs.rank1.concatenate(rc,INF,w.workspace,front,back.memory,b);
-                collector.add(id,tail,finite(front.cost+distance+b.cost),rc);
-            }
+        w.budget.checkHotLoop();if(!bounds.allowed[front.vertex][j]||!w.arcAllowed(front.vertex,j)
+            ||(front.pendingNext!=-1&&front.pendingNext!=j))return;
+        const auto& c=w.data.stage.customers[j-1];const double distance=w.arc(front.vertex,j);
+        const double earliest=finite(std::max(front.time+distance,c.readyTime)+c.serviceTime);
+        const double bridge=finite(distance-w.branchDual(front.vertex,j)-w.cutDual(front.vertex,j));
+        for(auto tail:suffixes[j]) {
+            w.budget.checkDominance();++out.joinChecks;const auto& b=back.labels[tail];
+            double rc=finite(front.rc+bridge+b.rc);if(rc>threshold)break;
+            if(earliest>b.time||front.load+b.load>w.start.remainingCapacity+TOLERANCE
+                ||(front.visited&b.visited).any()||(b.pendingNext!=-1&&b.pendingNext!=front.vertex))continue;
+            w.costs.rank1.concatenate(rc,INF,w.workspace,front,back.memory,b);
+            collector.add(id,tail,finite(front.cost+distance+b.cost),rc);
         }
+    };
+    if(table) {
+        for(const auto& arc:w.frontier)
+            if(w.labels[arc.parent].active)join(arc.parent,arc.next);
+    } else {
+        for(std::size_t id=0;id<w.labels.size();++id)if(w.labels[id].active)
+            for(int j=1;j<=n;++j)join(id,j);
+    }
+    if(table) {
+        out.enumerationStep="recover";
+        collector.emit();
     }
 }
 }
 
 EnumerationResult enumerateImprovingRoutes(std::shared_ptr<const StageData> data,const RootCgResult& cg,
-    double upper,const EnumerationOptions& options,double remainingSeconds) {
+    double upper,const EnumerationOptions& options,double remainingSeconds,DVRP_PricingController* price,
+    const IntegerWitness* witness) {
     const auto began=Clock::now();EnumerationResult out;PricingStatistics stats;
+    PricingStatistics completionStats;
     try {
         require(data!=nullptr,"enumeration null stage data");
         require(std::isfinite(upper)&&upper>=0,"enumeration invalid verified upper bound");
@@ -248,13 +521,33 @@ EnumerationResult enumerateImprovingRoutes(std::shared_ptr<const StageData> data
         const double delta=std::min(0.,bound.minimumReducedCost-bound.rcRoundingGuard);
         // With <= cuts and nonnegative route variables, c(x)>=D+sum rc*x.
         // There are <=m routes. For a selected r: c(x)>=L+rc(r)-delta.
-        // Preserve a boundary band instead of accidentally excluding ties.
+        // A scalar-only caller can request a tie-inclusive pool. The BP
+        // caller may additionally prove a stage incumbent on the 0.1 grid:
+        // then, as in BbNode::calculateOptimalGap, only cheaper covers matter.
+        double target=upper;
+        if(witness) {
+            const auto& stage=data->stage;
+            require(witness->stageId==stage.stageId && witness->routeCost==upper,"wrong grid incumbent");
+            // A sibling witness is a global cutoff, not feasible evidence
+            // for this branch. Ignore fixedCostAfterTau in both LP and UB.
+            const auto check=validateIntegerRoutes(stage,BranchContext{},witness->routes);
+            require(check.routeCost==upper,"unchecked grid incumbent cost");
+            const double error=std::max(1e-8,64*std::numeric_limits<double>::epsilon()*
+                (2.*stage.customers.size()+stage.externalStarts.size()+4.)*(upper+1.));
+            if(error<.01 && std::abs(upper-std::round(upper*10.)/10.)<=error)
+                target=std::nextafter(upper-.1+2*error,INF);
+        }
         const double guard=std::max(TOLERANCE,finite(bound.rcRoundingGuard*double(data->n()+3)));
-        out.reducedCostThreshold=std::nextafter(finite(upper-bound.lowerBound+delta+guard),INF);
+        out.reducedCostThreshold=std::nextafter(finite(target-bound.lowerBound+delta+guard),INF);
         PricingOptions pricing;pricing.timeLimitSeconds=std::min(remainingSeconds,options.timeLimitSeconds);
         pricing.maxLabels=options.maxLabels;pricing.level=PricingLevel::Exact;
         Budget budget{began,pricing};budget.check();
         PreparedStage prepared(data,lp.context);prepared.cuts=lp.cuts;
+        std::optional<PreparedStage> support;
+        if(options.ngCompletion&&lp.ng) {
+            budget.completionPolling=true;
+            support.emplace(data,lp.context);support->cuts=lp.cuts;support->ng=lp.ng;
+        }
         // In ng nodes, retain explicit branch-row prices but give enumeration
         // full visit memory. This temporary state is NEVER installed in the LP.
         if(lp.ng)prepared.ng=fullNgState(*lp.ng);
@@ -263,10 +556,13 @@ EnumerationResult enumerateImprovingRoutes(std::shared_ptr<const StageData> data
         std::vector<const StartSpec*> starts{&data->stage.originStart};
         for(const auto& start:data->stage.externalStarts)starts.push_back(&start);
         for(const auto* start:starts) {
+            pricing.maxLabels=options.maxLabels;
             budget.check();SearchWorkspace storage;Work work(prepared,*start,physicalDuals,budget,stats,&storage,&costs);
-            enumerateStart(work,out,options,out.reducedCostThreshold);++out.startsCompleted;
+            enumerateStart(work,out,options,out.reducedCostThreshold,support?&*support:nullptr,
+                           completionStats,pricing,duals,price);++out.startsCompleted;
         }
         budget.check();out.status=EnumerationStatus::Complete;
+        out.enumerationStep="done";
         out.message="complete elementary improving-domain representatives; all starts finished";
     } catch(const Interrupted& e) {
         out.status=e.status==PricingStatus::TimeLimit?EnumerationStatus::TimeLimit:EnumerationStatus::ResourceLimit;out.message=e.message;
@@ -274,6 +570,7 @@ EnumerationResult enumerateImprovingRoutes(std::shared_ptr<const StageData> data
     } catch(const std::bad_alloc&) {out.status=EnumerationStatus::ResourceLimit;out.message="enumeration allocation limit";
     } catch(const std::exception& e) {out.status=EnumerationStatus::Error;out.message=e.what();}
     if(out.status!=EnumerationStatus::Complete)out.columns.clear();
+    out.completionLabels=completionStats.generatedLabels;
     out.generatedLabels=stats.generatedLabels;out.dominanceChecks=stats.dominanceChecks;
     out.seconds=std::chrono::duration<double>(Clock::now()-began).count();return out;
 }

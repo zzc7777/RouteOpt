@@ -131,17 +131,30 @@ void transformAudit(bool relaxed) {
     std::map<std::vector<int>,std::size_t> fi{{{},0}},bi{{{},0}};
     for(std::size_t p=1;p<w.labels.size();++p){front[p]=front[w.labels[p].predecessor];front[p].push_back(w.labels[p].vertex);fi.emplace(front[p],p);}
     for(std::size_t p=1;p<b.labels.size();++p){back[p]={b.labels[p].vertex};const auto& tail=back[b.labels[p].predecessor];back[p].insert(back[p].end(),tail.begin(),tail.end());bi.emplace(back[p],p);}
+    bool sawRemappedSlot=false;
     auto audit=[&](const auto& sequences,const auto& labels,bool reverse) {
         const auto& mem=reverse?storage:w.workspace;
         for(std::size_t p=0;p<labels.size();++p){const StageRoute route{s.originStart.startKey,original(s,sequences[p])};double rc=0;
             const auto& l=labels[p];std::set<std::size_t> active;
-            for(std::size_t k=0;k<l.lmCount;++k)active.insert(mem.lmActive.at(l.lmBegin+k));
+            // The sparse list is vertex-local. Compare with the independent
+            // original-ID floor oracle in global rule order, in both directions.
+            const auto& v=plan.vertices.at(l.vertex);
+            for(std::size_t k=0;k<l.lmCount;++k) {
+                const auto local=mem.lmActive.at(l.lmBegin+k);
+                const auto global=v.global.at(local);
+                check(v.local.at(global)==local,"active residue mapping is not invertible");
+                check(v.penalties.at(local)==plan.rules.at(global).penalty,"wrong local compensation");
+                sawRemappedSlot|=local!=global;
+                active.insert(global);
+            }
             check(active.size()==l.lmCount,"duplicate active residue slot");
             for(std::size_t c=0;c<plan.rules.size();++c){const auto& cut=cuts->definitions.at(plan.rules[c].definition);rc-=d.cutDuals.at(cut.id)*oracleCut(route,*cuts,cut);
                 const int expected=segmentResidue(route,*cuts,cut,reverse);
-                check(expected==plan.residue(mem,l,c) && active.contains(c)==(expected!=0),"arc/node sparse segment transform differs");++transforms;}
+                check(expected==plan.residue(mem,l,c),"arc/node segment residue differs");
+                check(active.contains(c)==(expected!=0),"arc/node sparse active set differs");++transforms;}
             close(labels[p].rc,rc,"directional label cut cost differs from independent floor");}
     };audit(front,w.labels,false);audit(back,b.labels,true);
+    check(sawRemappedSlot,"arc/node fixture did not exercise differing local and global slots");
     for(const auto& [sequence,p]:fi)for(std::size_t split=0;split<=sequence.size();++split) {
         const std::vector<int> prefix(sequence.begin(),sequence.begin()+split),suffix(sequence.begin()+split,sequence.end());
         const auto& f=w.labels[fi.at(prefix)];const auto& tail=b.labels[bi.at(suffix)];double rc=f.rc+tail.rc;
@@ -164,7 +177,7 @@ void transformAudit(bool relaxed) {
             a.lmCount=x!=0;c.lmCount=y!=0;
             for(auto* mem:{&w.workspace,&storage}) {
                 mem->lmStates.assign(2*c.lmState,0);
-                mem->lmActive.assign(2,static_cast<LmPlan::Slot>(cut));
+                mem->lmActive.assign(2,v.local.at(cut));
                 mem->lmStates.at(v.local.at(cut))=static_cast<unsigned char>(x);
                 mem->lmStates.at(c.lmState+v.local.at(cut))=static_cast<unsigned char>(y);
             }

@@ -15,10 +15,28 @@ bool costValue(const RmpLpResult& lp) {
 }
 void require(bool ok,const char* message){if(!ok)throw std::invalid_argument(message);}
 }
+// call_cutting.cpp invokes rm_cols.cpp even below the CG cleanup limit.
+// Private RMPs start from this catalog subset, not from a mutated parent.
+void thinBranchSeeds(const RootCgSnapshot& snapshot,std::vector<RouteId>& ids) {
+    const auto& lp=snapshot.lp;
+    require(costValue(lp) && !lp.softBoxActive && ids.size()==snapshot.columns.size() &&
+            ids.size()==lp.lambda.size() && ids.size()==lp.reducedCosts.size(),"invalid branch seed snapshot");
+    if(ids.empty())return;
+    auto sorted=lp.reducedCosts;
+    for(std::size_t i=0;i<ids.size();++i)
+        require(snapshot.columns[i].id==i && std::isfinite(sorted[i]) && std::isfinite(lp.lambda[i]),"stale branch seeds");
+    const auto pivot=std::min(sorted.size()-1,static_cast<std::size_t>(sorted.size()*.67));
+    std::nth_element(sorted.begin(),sorted.begin()+pivot,sorted.end());
+    const double threshold=std::max(TOLERANCE,sorted[pivot]);
+    std::size_t keep=0;
+    for(std::size_t i=0;i<ids.size();++i)
+        if(lp.lambda[i]!=0. || lp.reducedCosts[i]<=threshold)ids[keep++]=ids[i];
+    ids.resize(keep);
+}
 BranchProbeReport testBranchCandidates(std::shared_ptr<const StageData> data,const RootCgResult& parent,
     const BranchSelection& selection,const RootCgOptions& cgOptions,const BranchTestingOptions& options,
     BranchTestingState& history,std::size_t depth,double stageRemaining,double spent,
-    std::optional<double> upperBound,std::size_t maxCatalogRoutes) {
+    std::optional<double> upperBound,std::size_t maxCatalogRoutes,const StageSolveSession* parentSession) {
     const auto began=Clock::now();
     auto elapsed=[&]{return std::chrono::duration<double>(Clock::now()-began).count();};
     BranchProbeReport report;report.selected=selection.selected;
@@ -37,7 +55,8 @@ BranchProbeReport testBranchCandidates(std::shared_ptr<const StageData> data,con
     if(!options.enabled || selection.candidates.size()<2) {report.message="branch testing disabled or only one candidate";return report;}
     auto choose=[&](ProbeLevel level,std::size_t available,std::size_t cap) {
         BranchKChoice k;
-        if(options.useBkf) k=history.bestK(level,available,cap,upperBound,base);
+        if(options.useBkf) k=history.bestK(level,available,cap,upperBound,base,
+            level==ProbeLevel::Lp?options.lpPopulation:options.heuristicPopulation);
         else {k.count=std::min(available,cap);k.alpha=available?std::min(.8,double(cap)/available):0.;}
         report.choices.at(static_cast<std::size_t>(level))=k;return k.count;
     };
@@ -60,7 +79,18 @@ BranchProbeReport testBranchCandidates(std::shared_ptr<const StageData> data,con
     try {
         if(left()>0 && !candidates.empty()) {
             session=std::make_unique<StageSolveSession>(data,maxCatalogRoutes);resources=session->resources();
-            const auto seeds=session->remember(parent.snapshot->columns);
+            std::shared_ptr<const IntegerWitness> priceWitness;
+            if(parentSession && cgOptions.routeoptSchedule && cgOptions.pricing.routeoptSupply) {
+                session->seedBranchProbePricing(*parentSession);
+                if(parentSession->incumbent())
+                    priceWitness=std::make_shared<const IntegerWitness>(*parentSession->incumbent());
+            }
+            auto seeds=session->remember(parent.snapshot->columns);
+            report.seedColumns=seeds.size();
+            if(cgOptions.routeoptSchedule && cgOptions.routeoptColumnLifecycle && !cgOptions.lpReuse.enabled &&
+               parent.context.strategy==BranchStrategy::AggregatedUndirectedEdge)
+                thinBranchSeeds(*parent.snapshot,seeds);
+            report.keptSeedColumns=seeds.size();
             for(ProbeLevel level:{ProbeLevel::Lp,ProbeLevel::Heuristic,ProbeLevel::Exact}) {
                 if(left()<=0 || candidates.size()<2)break;
                 std::size_t cap=candidates.size();
@@ -74,6 +104,22 @@ BranchProbeReport testBranchCandidates(std::shared_ptr<const StageData> data,con
                 candidates.resize(cap);
                 std::vector<BranchProbeSample> layer;
                 const auto layerBegan=Clock::now();std::size_t actualSides=0;
+                const bool adjusted=cgOptions.routeoptSchedule && parent.context.strategy==BranchStrategy::AggregatedUndirectedEdge;
+                // Keep one unperturbed Cost matrix for all LP tests. Parent,
+                // real children and later CG probes never borrow this solver.
+                std::unique_ptr<DVRP_RmpController> sharedTrial;
+                if(level==ProbeLevel::Lp && cgOptions.routeoptSchedule && parent.ng &&
+                   parent.context.strategy==BranchStrategy::AggregatedUndirectedEdge && options.lpSeconds>0) {
+                    auto ro=cgOptions.rmp;ro.ng=parent.ng;ro.cuts=parent.cuts;
+                    ro.relaxCapacity=parent.snapshot->lp.relaxCapacity;
+                    sharedTrial=session->makeRmp(parent.context,ro);
+                    sharedTrial->addRoutes(session->seeds(NodeState{parent.context,seeds,parent.ng,parent.cuts,depth,{}}));
+                    if(cgOptions.addInitialRoutes)sharedTrial->addInitialRoutes();
+                    const auto phase=sharedTrial->solveLp(std::min(ro.timeLimitSeconds,left()));
+                    if(phase.status==RmpLpStatus::OptimalRmp && phase.artificialSum &&
+                       *phase.artificialSum<=TOLERANCE)sharedTrial->enterCostPhase();
+                    else sharedTrial.reset(); // No cost score from an unverified pool.
+                }
                 for(const auto& candidate:candidates) {
                     if(left()<=0)break;
                     auto chosen=selection;chosen.selected=candidate;
@@ -81,6 +127,34 @@ BranchProbeReport testBranchCandidates(std::shared_ptr<const StageData> data,con
                     const std::size_t leftId=parent.context.nodeId==1?3:1;
                     const std::size_t rightId=parent.context.nodeId==2?4:2;
                     auto children=makeChildren(data->stage,parent.context,chosen,leftId,rightId);
+                    if(sharedTrial) {
+                        const auto trials=sharedTrial->testNgArcPair(std::get<ArcDecision>(candidate.decision).arc,
+                            left(),std::min(options.lpSeconds,cgOptions.rmp.timeLimitSeconds));
+                        for(const bool side:{false,true}) {
+                            const auto& trial=trials[side];
+                            if(!trial.attempted)continue;
+                            ++actualSides;
+                            const auto& context=side?children.second:children.first;
+                            if(!trial.integralProposal.empty()) {
+                                // A relaxed route or a repeated-customer column can
+                                // look integer without being a physical witness.
+                                std::optional<IntegerWitness> verified;
+                                try {verified=validateIntegerRoutes(data->stage,context,trial.integralProposal);}
+                                catch(const std::invalid_argument&) {}
+                                accept(verified);
+                            }
+                            BranchProbeSample sample{level,candidate,side};
+                            sample.seconds=trial.seconds;
+                            if(trial.objective && left()>0) {
+                                sample.objective=trial.objective;sample.completed=true;
+                                sample.message="private shared Cost LP; ranking only";++report.completedSides;
+                            } else {
+                                sample.message="private LP not optimal within allowance";++report.incompleteSides;
+                            }
+                            layer.push_back(sample);report.samples.push_back(std::move(sample));
+                        }
+                        continue;
+                    }
                     for(bool side:{false,true}) {
                         if(left()<=0)break;
                         const auto sideBegan=Clock::now();
@@ -94,6 +168,9 @@ BranchProbeReport testBranchCandidates(std::shared_ptr<const StageData> data,con
                         ++actualSides;
                         auto sideLeft=[&]{return std::max(0.,std::min(left(),sideBudget-sideElapsed()));};
                         NodeState child{context,seeds,parent.ng,parent.cuts,depth+1,{}};
+                        // initializeStabilizationColumns uses the actual parent
+                        // LP, not the special first-root width.
+                        if(adjusted)child.parentLpObjective=base;
                         try {
                             if(level==ProbeLevel::Lp) {
                                 auto ro=cgOptions.rmp;ro.ng=parent.ng;ro.cuts=parent.cuts;
@@ -114,13 +191,16 @@ BranchProbeReport testBranchCandidates(std::shared_ptr<const StageData> data,con
                                 } else sample.message="LP construction consumed probe budget";
                             } else {
                                 auto co=cgOptions;co.timeLimitSeconds=sideLeft();
+                                if(adjusted)co.routeoptColumnLifecycle=false; // No testing-time purging of the fixed pool.
                                 co.maxIterations=std::min(co.maxIterations,level==ProbeLevel::Heuristic?
                                     options.maxHeuristicIterations:options.maxExactIterations);
                                 co.pricing.maxLabels=std::min(co.pricing.maxLabels,options.maxLabels);
                                 co.cuts.mode=CutMode::Off;co.cuts.management.enabled=false;co.cuts.lm.shrinkMemory=false;
                                 co.poolMip.enabled=false;co.stabilization.enabled=false;co.pricing.safeArcs.enabled=false;
                                 co.lpReuse.enabled=false;co.rmp.dualSimplex=false; // A10 formal cache/basis never enters A09 trials.
-                                co.stageIncumbent.reset();co.manualRccSets.clear();
+                                // Revalidated at CG entry for pricing only; does
+                                // not assert feasibility in this child partition.
+                                co.stageIncumbent=priceWitness;co.manualRccSets.clear();
                                 co.useHeuristicPricing=level==ProbeLevel::Heuristic;
                                 auto cg=DVRP_NodeSolver{}.solve(*session,child,co,level==ProbeLevel::Heuristic?
                                     DVRP_NodeSolver::Mode::HeuristicProbe:DVRP_NodeSolver::Mode::Full);
@@ -141,14 +221,16 @@ BranchProbeReport testBranchCandidates(std::shared_ptr<const StageData> data,con
                         // Reading and model destruction count too; a stopped side supplies no score.
                         if(sample.seconds>=sideBudget || left()<=0){sample.completed=false;sample.objective.reset();}
                         if(sample.completed)++report.completedSides;else ++report.incompleteSides;
-                        history.record(sample,base);layer.push_back(sample);report.samples.push_back(std::move(sample));
+                        if(!adjusted)history.record(sample,base);
+                        layer.push_back(sample);report.samples.push_back(std::move(sample));
                     }
                 }
                 // Actual two-sided attempts only. Charge any unfinished tail as overhead,
                 // but never count a one-sided attempt as another completed pair.
                 if(actualSides>=2)history.observeTesting(level,
                     std::chrono::duration<double>(Clock::now()-layerBegan).count(),actualSides/2);
-                candidates=history.rank(candidates,layer,base,candidates.size());
+                candidates=adjusted?history.rankRouteOpt(candidates,layer,base):
+                                    history.rank(candidates,layer,base,candidates.size());
                 if(!candidates.empty())report.selected=candidates.front();
             }
         }

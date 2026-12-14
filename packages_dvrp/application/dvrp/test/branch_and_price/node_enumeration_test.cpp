@@ -5,6 +5,7 @@
 #include "../cuts/cut_test_support.hpp"
 #include "node_enumeration.hpp"
 #include "bp_controller.hpp"
+#include "pool_mip.hpp"
 #include <iostream>
 #include <limits>
 #include <numeric>
@@ -82,11 +83,12 @@ struct ClosedNode {
     RootCgResult cg;
 };
 ClosedNode closeNode(const StageProblem& stage,const BranchContext& context,
-                     PricingBackend backend,bool ng=false,int memoryMode=-1) {
+                     PricingBackend backend,bool ng=false,int memoryMode=-1,bool single=false) {
     StageSolveSession session(stage);NodeState node;node.context=context;
     RootCgOptions options(backend);options.timeLimitSeconds=30;
     options.pricing.maxNegativeRoutesPerStart=16;
     options.ng.enabled=ng;options.ng.initialSize=1;
+    options.rmp.relaxCapacity=single;
     if(memoryMode>=0 && stage.customers.size()>=3) {
         std::vector<int> ids;for(const auto& c:stage.customers)ids.push_back(c.id);
         node.cuts=session.withRccCuts({ids});
@@ -123,7 +125,12 @@ std::size_t auditEnumeration(const EnumeratedStage& universe,const BranchContext
         check(found!=universe.routes().end() && permitted(column.route,context),
               "enumeration retained infeasible/non-elementary/wrong-branch route");
         close(column.cost,found->cost,"enumerated physical cost differs from independent oracle");
-        check(mixedRc(*found,dual)<=result.reducedCostThreshold+epsilon,
+        double referenceRc=mixedRc(*found,dual);
+        if(auto it=dual.capacityDuals.find(column.route.startKey);it!=dual.capacityDuals.end()) {
+            for(int id:column.route.customerSequence)for(const auto& c:universe.problem().customers)
+                if(c.id==id)referenceRc-=it->second*c.demand;
+        }
+        check(referenceRc<=result.reducedCostThreshold+epsilon,
               "retained route exceeds the complete improving-domain RC threshold");
         check(identities.emplace(column.route.startKey,column.route.customerSequence).second,
               "duplicate ordered route in enumeration output");
@@ -169,6 +176,76 @@ void coverage() {
 }
 
 void resources() {
+    for(int variant:{0,1,2}) {
+        auto s=sample();s.fixedCostAfterTau=3.4567;
+        if(variant==0){s.externalStarts.clear();s.customers.resize(1);}
+        if(variant==1)s.externalStarts.clear();
+        std::vector<StageRoute> routes;
+        for(const auto& c:s.customers)routes.push_back({0,{c.id}});
+        for(const auto& start:s.externalStarts)routes.push_back({start.startKey,{}});
+        const BranchContext ctx{0,BranchStrategy::AggregatedUndirectedEdge,{}};
+        auto confirmed=validateIntegerRoutes(s,ctx,routes);
+        const auto all=enumerateStage(s);
+        const auto node=closeNode(s,ctx,PricingBackend::BucketGraph,true,0,true);
+        auto opts=enumerationOptions();opts.ngCompletion=true;
+        const auto u=confirmed.routeCost;
+        auto legacy=enumerateImprovingRoutes(node.data,node.cg,u,opts,30);
+        auto trial=[&](double seconds){return enumerateImprovingRoutes(node.data,node.cg,u,opts,seconds,nullptr,&confirmed);};
+        auto narrow=trial(30);
+        auditEnumeration(all,ctx,node,u,legacy);
+        auditEnumeration(all,ctx,node,u,narrow);
+        check(legacy.reducedCostThreshold-narrow.reducedCostThreshold>.09999 &&
+              legacy.reducedCostThreshold-narrow.reducedCostThreshold<.1,"witness did not tighten grid safely");
+        if(!variant)check(legacy.columns.size()==1 && narrow.columns.empty(),"tie interval not distinguished");
+        auto interrupted=trial(0);
+        check(interrupted.status==EnumerationStatus::TimeLimit && interrupted.columns.empty(),"expired grid search used");
+        confirmed.routeCost+=.1;
+        check(trial(30).status==EnumerationStatus::Error,"mismatched witness accepted");
+        confirmed.routeCost=u;confirmed.routes.pop_back();
+        check(trial(30).status==EnumerationStatus::Error,"incomplete witness accepted");
+    }
+    // Half tables can skip the visit comparison only with a resource
+    // proof for this start. A relaxed-capacity LP must not rely on load.
+    for(double service:{0.,26.}) {
+        auto s=sample();
+        for(auto& c:s.customers)c.serviceTime=service;
+        const BranchContext ctx{0,BranchStrategy::AggregatedUndirectedEdge,{}};
+        const auto all=enumerateStage(s);const CoverOracle oracle(all,ctx);
+        check(oracle.feasible(),"visit-certificate fixture infeasible");
+        const auto node=closeNode(s,ctx,PricingBackend::BucketGraph,true,1,true);
+        for(double u:{oracle.maximum[oracle.full],oracle.minimum[oracle.full]}) {
+            auto opts=enumerationOptions();
+            const auto base=enumerateImprovingRoutes(node.data,node.cg,u,opts,30);
+            opts.ngCompletion=true;
+            const auto improved=enumerateImprovingRoutes(node.data,node.cg,u,opts,30);
+            auditEnumeration(all,ctx,node,u,base);auditEnumeration(all,ctx,node,u,improved);
+            std::map<RouteKey,double> a,b;
+            for(const auto& c:base.columns)a.emplace(coverageKey(c.route),c.cost);
+            for(const auto& c:improved.columns)b.emplace(coverageKey(c.route),c.cost);
+            check(a==b,"ng visit certificate changed physical route coverage");
+        }
+    }
+    // The table uses the true pricing policy. The final enumeration still
+    // has to agree with the independent physical-route exact-cover oracle.
+    for(int mode:{0,1})for(bool multi:{false,true}) {
+        auto s=sample();s.originStart.remainingCapacity=2;
+        if(!multi)s.externalStarts.clear();
+        else {
+            s.externalStarts[0].remainingCapacity=0;
+            s.externalStarts[1].remainingCapacity=1;
+        }
+        const BranchContext ctx{0,BranchStrategy::AggregatedUndirectedEdge,{}};
+        const auto all=enumerateStage(s);const CoverOracle oracle(all,ctx);
+        check(oracle.feasible(),"missing physical improvement oracle");
+        const auto node=closeNode(s,ctx,PricingBackend::BucketGraph,true,mode,true);
+        check(node.cg.snapshot->lp.duals->relaxCapacity,"missing relaxed pricing in closure");
+        auto o=enumerationOptions();o.ngCompletion=true;
+        for(double upper:{oracle.maximum[oracle.full],oracle.minimum[oracle.full]}) {
+            const auto result=enumerateImprovingRoutes(node.data,node.cg,upper,o,30);
+            auditEnumeration(all,ctx,node,upper,result);
+            check(result.completionLabels>1 && result.completionChecks>0,"unused relaxed support");
+        }
+    }
     auto stage=sample();stage.fixedCostAfterTau=7.25;
     stage.externalStarts[0].remainingCapacity=0;
     stage.externalStarts[1].remainingCapacity=1;stage.externalStarts[1].startTime=20;
@@ -192,6 +269,166 @@ void resources() {
 }
 
 void restrictions() {
+    {
+        auto s=sample();s.externalStarts.clear();
+        s.customers={{3,{3,0},1,1,81,4},{5,{5,0},1,6,90,0},{8,{1,0},1,0,19,0},
+                     {10,{3,0},0,50,75,0},{19,{1,3},1,12,72,7}};
+        const auto all=enumerateStage(s);
+        std::size_t cases=0,loans=0;
+        for(auto strategy:strategies)for(bool use:{false,true})for(int mode:{0,1})for(bool single:{false,true}) {
+            const auto edge=projectArc(0,C(3),C(5),strategy);
+            const BranchContext ctx{0,strategy,{ArcDecision{edge,use}}};
+            const CoverOracle oracle(all,ctx);
+            check(oracle.feasible(),"five-customer branch fixture lacks a cover");
+            const auto node=closeNode(s,ctx,PricingBackend::BucketGraph,true,mode,single);
+            const auto& dual=*node.cg.snapshot->lp.duals;
+            // A zero-side restriction forbids the arc in pricing. Only a
+            // required arc has a positive-side equality and a dual price.
+            check(dual.branches.size()==std::size_t(use) && (!use || dual.branches.count(edge)==1) &&
+                  dual.cuts && dual.cutDuals.size()>=2,"unexpected branch/cut prices");
+            DVRP_PricingController price(node.data,ctx);
+            price.bindNg(dual.ng);price.bindCuts(dual.cuts);
+            PricingOptions p;p.level=PricingLevel::Exact;p.backend=PricingBackend::BucketGraph;
+            p.routeoptSupply=true;p.frontierJoins=true;p.direction=PricingDirection::Bidirectional;
+            p.resourceCertifiedVisitDominance=true;
+            auto opts=enumerationOptions();opts.ngCompletion=true;
+            using Key=std::pair<RouteKey,int>;
+            auto key=[&](const StageRoute& r){return Key{coverageKey(r),coefficient(r,ArcDecision{edge,use},strategy)};};
+            for(double ub:{oracle.minimum[oracle.full],oracle.maximum[oracle.full]}) {
+                const auto plain=enumerateImprovingRoutes(node.data,node.cg,ub,opts,30);
+                auditEnumeration(all,ctx,node,ub,plain);
+                std::map<Key,double> expected;
+                for(const auto& route:all.routes())
+                    if(permitted(route.route,ctx) && mixedRc(route,dual)<=plain.reducedCostThreshold) {
+                        auto [i,added]=expected.emplace(key(route.route),route.cost);
+                        if(!added)i->second=std::min(i->second,route.cost);
+                    }
+                auto compare=[&](bool eligible) {
+                    const auto priced=price.price(dual,p);
+                    check(priced.status==PricingStatus::Complete && priced.candidates.empty(),
+                          "closed LP failed exact price");
+                    const auto got=enumerateImprovingRoutes(node.data,node.cg,ub,opts,30,&price);
+                    auditEnumeration(all,ctx,node,ub,got);
+                    check((got.reusedLabels!=0)==eligible && got.reusedLabels<=got.completionLabels,
+                          "wrong pricing resource policy for closed pool");
+                    std::map<Key,double> actual;
+                    for(const auto& c:got.columns)
+                        check(actual.emplace(key(c.route),c.cost).second,"repeated branch representative");
+                    check(actual.size()==expected.size(),"missing independent branch signature in RC band");
+                    for(const auto& [k,cost]:expected)
+                        close(actual.at(k),cost,"incorrect branch representative cost");
+                    ++cases;loans+=eligible;
+                };
+                p.splitResource=BidirectionalSplitResource::Time;
+                for(double f:{.1,.5,.9}) {p.meetingFraction=f;compare(true);}
+                if(!single) {
+                    p.splitResource=BidirectionalSplitResource::Capacity;
+                    p.meetingFraction=.5;compare(false);
+                }
+            }
+        }
+        check(cases==224 && loans==192,"missing completion matrix checks");
+        std::cout<<"five-customer branch completion checks="<<cases<<" donated="<<loans<<'\n';
+    }
+    // A closed, unconstrained full-graph price can donate its two pools
+    // once. Completion must cover the same physical representatives as
+    // rebuilding from scratch; changing even a single dual rejects a loan.
+    for(int mode:{0,1})for(bool multi:{false,true}) {
+        auto s=sample();
+        if(!multi)s.externalStarts.clear();
+        s.customers={{3,{3,0},1,46,46,4},{5,{5,0},1,55,90,0},
+                     {8,{1,0},1,0,19,0},{10,{3,0},0,50,75,0}};
+        const BranchContext ctx{0,BranchStrategy::AggregatedUndirectedEdge,{}};
+        const auto all=enumerateStage(s);const CoverOracle oracle(all,ctx);
+        check(oracle.feasible(),"reusable support fixture infeasible");
+        const auto node=closeNode(s,ctx,PricingBackend::BucketGraph,true,mode,true);
+        const auto& duals=*node.cg.snapshot->lp.duals;
+        DVRP_PricingController price(node.data,ctx);
+        price.bindNg(duals.ng);price.bindCuts(duals.cuts);
+        PricingOptions p;p.level=PricingLevel::Exact;p.backend=PricingBackend::BucketGraph;
+        p.routeoptSupply=true;p.frontierJoins=true;p.direction=PricingDirection::Bidirectional;
+        p.resourceCertifiedVisitDominance=true;
+        auto o=enumerationOptions();o.ngCompletion=true;
+        auto key=[](const EnumerationResult& r){
+            std::map<RouteKey,double> costs;
+            for(const auto& c:r.columns)costs.emplace(coverageKey(c.route),c.cost);
+            return costs;
+        };
+        for(double u:{oracle.maximum[oracle.full],oracle.minimum[oracle.full]}) {
+            const auto plain=enumerateImprovingRoutes(node.data,node.cg,u,o,30);
+            auditEnumeration(all,ctx,node,u,plain);
+            auto take=[&](bool expected) {
+                const auto result=enumerateImprovingRoutes(node.data,node.cg,u,o,30,&price);
+                auditEnumeration(all,ctx,node,u,result);
+                check((result.reusedLabels>0)==expected,"wrong closed-pricing buffer reuse");
+                check(result.reusedLabels<=result.completionLabels && key(result)==key(plain),
+                      "reused ng halves changed coverage or support accounting");
+            };
+            for(double f:{0.,.46,.50,.94,1.}) {
+                p.meetingFraction=f;
+                check(price.price(duals,p).status==PricingStatus::Complete,"donor price incomplete");
+                take(!multi);take(false);
+            }
+            auto other=duals;other.customers.begin()->second-=.01;
+            check(price.price(other,p).status==PricingStatus::Complete,"other price incomplete");
+            take(false);
+            check(price.price(duals,p).status==PricingStatus::Complete,"donor price incomplete");
+            price.bindNg(duals.ng);take(false);
+            check(price.price(duals,p).status==PricingStatus::Complete,"donor price incomplete");
+            auto limited=p;limited.timeLimitSeconds=0.;
+            check(price.price(duals,limited).status==PricingStatus::TimeLimit,"test cutoff did not fire");
+            take(false);
+        }
+    }
+    // Completion exactly at the origin split, an immediate crossing in
+    // each direction, waits, and a co-located zero-demand request.
+    for(int mode:{0,1}) {
+        auto s=sample();
+        s.customers={{3,{3,0},1,46,46,4},{5,{5,0},1,55,90,0},
+                     {8,{1,0},1,0,19,0},{10,{3,0},0,50,75,0}};
+        s.externalStarts[0].startTime=12;s.externalStarts[1].startTime=82;
+        const BranchContext ctx{0,BranchStrategy::AggregatedUndirectedEdge,{}};
+        const auto all=enumerateStage(s);const CoverOracle oracle(all,ctx);
+        check(oracle.feasible(),"crossing completion fixture infeasible");
+        auto o=enumerationOptions();o.ngCompletion=true;
+        const auto node=closeNode(s,ctx,PricingBackend::BucketGraph,true,mode);
+        for(double u:{oracle.maximum[oracle.full],oracle.minimum[oracle.full]}) {
+            const auto split=enumerateImprovingRoutes(node.data,node.cg,u,o,30);
+            const auto plain=enumerateImprovingRoutes(node.data,node.cg,u,enumerationOptions(),30);
+            auditEnumeration(all,ctx,node,u,split);
+            auditEnumeration(all,ctx,node,u,plain);
+            auto prices=[](const auto& result) {
+                std::map<RouteKey,double> costs;
+                for(const auto& c:result.columns)costs.emplace(coverageKey(c.route),c.cost);
+                return costs;
+            };
+            check(prices(split)==prices(plain),"frontier missed late/waiting/equal-time representative");
+            check(split.candidateRoutes<=plain.candidateRoutes,"duplicate crossing candidates increased");
+        }
+    }
+    {
+        auto one=sample();one.externalStarts.clear();
+        one.originStart.remainingCapacity=20;
+        const auto all=enumerateStage(one);
+        const BranchContext context{0,BranchStrategy::AggregatedUndirectedEdge,{}};
+        const CoverOracle oracle(all,context);
+        check(oracle.feasible(),"single-start completion quota oracle infeasible");
+        const auto node=closeNode(one,context,PricingBackend::BucketGraph,true,1);
+        auto o=enumerationOptions();o.ngCompletion=true;
+        const auto upper=oracle.maximum[oracle.full];
+        auto trial=[&]{return enumerateImprovingRoutes(node.data,node.cg,upper,o,30);};
+        const auto whole=trial();
+        auditEnumeration(all,context,node,upper,whole);
+        o.maxLabels=whole.generatedLabels+whole.completionLabels;
+        check(whole.completionLabels>1 && whole.generatedLabels>1,"expected both label pools");
+        check(std::string(whole.enumerationStep)=="done","complete enumeration missing step marker");
+        auditEnumeration(all,context,node,upper,trial());
+        --o.maxLabels;
+        const auto tight=trial();
+        check(std::string(tight.enumerationStep)!="done","incomplete enumeration reported final step");
+        check(tight.status==EnumerationStatus::ResourceLimit && tight.columns.empty(),
+              "completion and search incorrectly had separate quotas");
+    }
     const auto stage=sample();const auto all=enumerateStage(stage);std::size_t runs=0,cutRows=0,branchRows=0;
     for(auto strategy:strategies)for(bool use:{false,true})for(bool direct:{false,true}) {
         const auto arc=direct?projectArc(3,S,D,strategy):projectArc(3,C(3),C(5),strategy);
@@ -204,6 +441,62 @@ void restrictions() {
         cutRows+=node.cg.cuts->definitions.size();branchRows+=node.cg.snapshot->lp.duals->branches.size();
         const auto result=enumerateImprovingRoutes(node.data,node.cg,oracle.maximum[oracle.full],enumerationOptions(),30);
         auditEnumeration(all,context,node,oracle.maximum[oracle.full],result);++runs;
+        // Exercise both kinds of memory with ng support regardless of which
+        // child (including an empty continuation) the ordinary fixture uses.
+        for(const int mode:{0,1}) {
+            const auto priced=closeNode(stage,context,backends[mode],true,mode);
+            auto o=enumerationOptions();o.ngCompletion=true;
+            const auto filtered=enumerateImprovingRoutes(priced.data,priced.cg,oracle.maximum[oracle.full],o,30);
+            auditEnumeration(all,context,priced,oracle.maximum[oracle.full],filtered);
+            check(filtered.completionLabels>0&&filtered.completionChecks>0,"ng completion table not consulted");
+            if(filtered.columns.size()>1) {
+                auto bounded=o;
+                bounded.maxRoutes=filtered.columns.size()-1;
+                const auto fewer=enumerateImprovingRoutes(priced.data,priced.cg,oracle.maximum[oracle.full],bounded,30);
+                check(fewer.status==EnumerationStatus::ResourceLimit && fewer.columns.empty(),
+                      "ng table exposed partial representatives after route limit");
+            }
+            const auto tight=enumerateImprovingRoutes(priced.data,priced.cg,oracle.minimum[oracle.full],o,30);
+            auditEnumeration(all,context,priced,oracle.minimum[oracle.full],tight);
+            // The support tests are safe for every route in the RC band,
+            // not just the optimum or the witnesses used to enter the node.
+            for(const auto* sample:{&filtered,&tight}) {
+                // A different split can permute first-discovery IDs. Compare
+                // costs indexed by the full integer-model signature instead.
+                const auto plain=enumerateImprovingRoutes(priced.data,priced.cg,sample->upperBound,enumerationOptions(),30);
+                check(plain.status==EnumerationStatus::Complete,"reference enumeration incomplete");
+                auto grouped=[&](const EnumerationResult& routes) {
+                    std::map<std::pair<RouteKey,std::vector<int>>,double> costs;
+                    for(const auto& col:routes.columns) {
+                        std::vector<int> signature;
+                        for(const auto& [arc,dual]:priced.cg.snapshot->lp.duals->branches)
+                            signature.push_back(coefficient(col.route,ArcDecision{arc,true},context.strategy));
+                        check(costs.emplace(std::make_pair(coverageKey(col.route),signature),col.cost).second,
+                              "duplicate start/coverage/branch representative");
+                    }
+                    return costs;
+                };
+                check(grouped(*sample)==grouped(plain),"split or tag changed a branch representative");
+                std::map<RouteKey,double> expected,observed;
+                auto cheapest=[](auto& index,const auto& column) {
+                    auto [it,fresh]=index.emplace(coverageKey(column.route),column.cost);
+                    if(!fresh)it->second=std::min(it->second,column.cost);
+                };
+                for(const auto& route:all.routes())if(permitted(route.route,context) &&
+                    mixedRc(route,*priced.cg.snapshot->lp.duals)<=sample->reducedCostThreshold)
+                    cheapest(expected,route);
+                for(const auto& column:sample->columns)cheapest(observed,column);
+                check(expected.size()==observed.size(),"RC-band representative coverage differs");
+                for(const auto& [key,minimum]:expected)
+                    close(observed.at(key),minimum,"wrong cheapest cost per start and customer set");
+            }
+            const auto stopped=enumerateImprovingRoutes(priced.data,priced.cg,oracle.maximum[oracle.full],o,0);
+            check(stopped.status==EnumerationStatus::TimeLimit&&stopped.columns.empty(),"time-limited table exposed routes");
+            o.maxLabels=1;
+            const auto interrupted=enumerateImprovingRoutes(priced.data,priced.cg,oracle.maximum[oracle.full],o,30);
+            check(interrupted.status==EnumerationStatus::ResourceLimit&&interrupted.columns.empty(),
+                  "partial ng support table used as a certificate");
+        }
     }
     check(runs==16 && cutRows>=32 && branchRows>0,"four arc variants/ng explicit-row coverage missing");
     // RF remains a supported baseline: no ng/cuts and no bidirectional pricing
@@ -263,6 +556,42 @@ void auditBp(const EnumeratedStage& all,const BpResult& result,double optimum) {
     check(result.solverResources.modelsCreated==result.solverResources.modelsDestroyed,"node model leak after enumeration");
 }
 void finalMip() {
+    for(bool external:{false,true}) {
+        auto s=sample();if(!external)s.externalStarts.clear();
+        s.customers.push_back({10,{3,0},1,4,90,0});
+        s.customers.push_back({19,{1,3},1,0,90,0});
+        StageSolveSession session(s);
+        const auto& stage=session.data()->stage;
+        const auto all=enumerateStage(stage);
+        const BranchContext context{0,BranchStrategy::AggregatedUndirectedEdge,{}};
+        const CoverOracle oracle(all,context);
+        auto cuts=session.withRccCuts({{3,5,8,10,19}});
+        RouteOpt::Cuts::LmSrcSpec one,weighted;
+        one.customers=one.memory={3};
+        weighted.customers={3,5,8,10,19};weighted.multipliers={2,2,2,1,1};weighted.denominator=3;
+        weighted.memoryMode=RouteOpt::Cuts::LmMemoryMode::Arc;
+        cuts=session.withLmSrcCuts({one,weighted},cuts);
+        std::vector<RmpColumn> cols;std::size_t extra=0;
+        for(const auto& r:all.routes()) {
+            cols.push_back({cols.size(),r.route,r.cost,0});
+            int sum=0;for(int id:r.route.customerSequence)sum+=id<=8?2:1;
+            extra+=!r.route.customerSequence.empty();extra+=sum>=3;
+        }
+        PoolMipOptions opts;opts.timeLimitSeconds=30;
+        const auto old=solvePoolMip(stage,context,cols,opts,30);
+        const auto full=solvePoolMip(stage,context,cols,opts,30,cuts.get());
+        check(full.poolOptimal && old.poolOptimal && full.witness && old.witness &&
+              full.recoveredRows==2 && !old.recoveredRows && full.nonzeros==old.nonzeros+extra,
+              "invalid enumeration rows or missing independent exact cover");
+        close(full.witness->routeCost,oracle.minimum[oracle.full],"recovered rows changed best cost");
+        close(old.witness->routeCost,oracle.minimum[oracle.full],"ordinary pool changed best cost");
+        const auto foreign=solvePoolMip(s,context,cols,opts,30,cuts.get());
+        check(foreign.status==PoolMipStatus::Error && !foreign.poolLowerBound,"foreign cuts accepted");
+        opts.maxNonzeros=full.nonzeros-1;
+        const auto shortPool=solvePoolMip(stage,context,cols,opts,30,cuts.get());
+        check(shortPool.status==PoolMipStatus::ResourceLimit && !shortPool.poolLowerBound &&
+              !shortPool.poolOptimal,"partial restored matrix certified a bound");
+    }
     const auto stage=fractional();const auto all=enumerateStage(stage);std::size_t closed=0;
     for(auto strategy:strategies)for(auto backend:backends) {
         BpOptions options(strategy,backend);options.enumeration=enumerationOptions();
@@ -347,6 +676,7 @@ void randomized() {
         try {
             for(auto strategy:strategies)for(auto backend:backends) {
                 BpOptions options(strategy,backend);options.enumeration=enumerationOptions();
+                options.enumeration.ngCompletion=true;
                 options.nodeCg.poolMip.enabled=true;
                 options.nodeCg.ng.enabled=(trial%3)!=2;options.nodeCg.ng.initialSize=1;
                 options.nodeCg.ng.adaptive.enabled=options.nodeCg.ng.enabled;

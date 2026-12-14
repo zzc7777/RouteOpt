@@ -147,7 +147,7 @@ void auditReport(const StageProblem& s,const RootCgResult& parent,const BranchSe
 BranchProbeReport probe(Parent& p,BranchTestingState& state,const BranchTestingOptions& options,
     double remaining=60,double spent=0,std::size_t catalog=100000) {
     auto r=testBranchCandidates(p.session.data(),p.result,p.selection,p.options,options,state,p.node.depth,
-        remaining,spent,std::nullopt,catalog);auditReport(p.session.data()->stage,p.result,p.selection,r);return r;
+        remaining,spent,std::nullopt,catalog,&p.session);auditReport(p.session.data()->stage,p.result,p.selection,r);return r;
 }
 void verified(const StageProblem& s,const BpResult& result,const MipReferenceResult& expected) {
     ++bpCalls;check(result.solverResources.modelsCreated==result.solverResources.modelsDestroyed,"formal RMP leak");
@@ -217,6 +217,110 @@ void auditParentPricing(Parent& p) {
         check(bool(best)==bool(start.minimumReducedCost),"parent pricing feasibility changed");if(best)close(*best,*start.minimumReducedCost);}
 }
 void isolation() {
+    {
+        // One physical column uses the undirected edge twice. Under x35=1,
+        // it must be selected at 1/2, not 1. Insertion and ng deletion both
+        // change the trial matrix; appending and reusing old LP indices fail.
+        auto s=sample();s.externalStarts.clear();
+        s.customers={{3,{1,0},1,0,90,0},{5,{2,0},1,0,90,0},{8,{3,0},1,0,90,0}};
+        auto data=std::make_shared<const StageData>(s);
+        RmpOptions ro;ro.ng=makeNgState(data,1);
+        BranchContext ctx{0,BranchStrategy::AggregatedUndirectedEdge,{}};
+        DVRP_RmpController trial(data,ctx,ro,{});
+        trial.addInitialRoutes();trial.addRoutes({{0,{3,5,3}}});
+        trial.solveLp();trial.enterCostPhase();
+        const DirectedArc edge{-1,{ArcEndpointKind::Customer,3},{ArcEndpointKind::Customer,5}};
+        auto checkPair=[&](double value) {
+            const auto pair=trial.testNgArcPair(edge,30.,30.);
+            check(pair[0].objective && pair[1].objective,"trial objectives lost");
+            close(*pair[0].objective,12.);close(*pair[1].objective,value);
+        };
+        checkPair(10.);checkPair(10.);
+        auto absent=edge;absent.to.customerId=8;
+        check(!trial.testNgArcPair(absent,30.,30.)[0].attempted,"absent edge became a trial");
+        trial.addRoutes({{0,{3,5,8}}});checkPair(6.);
+        check(trial.updateDomain(makeNgState(data,3),{})==1,"ng did not remove the repeated route");
+        checkPair(6.);
+        auto unrestricted=trial.solveLp();
+        check(unrestricted.objective.has_value(),"trial damaged the unrestricted LP");
+        close(*unrestricted.objective,6.);
+    }
+    {
+        // Same destination, two executing vehicles. Source keys cannot be pooled.
+        auto s=sample();s.customers={{5,{5,0},1,0,90,0}};
+        auto data=std::make_shared<const StageData>(s);
+        RmpOptions ro;ro.ng=makeNgState(data,1);
+        BranchContext ctx{0,BranchStrategy::AggregatedUndirectedEdge,{}};
+        DVRP_RmpController trial(data,ctx,ro,{});
+        trial.addInitialRoutes();trial.solveLp();trial.enterCostPhase();
+        for(int key:{3,42}) {
+            const DirectedArc edge{key,{ArcEndpointKind::Source,0},{ArcEndpointKind::Customer,5}};
+            const auto pair=trial.testNgArcPair(edge,30.,30.);
+            check(pair[0].objective && pair[1].objective,"missing start-specific trial");
+            close(*pair[0].objective,key==3?8.:12.);
+            close(*pair[1].objective,key==3?12.:8.);
+        }
+    }
+    // Work on copied catalog handles. The model-local index, LP index
+    // and the session-local route id are three different coordinate systems.
+    {
+        RootCgSnapshot snap;
+        snap.lp.status=RmpLpStatus::OptimalRmp;
+        snap.lp.phase=RmpPhase::Cost;
+        snap.lp.objective=12.;snap.lp.artificialSum=0.;
+        snap.lp.lambda={1.,0.,0.,0.,0.,0.,0.,0.,1.e-12,0.};
+        snap.lp.reducedCosts={0.,1.,2.,3.,4.,5.,6.,6.,8.,9.};
+        for(std::size_t id=0;id<10;++id)snap.columns.push_back({id,{},0.,static_cast<int>(id)+7});
+        const std::vector<RouteId> ids{100,22,34,46,57,63,42,89,104,92};
+        auto seeds=ids;
+        const auto rc=snap.lp.reducedCosts;
+        thinBranchSeeds(snap,seeds);
+        check(seeds==std::vector<RouteId>(ids.begin(),ids.end()-1),"wrong quantile, tie, positive entry or route id");
+        check(snap.lp.reducedCosts==rc && snap.columns.size()==10,"seed filtering changed parent");
+        bool mismatch=false;
+        try {thinBranchSeeds(snap,seeds);} catch(const std::invalid_argument&){mismatch=true;}
+        check(mismatch,"mismatched snapshot and seeds accepted");
+        snap.lp.reducedCosts.assign(10,0.);
+        snap.lp.reducedCosts.back()=1.e-12;
+        seeds=ids;thinBranchSeeds(snap,seeds);
+        check(seeds==ids,"ignored positive cleanup tolerance");
+    }
+    for(int cutMode:{1,2}) {
+        Parent p(odd(5),BranchStrategy::AggregatedUndirectedEdge,PricingBackend::BucketGraph,
+                 true,cutMode,0,PricingDirection::Bidirectional);
+        p.options.addInitialRoutes=false;
+        StageSolveSession privateStage(p.session.data());
+        p.session.observeRouteLength(p.result.snapshot->columns);
+        const auto length=p.session.averageRouteLength();
+        privateStage.seedBranchProbePricing(p.session);
+        close(privateStage.averageRouteLength(),length);
+        check(!privateStage.routeCount() && !privateStage.upperBound(),"test setup copied routes or witness");
+        privateStage.observeRouteLength(std::span<const RmpColumn>(p.result.snapshot->columns).first(1));
+        close(p.session.averageRouteLength(),length);
+        bool foreign=false;
+        try {StageSolveSession separate(p.session.data()->stage);separate.seedBranchProbePricing(p.session);}
+        catch(const std::invalid_argument&) {foreign=true;}
+        check(foreign,"reused trial pricing from another stage instance");
+        auto options=probing();options.heuristicCandidates=options.exactCandidates=1;
+        BranchTestingState cold(p.result.stageId,p.result.context.strategy),reuse(p.result.stageId,p.result.context.strategy);
+        const auto before=p.result.snapshot->lp.lambda;
+        const auto original=probe(p,cold,options);
+        p.options.routeoptSchedule=true;
+        const auto shared=probe(p,reuse,options);
+        check(shared.resources.modelsCreated==1 && original.resources.modelsCreated>1,"LP probes did not share a private matrix");
+        check(shared.completedSides>0 && shared.samples.size()==original.samples.size(),"shared LP trial coverage");
+        for(std::size_t i=0;i<shared.samples.size();++i) {
+            const auto& a=original.samples[i];const auto& b=shared.samples[i];
+            check(a.level==ProbeLevel::Lp && b.level==a.level && a.side==b.side &&
+                  a.candidate.decision==b.candidate.decision && a.completed==b.completed,"different trial status/side");
+            const auto expected=independentLp(p.session.data()->stage,sideContext(p.result.context,b.candidate,b.side),
+                p.result.ng,p.result.cuts,snapshotPool(p.result));
+            check(expected.has_value()==b.completed,"independent trial disagrees on feasibility");
+            if(b.completed) {close(*a.objective,*b.objective);close(*expected,*b.objective);}
+        }
+        check(before==p.result.snapshot->lp.lambda,"private LP modified formal parent");
+        auditParentPricing(p);
+    }
     for(bool ng:{false,true})for(int cutMode:{1,2})for(std::size_t id:{1u,2u}) {
         Parent p(odd(5),BranchStrategy::StartDirectedArc,PricingBackend::BucketGraph,ng,cutMode,id,PricingDirection::Bidirectional);
         p.options.addInitialRoutes=false;p.options.poolMip.enabled=true; // Probe must force this OFF.
@@ -248,6 +352,26 @@ void isolation() {
     verified(a,again,solveFullMip(enumerateStage(a)));close(*first.upperBound,*again.upperBound);
 }
 void phaseOne() {
+    {
+        // A time-only 0-3-5-0 column costs 4 but carries twice the
+        // vehicle capacity. It may score a trial, never improve the UB.
+        auto s=sample();s.externalStarts.clear();s.originStart.remainingCapacity=1;
+        s.customers={{3,{1,0},1,0,90,0},{5,{2,0},1,0,90,0}};
+        StageSolveSession privateStage(s),formalStage(s);
+        RootCgOptions o(PricingBackend::BucketGraph);
+        o.useHeuristicPricing=true;o.routeoptSchedule=true;o.rmp.relaxCapacity=true;
+        o.ng.enabled=true;o.ng.initialSize=2;
+        NodeState node;node.context={0,BranchStrategy::AggregatedUndirectedEdge,{}};
+        const auto probe=DVRP_NodeSolver{}.solve(privateStage,node,o,DVRP_NodeSolver::Mode::HeuristicProbe);
+        check(probe.status==RootCgStatus::HeuristicProbeFinished && probe.snapshot && !probe.snapshot->bound &&
+              !probe.cutStatistics.newRcc && (!probe.cuts||probe.cuts->definitions.empty()),"trial changed the row domain");
+        close(*probe.snapshot->lp.objective,4.);
+        if(probe.incumbent) {auditWitness(s,*probe.incumbent);close(probe.incumbent->routeCost,6.);}
+        const auto complete=DVRP_NodeSolver{}.solve(formalStage,node,o);
+        check((complete.status==RootCgStatus::LpConverged||complete.status==RootCgStatus::IntegerGapClosed)
+              && complete.cutStatistics.newRcc && complete.incumbent,"formal capacity repair skipped");
+        auditWitness(s,*complete.incumbent);close(complete.incumbent->routeCost,6.);
+    }
     Parent p(odd(),BranchStrategy::RyanFoster,PricingBackend::PlainLabeling);
     auto& snapshot=*p.result.snapshot;std::vector<RmpColumn> retained;std::vector<double> weights,rc;
     // Zero-valued singleton columns are unnecessary to certify the parent LP30,

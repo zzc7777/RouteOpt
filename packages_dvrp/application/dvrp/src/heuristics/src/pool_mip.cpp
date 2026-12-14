@@ -4,6 +4,8 @@
  * Unlike final enumeration MIP, neither pool optimality nor pool infeasibility
  * proves anything about ungenerated routes. Never mutates the node LP. */
 #include "pool_mip.hpp"
+#include "cut_controller.hpp"
+#include "lm_src_controller.hpp"
 #include "solver.hpp"
 #include "route_opt_macro.hpp"
 #include <algorithm>
@@ -106,7 +108,8 @@ void validatePoolMipOptions(const PoolMipOptions& options) {
 }
 
 PoolMipResult solvePoolMip(const StageProblem& stage,const BranchContext& context,
-    std::span<const RmpColumn> columns,const PoolMipOptions& options,double timeLimitSeconds) {
+    std::span<const RmpColumn> columns,const PoolMipOptions& options,double timeLimitSeconds,
+    const CutState* finalCuts) {
     PoolMipResult result;result.inputColumns=columns.size();
     const auto begin=Clock::now();bool cleanupFailed=false;
     try {
@@ -133,6 +136,29 @@ PoolMipResult solvePoolMip(const StageProblem& stage,const BranchContext& contex
         for(const auto& decision:normalized.decisions)
             if(const auto* arc=std::get_if<ArcDecision>(&decision);arc&&arc->use&&!positiveRows.contains(arc->arc))
                 positiveRows.emplace(arc->arc,nextRow());
+
+        // RouteOpt recoverRCCsInEnum / recoverR1CsInEnum. Only physical,
+        // elementary columns survive the checks below. Each row depends on
+        // the customer set, never the order, label memory or start key.
+        const auto mandatory=rowCount;
+        struct Row {int id,denominator,rhs;}; // denominator 0: intersecting route.
+        std::vector<Row> restored;
+        std::vector<std::vector<std::pair<std::size_t,int>>> incidence;
+        if(finalCuts) {
+            require(finalCuts->data && &finalCuts->data->stage==&stage,"foreign enumeration cuts");
+            validateCutState(*finalCuts,*finalCuts->data);
+            incidence.resize(stage.customers.size()+1);
+            for(const auto& c:finalCuts->definitions) {
+                checkpoint();
+                const bool rcc=c.family==Cuts::CutFamily::Rcc;
+                if(!rcc && c.customers.size()==1)continue;
+                for(int j:c.customers)
+                    incidence.at(j).emplace_back(restored.size(),rcc?1:Rank1Cuts::multiplier(c,j));
+                restored.push_back({nextRow(),rcc?0:c.denominator,rcc?static_cast<int>(c.customers.size())-c.rhs:c.rhs});
+            }
+            result.recoveredRows=restored.size();
+        }
+        std::vector<int> sums(restored.size());
 
         // Empty stage is an exact empty witness, not a solver proof about another domain.
         if(!rowCount) {
@@ -169,10 +195,22 @@ PoolMipResult solvePoolMip(const StageProblem& stage,const BranchContext& contex
                         if(const auto it=positiveRows.find(arc);it!=positiveRows.end())++coefficients[it->second];
                     for(const auto& [row,count]:coefficients)append(row,static_cast<double>(count));
                 }
+                if(!restored.empty()) {
+                    std::fill(sums.begin(),sums.end(),0);
+                    for(int original:column.route.customerSequence) {
+                        const auto j=finalCuts->data->index.at(original);
+                        for(const auto& [k,w]:incidence.at(j))sums[k]+=w;
+                    }
+                    for(std::size_t k=0;k<restored.size();++k) {
+                        const auto& row=restored[k];
+                        const int value=row.denominator?sums[k]/row.denominator:int(sums[k]!=0);
+                        if(value)append(row.id,value);
+                    }
+                }
                 routes.push_back(column.route);costs.push_back(cost);++result.eligibleColumns;
             }
             checkpoint();
-            if(std::find(covered.begin(),covered.end(),false)!=covered.end()) {
+            if(std::find(covered.begin(),covered.begin()+mandatory,false)!=covered.begin()+mandatory) {
                 result.status=PoolMipStatus::PoolInfeasible;
                 result.message="filtered pool misses a mandatory row; not full-node infeasibility";
             } else {
@@ -181,6 +219,10 @@ PoolMipResult solvePoolMip(const StageProblem& stage,const BranchContext& contex
                 std::vector<int> rowBegins(rowCount,0);
                 std::vector<char> senses(rowCount,'E'),types(routes.size(),SOLVER_BINARY);
                 std::vector<double> rhs(rowCount,1),lower(routes.size(),0),upper(routes.size(),1);
+                for(const auto& row:restored) {
+                    senses[row.id]=row.denominator?SOLVER_LESS_EQUAL:SOLVER_GREATER_EQUAL;
+                    rhs[row.id]=row.rhs;
+                }
                 check(owner.solver.addConstraints(rows,0,rowBegins.data(),nullptr,nullptr,senses.data(),rhs.data(),nullptr),"add rows");
                 check(owner.solver.addVars(cols,static_cast<int>(indices.size()),begins.data(),indices.data(),values.data(),
                     costs.data(),lower.data(),upper.data(),nullptr,nullptr),"add columns");

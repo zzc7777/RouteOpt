@@ -5,8 +5,24 @@
 #include "pricing_internal.hpp"
 
 namespace RouteOpt::Application::DVRP::PricingDetail {
+    // One-shot handoff from a closed, single-start time price. No queue,
+    // certificate or post-price split adjustment travels with the labels.
+    struct ClosedHalves {
+        static bool eligible(const PreparedStage& data,const RmpDuals& d,const PricingOptions& o) {
+            return d.phase==RmpPhase::Cost && !d.heuristicOnly && d.ng && data.stage.externalStarts.empty() &&
+                   o.level==PricingLevel::Exact && o.backend==PricingBackend::BucketGraph &&
+                   o.direction==PricingDirection::Bidirectional && o.splitResource==BidirectionalSplitResource::Time &&
+                   o.routeoptSupply && !o.safeArcs.enabled && d.capacityDuals.empty() && d.externalStarts.empty();
+        }
+        static bool take(DVRP_PricingController&,const PreparedStage&,const RmpDuals&,std::size_t,
+                         SearchWorkspace&,SearchWorkspace&,double& serviceSplit);
+    };
     struct BidirectionalWorkspace {
         SearchWorkspace backward;
+        bool opposingSeedsReady{};
+        // Only the previous allocated hash geometry survives a call;
+        // no label, arc, price or vehicle state is shared.
+        std::map<int,std::size_t> frontierSlots;
         std::optional<BucketGraph> graph;
         std::size_t bucketCount{};
         double balancedFraction{0.5}, configuredFraction{0.5};
@@ -24,10 +40,12 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         SearchWorkspace& memory;
         std::vector<Label>& labels;
         double capacity{}, meeting{};
+        double seedCapacity{}; // Unsplit group limit for a one-customer suffix.
         bool visitLimitCertified{}; // Certified against all compatible starts, before any capacity-frontier split.
         BackwardSearch(const Work&,SearchWorkspace&,double capacity,double meeting,bool visitLimitCertified=false);
-        std::optional<Label> extend(std::size_t child,int customer);
+        std::optional<Label> extend(std::size_t child,int customer,const CompletionGate* gate=nullptr);
         bool dominates(const Label&,const Label&);
+        bool dominanceCore(const Label&,const Label&);
         std::size_t retain(Label);
         std::optional<std::size_t> insert(std::vector<std::size_t>&,Label);
         void run(const BucketGraph* graph);

@@ -8,6 +8,7 @@
 #include "node_state.hpp"
 #include "integer_witness.hpp"
 #include "pool_mip.hpp"
+#include <string_view>
 
 namespace RouteOpt::Application::DVRP {
     enum class RootCgStatus {
@@ -83,7 +84,10 @@ namespace RouteOpt::Application::DVRP {
         std::size_t effectiveMaxActiveRcc{}, effectiveMaxActiveLm{}, effectiveStatesPerCustomer{};
         Cuts::SeparationStatistics discovery;
         std::optional<double> boundBefore, boundAfter, repricingSeconds;
+        std::optional<std::size_t> referenceBeforeRetirement; // Older revision, not proof on oldRevision.
         double cgWorkSecondsBefore{}; // Sum of measured LP/pricing work, not wall time.
+        std::optional<double> averageRouteLength;
+        std::optional<Cuts::LmMemoryMode> separationMemory;
     };
     struct EarlySupplyOptions {
         bool enabled{true}; // Only with useHeuristicPricing; false restores legacy escalation.
@@ -130,6 +134,8 @@ namespace RouteOpt::Application::DVRP {
         double rcRoundingGuard{}, sumRoundingGuard{};
         double lowerBound{}, rmpObjective{}, gap{};
         std::optional<double> totalLowerBound, totalRmpObjective; // Cost phase only.
+        // Integer route domain only: excludes fixedCostAfterTau, never an LP certificate.
+        [[nodiscard]] double integerRouteLowerBound(const StageProblem&) const;
         BranchContext context;
         OptimizationStamp stamp;
         std::shared_ptr<const CutState> cuts;
@@ -138,6 +144,12 @@ namespace RouteOpt::Application::DVRP {
         RmpLpResult lp;
         std::vector<RmpColumn> columns; // lambda[id] belongs to THIS snapshot, not a newer pool.
         std::optional<RootCgBound> bound;
+    };
+    // Why the current pricing pass began. The action at its end can start
+    // a different pass; it does not describe the columns just generated.
+    enum class RootPricingWork {
+        Initial, NgRecovery, NgStrengthen, NgMandatory, NgRollback, CutRcc,
+        CutRank1, CutArc, Retirement, CutShrink, CutRollback, CapacityRepair
     };
     struct RootCgIteration {
         std::size_t iteration{}, stageId{}, modelRevision{};
@@ -156,6 +168,7 @@ namespace RouteOpt::Application::DVRP {
         std::size_t nodeId{};
         std::optional<PricingStatistics> pricingStatistics; // Empty when pricing was not called.
         PricingLevel pricingLevel{PricingLevel::Exact};
+        RootPricingWork pricingWork{RootPricingWork::Initial};
         std::size_t pricingBatchSize{}; // Actual per-start cap; zero if pricing was not invoked.
         std::optional<double> pricingStartedSeconds; // Node CG clock, including incomplete calls.
         std::size_t heuristicCandidates{}, heuristicProductiveRounds{}, heuristicProductiveSoftLimitRounds{};
@@ -168,6 +181,11 @@ namespace RouteOpt::Application::DVRP {
         PricingDirection pricingDirection{PricingDirection::Forward};
         std::size_t ngMaxNeighborhood{}, ngPositiveRepeatedColumns{}, ngBranchRows{};
         bool ngMemoryReduced{}, ngRolledBack{}, ngRecovery{};
+        // Literal describing a finished adaptive pass. No stop decision is
+        // inferred from an incomplete LP or from the next pricing phase.
+        std::string_view ngDecision{};
+        bool ngNoSuccessor{};
+        double ngPassSeconds{},ngReferenceSeconds{};
         RmpReadStatistics rmpData;
         double registrationSeconds{}, snapshotSeconds{};
         std::size_t registeredColumns{}, copiedSnapshotColumns{}; // Actual inputs/copies in this iteration.

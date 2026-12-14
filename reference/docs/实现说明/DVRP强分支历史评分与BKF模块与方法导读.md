@@ -1,8 +1,36 @@
 # DVRP 强分支、历史评分与 BKF 模块与方法导读
 
-> 状态：已实现并验证（默认关闭；代表对照既有收益也有退化）。
+> 状态：已完成（rev8 配对试探、rev9 分支前路线筛选和 rev10 私有试探索引通过 CPLEX Release 回归；静态实测单列）
 >
-> 最后更新：2026-12-01。本文合并本项已确认需求边界；接口细节见[设计18](../设计/M1-标准BP-DVRP/18-强分支历史评分与BKF文件接口.md)。
+> 最后更新：2026-12-14。本文合并本项已确认需求边界；接口细节见[设计18](../设计/M1-标准BP-DVRP/18-强分支历史评分与BKF文件接口.md)。
+
+## rev8 对齐配置怎样选边
+
+在 `aligned` 下显式选 `--branching arc-undirected-aggregate --branch-testing bkf` 并启用 ng 即可复现这条路径。通用 C++ 参数仍可单独设置。默认命令不主动打开试探。第 5 节的参数表适用于直接构造 `BranchTestingOptions`，不能用来解释这组实验的候选数。
+
+1. [parseSolverArguments](../../../packages_dvrp/application/dvrp/src/configuration/src/solver_profile.cpp) 将 LP 的常规数量 M 和首轮数量 N 设为 60、100，启发式则为 3、4。只有一条胜出边时结束筛选。固定额度配置为 30、3、1，不启用 BKF 校准。阶段剩余时间、RMP 和标签上限继续生效。可从 `CONFIG` 的 `branch_*_population` 和 `branch_*_candidates` 区分 N 与 M。
+2. [BranchTestingState::bestK](../../../packages_dvrp/application/dvrp/src/branching/src/branch_testing.cpp) 在有 N 的每个层级首次取 min(N, 可用数)，随后按历史估计 k。校准时分母用 N。根有 25 个 LP 候选就最多试 25 对，α 为 60 / 100，进入启发式后最多先试 4 对。候选数量与每个节点实际求完的对数分别记录。
+3. [试探控制器](../../../packages_dvrp/application/dvrp/src/branch_and_price/src/branch_probe.cpp) 在阶段内建立私有试探会话。使用 [testNgArcPair](../../../packages_dvrp/application/dvrp/src/node/src/rmp_controller.cpp) 时，固定一份通过 Phase-I 的父池矩阵，加临时行统计每条路线对这条无向边的使用次数。先试禁用侧 RHS=0，再试使用侧 RHS=1，删除临时行并恢复 crossover。两侧完整才参与当层配对评分。临时模型不可对正式节点发出下界或列生成证明。
+4. 启发式试探通过 `seedBranchProbePricing` 从同一个阶段复制分界、起点槽数、首轮状态及路线长度统计。父 LP 目标提供稳定化初值。阶段的已有整数方案重新校验后才能供稳定化使用。试探固定父行，单资源提案若超载则无法成为整数见证，正式求解仍修复容量。试探的临时列和标签不回写父会话。
+5. `rankRouteOpt` 在已完成的两侧中识别不平衡的提升。较大提升与较小提升之比超过同层比值几何均值三倍时，以平衡候选的最大提升限制其较大侧。调整后的数值只用于排序和历史，报告保留原样本。正式节点沿用 [BpController](../../../packages_dvrp/application/dvrp/src/branch_and_price/src/bp_controller.cpp) 的有效下界优先规则，对齐策略在同界时给使用侧较小编号。无向边只聚合现有定义允许的端点，外部车辆仍按各自身份约束。
+
+`BP_PROGRESS` 的 `probe_seconds` 含筛选、建模和评分。各层的 `probe_side_seconds` 仅含逐侧工作，三层计时不能再加到正式定价。候选试探遇到截止时，仅保留可验证的完整结果。实际搜索和超时状态见[同机结果](../结果/性能模式静态56例与RouteOpt同机对照.md)。
+
+## rev10 试探矩阵如何复用候选边列号
+
+[testNgArcPair](../../../packages_dvrp/application/dvrp/src/node/src/rmp_controller.cpp) 首次拿到固定的试探 LP 后，沿当前分支策略逐条投影路线，将每条边对应的“物理列号、出现次数”保存在**私有模型**里。比如同列有 3→5→3，无向边 {3,5} 的系数是 2，不是 1；按起点区分时，两辆外部车的同一连接也不能误合并。下一个候选直接取稀疏行，再按前述 0、1 两侧顺序试探。
+
+索引构造计入时限；中断不发布半张表。只恢复临时试探行可以保留索引，真实模型变化调用 `invalidateResult` 时清空。它不跨正式子节点共享，不改变候选容差、评分、剪枝依据或解的物理核查。验证见[配对试探测试](../../../packages_dvrp/application/dvrp/test/branch_and_price/branch_probe_test.cpp)。
+
+和原版的两个区别要分开看。[原版临时分支行](../../../packages/application/cvrp/src/main/include/call_branching.hpp)从禁用侧切到使用侧时，还把第 0 列系数设为 1。它是原版的大惩罚人工列；DVRP 是各等式有各自的人工变量，进入成本阶段后将它们固定为 0。不能把“第 0 列”搬到多起点试探里。若一侧没有取得有效目标，候选不能冒充已完成配对。另外，原版有[学习辅助的进一步试探](../../../packages/application/cvrp/src/l2b/include/t_l2b_predict_deeper_testing.hpp)，该流程没有纳入 DVRP。比较分支效果时应同时核对试探开始的父 LP、候选数、完成对数和选中的边，不由首分支不同反推评分公式有错。
+
+## rev9 试探和正式子节点分别从哪些列开始
+
+原版在割循环结束时还会调用一次清列。DVRP 的 [thinBranchSeeds](../../../packages_dvrp/application/dvrp/src/branch_and_price/src/branch_probe.cpp) 只处理从闭合父 LP 导出的路线编号，不修改父模型或删除阶段路线目录里的对象。适用条件是对齐调度、对齐列管理、聚合无向边，且没有启用 A10 的 LP 继承。
+
+- 输入是未扰动的有限 Cost LP、与其列顺序一致的路线编号。将全部检验数升序排列，取下标 `min(n−1, floor(0.67n))` 的值和容差中较大的作为门槛。只省去权重**恰为零**且检验数严格高于门槛的列。例：6 条路线的检验数为 0、0、1、2、3、7，门槛是 3。只有最后一条且其权重为 0 时才省去，微小非零权重仍保留。
+- 试探在私有会话里映射一次编号，再筛选；`seed_before/seed_after` 记录这一步，后续仍按分支可行性过滤、按需加入初始化路线。它们不是最终每一侧 LP 的列数。正式分支时 BP 独立对父节点的可继承编号筛选，两个孩子从这一份编号集合出发，分别执行各自限制。
+- 该方法不固定变量。省去的路线可以在后续定价重新生成；临时试探的 LP 解、列和对偶不传给正式节点。专项测试见 [branch_probe_test.cpp](../../../packages_dvrp/application/dvrp/test/branch_and_price/branch_probe_test.cpp)。
 
 ## 1. 解决什么问题
 
@@ -80,7 +108,7 @@ T(k)=(\omega+k)\int_0^1 kx^{k-1}2^{\beta/(\alpha x+1-\alpha)}\,dx.
 
 ## 5. C++ 开关、默认预算与停止规则
 
-没有新增 CLI。已有调用代码可这样设置：
+直接调用 C++ 可以使用以下通用配置。命令行入口还支持 `--branch-testing off|history|fixed|bkf`。
 
 ```cpp
 using namespace RouteOpt::Application::DVRP;
@@ -135,7 +163,7 @@ for parent in formal_tree:
 
 来源保留 GPL-3.0 声明。原版 `packages/branching/common/include/initial_screen.hpp` 提供历史初筛思路；`candidate_selector/include/candidate_testing.hpp` 提供 LP／启发式／精确三层测试；`bkf/src/helper_bkf.cpp::getRealTk`、`bkf_get_k.cpp`、`bkf_update.cpp` 提供积分、额度与提升估计。原调用方 `packages/application/cvrp/src/main/include/call_branching.hpp` 在父模型临时加删行和列；DVRP 改成私有模型，不照搬其可变状态访问方式。
 
-本版不是完整移植：不含原 ML／L2B、不做极端不平衡提升裁剪，不用 Boost 求根／积分上下界缩小搜索区间，不维护枚举前后两套计时；候选数量、计时和缺样本回退以本版预算为准。原 `bbt/include/workflow.hpp` 在终止节点以 `UB-nodeValue` 更新历史最大经验 `f`，本版不迁移该终端校准，固定 `f=0`；它从来不是阶段固定成本。
+本版未接入原 ML／L2B。rev8 只在对齐分支路径修正极端不平衡提升。仍未用 Boost 求根／积分上下界缩小搜索区间，也未维护枚举前后两套计时。候选数量、计时和缺样本回退以本版预算为准。原 `bbt/include/workflow.hpp` 在终止节点以 `UB-nodeValue` 更新历史最大经验 `f`，本版不迁移该终端校准，固定 `f=0`；它从来不是阶段固定成本。
 
 不增加车辆数分支、枚举、路线修复、跨阶段历史、模型克隆或多线程；不扩大原 RF／弧、ng／双向的兼容范围。分支候选和动态 v4 业务语义不变。开启本模块会增加建模和求解成本，不能预设它普遍提速。
 
