@@ -51,6 +51,13 @@ class DiagnosticTests(unittest.TestCase):
         self.assertTrue(names)
         self.assertFalse(any(x.startswith('reference/') for x in names))
 
+    def test_full_validation_copies_both_reader_corpora(self):
+        fixtures = d.reader_fixtures()
+        root = 'packages_dvrp/application/dvrp/instance/'
+        self.assertEqual(sum(p.startswith(root + 'legacy_java/') for p in fixtures), 434)
+        self.assertEqual(sum(p.startswith(root + 'chen_xu_2006_event_v1/') for p in fixtures), 1120)
+        self.assertEqual(len(fixtures), 434 + 1120)
+
     def test_private_patch_and_anchors(self):
         original={}
         ro=['packages/application/cvrp/src/'+n for n in ('main.cpp','main/src/cg.cpp','main/src/call_pricing.cpp',

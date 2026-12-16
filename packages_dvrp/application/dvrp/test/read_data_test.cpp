@@ -42,11 +42,30 @@ namespace {
 
 int main(int argc, char *argv[]) {
     if (argc != 3) {
-        std::cerr << "usage: dvrp_read_data_test <fixture> <instance-directory>\n";
+        std::cerr << "usage: dvrp_read_data_test <fixture|--chen-xu> <instance-directory>\n";
         return 2;
     }
 
     try {
+        if (std::string(argv[1]) == "--chen-xu") {
+            std::size_t count = 0;
+            for (const auto &entry : fs::directory_iterator(argv[2])) {
+                if (!entry.is_regular_file() || entry.path().extension() != ".txt") {
+                    continue;
+                }
+                const auto data = readInstance(entry.path());
+                require(data.dimension == 101 && data.values.size() == 101,
+                        "bad event_v1 dimension: " + entry.path().string());
+                for (const auto &row : data.values) {
+                    require(row.size() == 8 && row[7] <= row[4],
+                            "bad event_v1 disclosure: " + entry.path().string());
+                }
+                ++count;
+            }
+            require(count == 56 * 20, "unexpected event_v1 instance count");
+            std::cout << "event_v1 reader tests passed: " << count << " instances\n";
+            return 0;
+        }
         const auto fixture = readInstance(argv[1]);
         require(fixture.instanceName == "minimal_valid", "instance name mismatch");
         require(fixture.vehicles == 2, "vehicle count mismatch");

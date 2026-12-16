@@ -1,6 +1,6 @@
 # RouteOpt DVRP 开发约定（v4 对齐版）
 
-> 最后更新：2026-12-14
+> 最后更新：2026-12-16
 
 > 本文件是 `dvrp` 分支的项目上下文，记录当前代码事实、模型语义、参考实现和待确认边界。除非另有说明，本文中的路径均相对于仓库根目录。
 >
@@ -32,7 +32,7 @@ DVRP 采用与原版平行的 `packages_dvrp/` 源码树；原 `packages/` 保�
 
 ## DVRP 输入格式方向
 
-DVRP 的生产输入采用现有 Solomon VRPTW `txt` 格式的最小扩展：`VEHICLE` 段、车辆数、容量、`CUSTOMER` 段和前 7 个节点字段全部保持不变，只在客户表标题和每个节点数据行末尾增加 `DISCLOSURE_TIME`。车场行的披露时间固定为 0，客户行取 Java Excel 的 `Time_Disclosure`。
+DVRP 的生产输入采用现有 Solomon VRPTW `txt` 格式的最小扩展：`VEHICLE` 段、车辆数、容量、`CUSTOMER` 段和前 7 个节点字段全部保持不变，只在客户表标题和每个节点数据行末尾增加 `DISCLOSURE_TIME`。车场行的披露时间固定为 0。新动态实验按 [Chen & Xu (2006) 的事件驱动适配](reference/docs/实现说明/DVRP动态实例构造与复现.md)从 Solomon 静态母本生成，以 [event_v1 清单](packages_dvrp/application/dvrp/instance/chen_xu_2006_event_v1/manifest.csv) 为准；`instance/legacy_java/` 下 434 份取自 Java Excel 的 TXT 仅用于历史回归，不得递归混采。
 
 实例文件不增加格式版本、目标函数、速度、舍入规则、动态程度或 solver 参数。上述算法和运行配置继续由代码、CMake 或命令行管理。原始实例不保存动态外部起点；外部起点在事件发生时由车辆状态生成。已实现格式见 `reference/docs/实现说明/DVRP数据读取模块.md`。
 

@@ -65,6 +65,14 @@ def source_names():
                    not set(Path(p).parts).intersection(('build', 'bin', 'instance', '__pycache__'))})
 
 
+def reader_fixtures():
+    # Full CTest validates the two corpora separately, in their original subdirectories.
+    root = ROOT / 'packages_dvrp/application/dvrp/instance'
+    return [p.relative_to(ROOT).as_posix()
+            for folder in ('legacy_java', 'chen_xu_2006_event_v1')
+            for p in (root / folder).glob('*.txt') if p.is_file()]
+
+
 def routeopt_names():
     names = [p for p in b.tracked('packages') if
              not set(Path(p).parts).intersection(('build','bin','instance','.git'))]
@@ -119,10 +127,7 @@ def prepare(out, cfg, cplex_arg):
     protected = copy_files(vendor_names, ro)
     current_names=source_names()
     if cfg['validation']=='full':
-        # The complete CTest configuration also reads the production corpus.
-        # Keep it private and hashed; research documents are still out of scope.
-        current_names += [p.relative_to(ROOT).as_posix() for p in
-            (ROOT/'packages_dvrp/application/dvrp/instance').glob('*.txt') if p.is_file()]
+        current_names += reader_fixtures()
     current = copy_files(sorted(set(current_names)), dv)
     protected.update(current)
     tag = b.git('rev-parse', baseline.TAG+'^{commit}').strip()

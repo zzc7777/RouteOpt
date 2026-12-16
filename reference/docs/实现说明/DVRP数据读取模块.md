@@ -4,7 +4,9 @@
 >
 > 初版代码提交：`3102d11 feat(dvrp): add first-stage instance reader`。
 >
-> 最后更新及最近验证：2026-10-05，迁移到 `packages_dvrp` 后 Release 构建及 CTest 9/9 通过。
+> 最后更新及最近验证：2026-12-16，默认 Release CTest 33/33 通过。
+
+当前动态实验用 [Chen & Xu 事件驱动实例及清单](DVRP动态实例构造与复现.md)，第 7 节只说明历史数据。
 
 ## 1. 模块作用
 
@@ -21,9 +23,9 @@
 | `packages_dvrp/application/dvrp/src/read_data/include/read_data_controller.hpp` | reader 类接口和外部引用成员 |
 | `packages_dvrp/application/dvrp/src/read_data/src/read_data.cpp` | 文件读取、Solomon 段解析和严格校验 |
 | `packages_dvrp/application/dvrp/tools/convert_xlsx_instances.py` | 将 Java Excel 数据转换为八字段 TXT |
-| `packages_dvrp/application/dvrp/test/read_data_test.cpp` | 字段检查和 434 个实例批量读取测试 |
+| `packages_dvrp/application/dvrp/test/read_data_test.cpp` | 分开验证当前 1,120 份与历史 434 份 TXT |
 | `packages_dvrp/application/dvrp/test/fixtures/` | 最小合法输入和错误输入样例 |
-| `packages_dvrp/application/dvrp/instance/` | 转换后的 DVRP TXT 实例 |
+| [实例入口](../../../packages_dvrp/application/dvrp/instance/README.md) | `chen_xu_2006_event_v1/` 为新实验目录；`legacy_java/` 中的 TXT 仅供历史回归 |
 | `packages_dvrp/common/config/route_opt_macro.hpp` | 从原版复制的配置头文件，提供节点上限和错误机制；保留原内容及许可证 |
 
 模块使用 C++20，编译源文件和配置头文件均来自 `packages_dvrp`，当前不链接 CPLEX、Gurobi、HGS、cuts 或 pricing。原 `packages` 中的静态求解模块保持不变；DVRP reader、CLI 和测试逻辑未因迁移改变。
@@ -133,7 +135,7 @@ cmake --build build/dvrp --config Release -j 8
 运行：
 
 ```powershell
-.\build\dvrp\Release\dvrp.exe .\packages_dvrp\application\dvrp\instance\c101_D_25_E_25.txt
+.\build\dvrp\Release\dvrp.exe .\packages_dvrp\application\dvrp\instance\chen_xu_2006_event_v1\rc103_r01.txt
 ```
 
 支持的形式：
@@ -143,7 +145,7 @@ cmake --build build/dvrp --config Release -j 8
 - 参数错误：显示用法，返回 `2`；
 - 文件或内容错误：输出定位信息并以非零状态结束。
 
-## 7. 实例转换工具
+## 7. 仅历史回归：旧 Java 实例转换工具
 
 `convert_xlsx_instances.py` 从 Java reference 的 Excel 文件读取八个字段，并以对应 Solomon TXT 作为静态七字段模板：
 
@@ -151,9 +153,9 @@ cmake --build build/dvrp --config Release -j 8
 - 非标准客户规模重新渲染节点行；
 - 检查 Excel 表头、数值、客户 ID、容量、时间窗和返回车场；
 - 默认排除 `c101_D_25_E_25_1` 和 `c101_D_25_E_25_2`；
-- 当前输出目录包含 434 个 TXT。
+- `instance/legacy_java/` 单独存放 434 个历史 TXT，旧转换不负责编制新动态数据。
 
-转换工具是数据准备脚本，不会在 `dvrp.exe` 运行时自动执行。默认输出为 `packages_dvrp/application/dvrp/instance`；Excel 来源仍在 `reference/dvrp`，静态模板仍取自原 `packages/application/cvrp/instance/vrptw/solomon-100`，不会修改这些源数据。
+转换工具是数据准备脚本，不会在 `dvrp.exe` 运行时自动执行。默认输出为 `packages_dvrp/application/dvrp/instance/legacy_java`；Excel 来源仍在 `reference/dvrp`，静态模板仍取自原 `packages/application/cvrp/instance/vrptw/solomon-100`，不会修改这些源数据。
 
 ## 8. 验证结果
 
@@ -162,6 +164,8 @@ cmake --build build/dvrp --config Release -j 8
 ```powershell
 ctest --test-dir build/dvrp -C Release --output-on-failure
 ```
+
+2026-12-16：`dvrp_read_chen_xu` 单独读取 1,120 个当前实例，`dvrp_read_data_test` 仍检查原 434 个；两项均通过。见[生成规则与复现命令](DVRP动态实例构造与复现.md)。
 
 2026-10-05 迁移后重新构建与测试的结果：
 

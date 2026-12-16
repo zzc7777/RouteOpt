@@ -96,7 +96,7 @@ class LargeTests(unittest.TestCase):
         m.pool_matrix(self.stage,snapshot(self.stage)['columns'])
 
     def test_constructed_stage(self):
-        p=m.ROOT/'packages_dvrp/application/dvrp/instance/c101_D_25_E_25.txt'
+        p=m.ROOT/'packages_dvrp/application/dvrp/instance/legacy_java/c101_D_25_E_25.txt'
         for n,k in [(20,3),(40,6),(60,3),(10,0)]:
             s=m.controlled_stage(p,n,k);m.validate_stage(s)
             self.assertEqual(len(s['customers']),n);self.assertEqual(len(s['starts']),k+1)

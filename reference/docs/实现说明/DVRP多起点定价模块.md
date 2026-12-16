@@ -162,7 +162,7 @@ ctest --test-dir build/dvrp-pricing-asan -C RelWithDebInfo --output-on-failure -
 
 ~~~powershell
 cmake --build build/dvrp-pricing --config Release --target dvrp_pricing_instance_test -j 6
-.\build\dvrp-pricing\Release\dvrp_pricing_instance_test.exe .\packages_dvrp\application\dvrp\instance\c101_D_25_E_25.txt 0 15 200000
+.\build\dvrp-pricing\Release\dvrp_pricing_instance_test.exe .\packages_dvrp\application\dvrp\instance\legacy_java\c101_D_25_E_25.txt 0 15 200000
 ~~~
 
 参数依次为文件、最多取多少已披露客户（0=全部）、每次定价秒数、保留标签上限；改成20可复现子集例。程序输出阶段规模、每版状态/耗时/标签/支配统计、见证及校验；独立函数流程见导读第12节。测试日志可留在build内，不提交构建产物。

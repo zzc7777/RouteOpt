@@ -113,7 +113,13 @@ if (BUILD_TESTING)
         NAME dvrp_read_data_test
         COMMAND dvrp_read_data_test
             "${CMAKE_CURRENT_SOURCE_DIR}/test/fixtures/minimal_valid.txt"
-            "${CMAKE_CURRENT_SOURCE_DIR}/instance"
+            "${CMAKE_CURRENT_SOURCE_DIR}/instance/legacy_java"
+    )
+
+    add_test(
+        NAME dvrp_read_chen_xu
+        COMMAND dvrp_read_data_test --chen-xu
+            "${CMAKE_CURRENT_SOURCE_DIR}/instance/chen_xu_2006_event_v1"
     )
 
     add_test(
@@ -628,7 +634,7 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
             set_tests_properties(dvrp_bp_solver_${case} PROPERTIES TIMEOUT 300)
         endforeach ()
         add_test(NAME dvrp_bp_solver_instance COMMAND dvrp_bp_solver_test instance
-            "${CMAKE_CURRENT_SOURCE_DIR}/instance/c101_D_25_E_25.txt")
+            "${CMAKE_CURRENT_SOURCE_DIR}/instance/legacy_java/c101_D_25_E_25.txt")
         set_tests_properties(dvrp_bp_solver_instance PROPERTIES TIMEOUT 40)
     endif ()
     if (DVRP_BUILD_BRANCHING_CG_TESTS)
@@ -734,7 +740,7 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
                 ${DVRP_PRICING_DIR}/include src/node/include ${DVRP_INCLUDE_DIR})
             configure_dvrp_solver_test(dvrp_pricing_instance_test)
             add_test(NAME dvrp_pricing_instance_smoke COMMAND dvrp_pricing_instance_test
-                "${CMAKE_CURRENT_SOURCE_DIR}/instance/c101_D_25_E_25.txt" 2)
+                "${CMAKE_CURRENT_SOURCE_DIR}/instance/legacy_java/c101_D_25_E_25.txt" 2)
             set_tests_properties(dvrp_pricing_instance_smoke PROPERTIES TIMEOUT 90)
 
             # Independent single-path MIP oracle, isolated under test/. Neither label
@@ -754,7 +760,7 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
                 set_tests_properties(dvrp_pricing_mip_${case} PROPERTIES TIMEOUT 300)
             endforeach ()
             add_test(NAME dvrp_pricing_mip_real COMMAND dvrp_pricing_mip_test real_cg
-                "${CMAKE_CURRENT_SOURCE_DIR}/instance/r101_D_25_E_25.txt" 10 10)
+                "${CMAKE_CURRENT_SOURCE_DIR}/instance/legacy_java/r101_D_25_E_25.txt" 10 10)
             set_tests_properties(dvrp_pricing_mip_real PROPERTIES TIMEOUT 300)
         endif ()
     endif ()

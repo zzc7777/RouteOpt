@@ -97,7 +97,7 @@ def main():
     rows=[]
     try:
         if args.dynamic:
-            inp=root/'packages_dvrp/application/dvrp/instance/c101_D_25_E_25.txt'
+            inp=root/'packages_dvrp/application/dvrp/instance/legacy_java/c101_D_25_E_25.txt'
             (out/'dynamic-input.json').write_text(json.dumps(dict(input=str(inp),sha256=digest(inp),n=args.dynamic_n)))
             for repeat in range(1,args.repeats+1):
                 for backend in ('plain','bucket'):

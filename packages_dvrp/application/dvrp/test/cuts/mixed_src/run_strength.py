@@ -442,7 +442,7 @@ def main():
         if args.bridge:
             for family in ("c101", "c201", "r101", "r201", "rc101", "rc201"):
                 for profile in ("D_25_E_25", "D_75_E_75"):
-                    source = ROOT / "packages_dvrp/application/dvrp/instance" / f"{family}_{profile}.txt"
+                    source = ROOT / "packages_dvrp/application/dvrp/instance/legacy_java" / f"{family}_{profile}.txt"
                     real_dynamic(args.bridge.resolve(), source, args.prefix, args.selection, args.output, records, timelines,
                                  args.mip_profiles == "all")
         summary = {"algebraChecks": checks, "stages": len(records), "wallSeconds": time.perf_counter()-begin,

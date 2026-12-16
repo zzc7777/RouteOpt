@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Append Excel disclosure times to Solomon VRPTW txt instances."""
+"""Convert the legacy Java Excel corpus for historical regression tests only."""
 
 from __future__ import annotations
 
@@ -52,7 +52,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--output",
         type=Path,
-        default=repository_root / "packages_dvrp/application/dvrp/instance",
+        default=repository_root / "packages_dvrp/application/dvrp/instance/legacy_java",
     )
     parser.add_argument("--exclude", action="append", default=[], metavar="STEM")
     return parser.parse_args()

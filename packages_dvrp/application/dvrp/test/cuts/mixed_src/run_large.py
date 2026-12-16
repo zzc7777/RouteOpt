@@ -403,7 +403,7 @@ def main():
     else:
         for family in args.families.split(','):
             if not family.isalnum():ap.error('invalid family')
-            source=ROOT/'packages_dvrp/application/dvrp/instance'/f'{family}_D_25_E_25.txt'
+            source=ROOT/'packages_dvrp/application/dvrp/instance/legacy_java'/f'{family}_D_25_E_25.txt'
             inputs[source.relative_to(ROOT).as_posix()]=digest(source)
             for n in map(int,args.sizes.split(',')):
                 for k in map(int,args.external.split(',')):

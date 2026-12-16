@@ -96,8 +96,8 @@ Phase-II结束时，`finalLpCertificate()`独立检查每个客户和外部起�
 ~~~powershell
 cmake --build build/dvrp-pricing --config Release --target dvrp_pricing_mip_test -j 6
 ctest --test-dir build/dvrp-pricing -C Release -R "^dvrp_pricing_mip_" --output-on-failure
-.\build\dvrp-pricing\Release\dvrp_pricing_mip_test.exe real .\packages_dvrp\application\dvrp\instance\c101_D_25_E_25.txt 20 15
-.\build\dvrp-pricing\Release\dvrp_pricing_mip_test.exe real_cg .\packages_dvrp\application\dvrp\instance\r101_D_25_E_25.txt 20 15
+.\build\dvrp-pricing\Release\dvrp_pricing_mip_test.exe real .\packages_dvrp\application\dvrp\instance\legacy_java\c101_D_25_E_25.txt 20 15
+.\build\dvrp-pricing\Release\dvrp_pricing_mip_test.exe real_cg .\packages_dvrp\application\dvrp\instance\legacy_java\r101_D_25_E_25.txt 20 15
 ~~~
 
 `real`核对空RMP/单客户初始列RMP的两组dual；`real_cg`额外从空RMP运行逐轮审核的测试CG。参数是文件、时间0已披露客户的前N个、时限秒数；时限分别应用于一次起点MIP和一次生产price，不是整个CG的墙钟上限。CG另有限制250轮。默认10客户/10秒，本MIP工具保护上限50客户，与生产pricing上限无关。
