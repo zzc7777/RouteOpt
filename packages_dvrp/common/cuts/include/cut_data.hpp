@@ -3,6 +3,7 @@
 #define ROUTEOPT_DVRP_CUT_DATA_HPP
 #include <cstddef>
 #include <chrono>
+#include <map>
 #include <span>
 #include <string>
 #include <utility>
@@ -11,6 +12,12 @@ namespace RouteOpt::Cuts {
 using CutId = std::size_t; // Stage-session identity, NEVER an LP row index. Zero is reserved.
 enum class CutFamily { Rcc, LmSrc };
 enum class LmMemoryMode { Node, Arc };
+struct LmMemory {
+    LmMemoryMode memoryMode{LmMemoryMode::Node};
+    std::vector<int> memory;
+    std::vector<std::pair<int,int>> arcMemory;
+    bool operator==(const LmMemory&) const = default;
+};
 struct CutDefinition {
     CutId id{};
     CutFamily family{CutFamily::Rcc};
@@ -22,8 +29,18 @@ struct CutDefinition {
     LmMemoryMode memoryMode{LmMemoryMode::Node};
     std::vector<std::pair<int,int>> arcMemory; // Arc mode: sorted unique undirected edges u<=v; memory is empty.
     bool requiredForFeasibility{false}; // Lazy capacity repair: never retire this row.
+    // Empty = original shared representation. Otherwise every stage start has
+    // its own transition, with the SAME global base, multipliers, RHS and ID.
+    std::map<int,LmMemory> byStart;
+    LmMemory asMemory() const { return {memoryMode,memory,arcMemory}; }
+    CutDefinition forStart(int startKey) const {
+        if(byStart.empty())return *this;
+        const auto& m=byStart.at(startKey);
+        return {id,family,customers,rhs,m.memory,numerator,denominator,multipliers,
+                m.memoryMode,m.arcMemory,requiredForFeasibility,{}};
+    }
 };
-struct CutColumnView { std::span<const int> customers; double weight{}; };
+struct CutColumnView { std::span<const int> customers; double weight{}; int startKey{}; };
 // Partial means a SOFT work limit with fully verified candidates, never a completeness proof.
 // Append to preserve the existing diagnostic status numbers.
 enum class SeparationStatus { Complete, Skipped, SoftLimit, TimeLimit, ResourceLimit, Error, Partial };
@@ -72,6 +89,7 @@ struct LmSrcSpec {
     int denominator{2};
     LmMemoryMode memoryMode{LmMemoryMode::Node};
     std::vector<std::pair<int,int>> arcMemory; // Original-ID endpoints; canonicalized at the API boundary.
+    std::map<int,LmMemory> byStart; // Same original-ID convention.
 };
 struct LmSrcSeparationOptions {
     std::size_t maxCandidates{256}, maxUpdates{8}, maxActiveCuts{16}, maxMemory{32};
@@ -87,6 +105,8 @@ struct LmSrcSeparationOptions {
     std::size_t maxStatesPerCustomer{};
     std::size_t smallFamilyUpdates{}; // 0 = legacy balanced split; RouteOpt 3-row quota = 150.
     bool routeOptCandidates{}; // Aligned large-stage search; requires the stage's customer distances.
+    bool perStart{}; // Opt-in. A single start still uses the shared representation.
+    std::map<int,LmMemoryMode> startModes; // Populated by the stage controller, not a second user option.
 };
 struct LmSrcCandidate { CutDefinition definition; double violation{}; };
 struct LmSrcSeparationResult {

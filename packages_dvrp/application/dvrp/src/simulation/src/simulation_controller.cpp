@@ -154,6 +154,7 @@ void solveLog(std::ostream* log, const BpResult& b, bool accepted) {
         << " cut_observations=" << b.cutStatistics.managementObservations
         << " cut_management_work=" << b.cutStatistics.managementWork
         << " cut_management_seconds=" << b.cutStatistics.managementSeconds
+        << " cut_union_checks=" << b.cutStatistics.unionChecks << " cut_union_kept=" << b.cutStatistics.unionKept
         << " seconds=" << b.seconds << " message=" << quoted(b.message) << '\n';
     writeSolverMetrics(out,b);
     for(std::size_t round=0;round<b.branchProbes.size();++round) {

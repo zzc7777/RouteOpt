@@ -91,14 +91,16 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
     }
     // Adapted from rank1_cuts/chg_rc_getter/src/fill_data.cpp. Keep every
     // nonzero price, including those below the original DUAL_TOLERANCE.
-    LmPlan::LmPlan(const PreparedStage& p,const RmpDuals& d,const Budget& budget) {
+    LmPlan::LmPlan(const PreparedStage& p,const RmpDuals& d,const Budget& budget,int startKey) {
         if(!p.cuts)return;
         const auto& definitions=p.cuts->definitions;
         for(std::size_t i=0;i<definitions.size();++i) {
             budget.check();const auto& c=definitions[i];
             if(c.family!=Cuts::CutFamily::LmSrc)continue;
             const double penalty=-d.cutDuals.at(c.id);
-            if(penalty!=0.)rules.push_back({i,penalty,c.denominator,c.memoryMode==Cuts::LmMemoryMode::Arc});
+            if(penalty==0.)continue;
+            const auto mode=c.byStart.empty()?c.memoryMode:c.byStart.at(startKey).memoryMode;
+            rules.push_back({i,penalty,c.denominator,mode==Cuts::LmMemoryMode::Arc});
         }
         if(rules.empty())return;
         if(rules.size()>=absent)throw Interrupted{PricingStatus::ResourceLimit,"lm slot index limit"};
@@ -109,6 +111,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         for(Slot slot=0;slot<rules.size();++slot) {
             budget.check();const auto& rule=rules[slot];
             const auto& c=definitions[rule.definition];
+            const auto* memory=c.byStart.empty()?nullptr:&c.byStart.at(startKey);
             auto touch=[&](int j) {
                 auto& v=vertices.at(j);
                 if(v.local[slot]!=absent)return;
@@ -120,7 +123,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                 if(add)v.seeds.push_back(v.local[slot]);
             };
             if(!rule.arc) {
-                for(int j:c.memory)touch(j);
+                for(int j:(memory?memory->memory:c.memory))touch(j);
                 continue;
             }
             for(int j:c.customers)touch(j); // A base seeds even if no incoming edge was remembered.
@@ -128,7 +131,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                 edgeRows.resize(stride*stride);
                 edgeBits.resize(words); // Shared all-zero row for unremembered edges.
             }
-            for(const auto& [i,j]:c.arcMemory) {
+            for(const auto& [i,j]:(memory?memory->arcMemory:c.arcMemory)) {
                 budget.check();touch(i);touch(j);
                 auto& row=edgeRows[i*stride+j];
                 if(!row) {
@@ -141,7 +144,35 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             }
         }
     }
-    RoundCosts::RoundCosts(const PreparedStage& p,const RmpDuals& d,const Budget& b):stride(p.n()+2),rank1(p,d,b) {
+    RoundCosts::RoundCosts(const PreparedStage& p,const RmpDuals& d,const Budget& b)
+        :stride(p.n()+2),rank1(p,d,b,p.stage.originStart.startKey) {
+        // Within this invocation, definition order, weights and duals are common.
+        // Intern plans by exact memory equality for ALL nonzero-dual rows. A
+        // shared plan then also means identical local residue slot numbering.
+        std::vector<const Cuts::CutDefinition*> local;
+        if(!p.stage.externalStarts.empty())for(const auto& rule:rank1.rules) {
+            const auto& cut=p.cuts->definitions.at(rule.definition);
+            if(!cut.byStart.empty())local.push_back(&cut);
+        }
+        if(!local.empty()) {
+            std::vector<int> representatives{p.stage.originStart.startKey};
+            planIndex.emplace(representatives.front(),0);
+            for(const auto& start:p.stage.externalStarts) {
+                const int key=start.startKey;
+                auto same=[&](int other) {
+                    b.check();
+                    for(const auto* c:local)
+                        if(c->byStart.at(key)!=c->byStart.at(other))return false;
+                    return true;
+                };
+                const auto match=std::find_if(representatives.begin(),representatives.end(),same);
+                planIndex.emplace(key,static_cast<std::size_t>(match-representatives.begin()));
+                if(match==representatives.end()) {
+                    representatives.push_back(key);
+                    otherPlans.emplace_back(p,d,b,key);
+                }
+            }
+        }
         customers.resize(p.n()+1);
         for(int j=1;j<=p.n();++j){b.check();customers[j]=d.customers.at(p.stage.customers[j-1].id);}
         bool hasRcc=false;
@@ -174,7 +205,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         :data(p),start(k),duals(d),budget(b),stats(st),weight(d.phase==RmpPhase::Cost?1.:0.),
          sourceDistances(p.shared->sourceDistances.at(k.startKey)),
          ownedCosts(preparedCosts?std::nullopt:std::optional<RoundCosts>{std::in_place,p,d,b}),
-         costs(preparedCosts?*preparedCosts:*ownedCosts),
+         costs(preparedCosts?*preparedCosts:*ownedCosts),lm(costs.planFor(k.startKey)),
          workspace(memory?*memory:ownedWorkspace),labels(workspace.labels) {
         if(auto it=d.capacityDuals.find(k.startKey);it!=d.capacityDuals.end())halfCapacityDual=.5*it->second;
         workspace.clearLabels(); // No residue survives a pricing call/start.
@@ -396,7 +427,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             next.rc=checked(checked(previous.rc+weight*length)-customerDual(j)-branchDual(previous.vertex,j));
             if(data.cuts)next.rc=checked(next.rc-cutDual(previous.vertex,j));
         }
-        if(!costs.rank1.rules.empty())costs.rank1.extend(workspace,previous,next);
+        if(!lm.rules.empty())lm.extend(workspace,previous,next);
         // updateLabel only materializes pi for a feasible extension on
         // this side of the split. Crossings keep the parent's memory.
         next.visited=updatedMemory();next.predecessor=parent;
@@ -425,7 +456,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             }
             if(((a.visited & b.visited) ^ a.visited).any()
                 || (hasRfMemory && (a.visited & rfMask)!=(b.visited & rfMask)))return false;
-            if(a.lmCount && !costs.rank1.dominates(workspace,a,b))return false;
+            if(a.lmCount && !lm.dominates(workspace,a,b))return false;
             if(visitLimitCertified && a.visits>b.visits)++stats.forwardReverseVisitDominations;
             return true;
         }

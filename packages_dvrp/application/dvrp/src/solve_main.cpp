@@ -36,6 +36,8 @@ void help() {
                  "           --column-lifecycle on|off (repeated LP cleanup and live-route catalog)\n"
                  "           --enumeration on|off (complete improving-route enumeration and final MIP)\n"
                  "           --branch-testing off|history|fixed|bkf --lp-reuse off|basis|full\n"
+                 "           --lm-scope shared|per-start (per-start: aligned bidirectional bucket pricing)\n"
+                 "           --lm-retirement dual|union (default dual; union rechecks per-start lm cuts before removal)\n"
                  "           --lm-memory node|arc --shrink-memory on|off --heuristic-pricing on|off\n"
                  "           --early-supply on|off --early-batch on|off --inherit-routes on|off\n"
                  "           --heuristic-restart on|off (resume quota-deferred supply after productive EXACT)\n"

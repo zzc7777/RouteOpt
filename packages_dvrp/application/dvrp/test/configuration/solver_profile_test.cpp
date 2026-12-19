@@ -60,6 +60,26 @@ void baseline() {
     candidate.nodeCg.lightMaxLabels=candidate.nodeCg.heavyMaxLabels=candidate.nodeCg.pricing.maxLabels;
     candidate.nodeCg.lightTimeLimitSeconds=candidate.nodeCg.heavyTimeLimitSeconds=1e30;
     check(solverOptionFields(aligned.options)==solverOptionFields(candidate),"aligned differs from selected global candidate");
+    const auto shared=parse({"file.txt","--profile","aligned","--lm-scope","shared"});
+    const auto separate=parse({"file.txt","--profile","aligned","--lm-scope","per-start"});
+    check(!shared.profile.options.nodeCg.cuts.lm.perStart &&
+          solverOptionsId(shared.profile.options)==solverOptionsId(aligned.options),"shared must preserve A");
+    check(separate.profile.options.nodeCg.cuts.lm.perStart &&
+          solverOptionsId(separate.profile.options)!=solverOptionsId(aligned.options) &&
+          solverOptionFields(separate.profile.options).find("lm_scope=per-start")!=std::string::npos,
+          "independent lm scope must be reproducible");
+    const auto dual=parse({"file.txt","--profile","aligned","--lm-scope","per-start","--lm-retirement","dual"});
+    const auto united=parse({"file.txt","--lm-retirement","union","--profile","aligned","--lm-scope","per-start"});
+    check(!separate.profile.options.nodeCg.cuts.management.recheckLmUnion &&
+          solverOptionsId(dual.profile.options)==solverOptionsId(separate.profile.options),
+          "dual retirement must preserve the existing per-start profile");
+    check(united.profile.options.nodeCg.cuts.management.recheckLmUnion &&
+          solverOptionsId(united.profile.options)!=solverOptionsId(dual.profile.options),
+          "union retirement missing from profile identity");
+    std::ostringstream config;
+    writeEffectiveSolverProfile(config,united.profile,"CPLEX");
+    check(config.str().find(" lm_retirement=union ")!=std::string::npos &&
+          config.str().find(" lm_retirement=dual ")==std::string::npos,"wrong union retirement echo");
     check(!aligned.options.nodeCg.earlySupply.restartAfterExact &&
           aligned.options.nodeCg.pricing.resourceCertifiedVisitDominance &&
           aligned.options.nodeCg.pricing.splitResource==BidirectionalSplitResource::Time,
@@ -163,6 +183,15 @@ void rejections() {
     rejects({},"required");rejects({"file.txt"},"required");
     rejects({"file.txt","--profile","baseline","--profile","aligned"},"duplicate");
     rejects({"file.txt","--profile","fastest"},"legacy, baseline or aligned");
+    rejects({"file.txt","--profile","aligned","--lm-scope","global-switch"},"shared or per-start");
+    rejects({"file.txt","--profile","baseline","--lm-scope","per-start"},"per-start requires");
+    rejects({"file.txt","--profile","aligned","--lm-scope","per-start","--cut-schedule","legacy"},"per-start requires");
+    rejects({"file.txt","--profile","aligned","--lm-retirement","full"},"dual or union");
+    rejects({"file.txt","--profile","aligned","--lm-retirement","union"},"requires --lm-scope per-start");
+    rejects({"file.txt","--profile","aligned","--lm-scope","per-start","--lm-retirement","union",
+             "--cut-management","off"},"--cut-management on");
+    rejects({"file.txt","--profile","aligned","--lm-scope","per-start","--lm-retirement","union",
+             "--cuts","rcc"},"--cuts lm or both");
     rejects({"file.txt","--profile","baseline","--pricing"},"missing value");
     rejects({"file.txt","second.txt","--profile","baseline"},"exactly one");
     rejects({"file.txt","--profile","baseline","-u","12"},"unknown option");
@@ -206,7 +235,7 @@ void echo() {
     const auto text=out.str();
     check(text.starts_with("CONFIG schema=1 profile=\"baseline\""),"missing config schema");
     for(const auto token:{"solver=\"CPLEX\"","search_cutoff=NA","ng=true","lm_active=16","manual_rcc_sets=[]","max_labels_per_start=4000000",
-        "exact_batch=inherit","effective_exact_batch=16"})
+        "lm_retirement=dual","exact_batch=inherit","effective_exact_batch=16"})
         check(text.find(token)!=std::string::npos,"missing effective setting");
     check(text.find("meeting_fraction=0.5")!=std::string::npos,"locale changed effective values");
     p.options.nodeCg.cuts.lm.maxActiveCuts=32;
@@ -278,6 +307,7 @@ void metrics() {
         ArcDecision{{42,{ArcEndpointKind::Source,0},{ArcEndpointKind::Customer,40}},false},.25};
     result.nodes.back().upperChanges.push_back({.25,8.,"branch_probe"});
     result.searchCutoff=42;result.cutoffPrunedNodes=1;
+    result.cutStatistics.unionChecks=9;result.cutStatistics.unionKept=4;
     result.pricingStatistics.certifiedVisitStarts=7;result.pricingStatistics.certifiedVisitBackwardGroups=3;
     result.pricingStatistics.visitComparisonsSkipped=90;result.pricingStatistics.forwardReverseVisitDominations=11;
     result.pricingStatistics.backwardReverseVisitDominations=4;
@@ -289,6 +319,7 @@ void metrics() {
         "root_status=LpConverged","root_lp_closed=true","ROOT_CUT schema=1 stage=7","bound_before=4 bound_after=5",
         "ROOT_CUT_STOP schema=1 stage=7 reason=RoundLimit","certified_visit_starts=7","certified_visit_backward_groups=3",
         "mean_route_length=8.5 separation_memory=arc",
+        "cut_union_checks=9 cut_union_kept=4",
         "visit_comparisons_skipped=90","forward_reverse_visit_dominations=11","backward_reverse_visit_dominations=4",
         "exact_batch_min=1000 exact_batch_max=1000","heuristic_batch_min=16 heuristic_batch_max=16"})
         check(text.find(token)!=std::string::npos,"incorrect metrics field");

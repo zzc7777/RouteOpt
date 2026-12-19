@@ -26,7 +26,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
     using Clock = std::chrono::steady_clock;
     inline constexpr std::size_t NO_LABEL = std::numeric_limits<std::size_t>::max();
     inline constexpr double INF = std::numeric_limits<double>::infinity();
-    struct Interrupted { PricingStatus status; const char* message; };
+    struct Interrupted { PricingStatus status; const char* message; std::optional<int> cutStart{}; };
     struct HeuristicQuotaReached {};
     struct HeuristicBatchReady {};
     struct Budget {
@@ -41,13 +41,22 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         // Poll like the aligned labeler without enabling its half-price
         // or service-start conventions in the enumeration workspace.
         bool completionPolling{};
-        void beginCutDirection(double now,double used) {
+        std::optional<int> cutBinStart;
+        void beginCutDirection(double now,double used,int key=0) {
             if(options.cutDirectionSeconds)cutBinDeadline=now+(*options.cutDirectionSeconds-used);
+            else if(const auto limit=options.startDirectionLimit(key)) {
+                // The clock for this start (or a compatible suffix group) excludes
+                // all other groups' work. The hard budget still starts at began.
+                cutBinDeadline=now+*limit;
+                cutBinStart=key;
+            }
         }
         void finishBin() const {
             // Like RouteOpt runLabeling, only the labeling pass is charged to the trial.
-            if(cutBinDeadline!=INF && std::chrono::duration<double>(Clock::now()-began).count()>=cutBinDeadline)
-                throw Interrupted{PricingStatus::TimeLimit,"cut repricing direction limit"};
+            if(cutBinDeadline!=INF && std::chrono::duration<double>(Clock::now()-began).count()>=cutBinDeadline) {
+                if(cutBinStart)check(); // Never attribute a hard deadline to an individual start.
+                throw Interrupted{PricingStatus::TimeLimit,"cut repricing direction limit",cutBinStart};
+            }
         }
         std::size_t heuristicLabelLimit() const {
             return softLabelLimit==NO_LABEL?options.heuristicMaxLabels:softLabelLimit;
@@ -104,7 +113,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
     struct Label;
     struct SearchWorkspace;
     // RouteOpt rank1_cuts/chg_rc_getter: one immutable slot order and edge
-    // bitmap per pricing round. Only customers can seed or carry a residue.
+    // bitmap per compatible group in a pricing round. Only customers can seed or carry a residue.
     struct LmPlan {
         using Slot=std::uint32_t;
         static constexpr Slot absent=std::numeric_limits<Slot>::max();
@@ -118,7 +127,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         std::vector<Vertex> vertices;
         std::vector<std::size_t> edgeRows;
         std::vector<std::uint64_t> edgeBits;
-        LmPlan(const PreparedStage&,const RmpDuals&,const Budget&);
+        LmPlan(const PreparedStage&,const RmpDuals&,const Budget&,int startKey);
         bool retains(std::size_t cut,int from,int to) const {
             if(!rules[cut].arc)return true; // Node retention checked by endpoint membership.
             const auto row=edgeRows[std::size_t(from)*vertices.size()+to];
@@ -135,7 +144,13 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         std::vector<double> customers, rcc;
         std::vector<double> arcPrices; // Non-source arcs, one LP/dual only.
         int stride{};
-        LmPlan rank1;
+        LmPlan rank1; // Shared plan or the origin's plan.
+        std::vector<LmPlan> otherPlans;
+        std::map<int,std::size_t> planIndex; // Index 0 is rank1; absent map = all shared.
+        const LmPlan& planFor(int key) const {
+            const auto i=planIndex.empty()?0:planIndex.at(key);
+            return i?otherPlans.at(i-1):rank1;
+        }
         RoundCosts(const PreparedStage&,const RmpDuals&,const Budget&);
     };
     struct Label {
@@ -296,6 +311,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         const std::vector<double>& sourceDistances;
         std::optional<RoundCosts> ownedCosts;
         const RoundCosts& costs;
+        const LmPlan& lm; // Compiled once per active rule set; no lookups in extension or joins.
         double halfCapacityDual{};
         std::vector<double> branchContributions;
         bool hasRfMemory{};

@@ -4,6 +4,7 @@
 #define ROUTEOPT_DVRP_PRICING_CONTROLLER_HPP
 
 #include "optimization_data.hpp"
+#include <map>
 #include <memory>
 
 namespace RouteOpt::Application::DVRP {
@@ -50,6 +51,13 @@ namespace RouteOpt::Application::DVRP {
         // Rebuild the aligned, resource-axis SCCs on actual bucket successors
         // after the initial root solve. This is ordering, not gap fixing.
         bool orderByBucketArcs{false};
+        // Alternative to cutDirectionSeconds for independent memory trials.
+        // Missing starts have no directional trial cap, never a renewed hard deadline.
+        std::map<int,double> cutDirectionByStart;
+        std::optional<double> startDirectionLimit(int key) const {
+            const auto it=cutDirectionByStart.find(key);
+            return it==cutDirectionByStart.end()?std::nullopt:std::optional<double>(it->second);
+        }
     };
     PricingDirection effectivePricingDirection(RmpPhase,const PricingOptions&);
     struct PricedRoute {
@@ -104,6 +112,8 @@ namespace RouteOpt::Application::DVRP {
         PricingDirection direction{PricingDirection::Forward}; // Actual search direction.
         std::shared_ptr<const CutState> cuts;
         bool heuristicOnly{}; // Preserved from input; cannot carry a closure certificate.
+        // Only a per-start directional trial limit, never the hard call limit.
+        std::optional<int> cutTimedOutStart;
     };
     class DVRP_PricingController {
     public:

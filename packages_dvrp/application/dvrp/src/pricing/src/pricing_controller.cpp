@@ -170,6 +170,14 @@ namespace RouteOpt::Application::DVRP {
             require(!o.cutDirectionSeconds || (std::isfinite(*o.cutDirectionSeconds) && *o.cutDirectionSeconds>=0 &&
                 o.level==PricingLevel::Exact && o.direction==PricingDirection::Bidirectional &&
                 o.backend==PricingBackend::BucketGraph),"invalid directional cut trial");
+            if(!o.cutDirectionByStart.empty()) {
+                require(!o.cutDirectionSeconds && o.level==PricingLevel::Exact &&
+                        r.direction==PricingDirection::Bidirectional && o.backend==PricingBackend::BucketGraph,
+                        "invalid per-start cut trial");
+                for(const auto& [key,seconds]:o.cutDirectionByStart)
+                    require(impl_->data.shared->sourceDistances.contains(key) && std::isfinite(seconds) && seconds>=0,
+                            "invalid cut trial key or duration");
+            }
             require(o.backend!=PricingBackend::BucketGraph || o.bucketCount>0,"bucketCount must be positive");
             require(o.maxNegativeRoutesPerStart>0,"negative route batch size must be positive");
             require(!o.incumbentRouteCost || (std::isfinite(*o.incumbentRouteCost)&&*o.incumbentRouteCost>=0),"invalid arc-filter upper bound");
@@ -345,7 +353,7 @@ namespace RouteOpt::Application::DVRP {
                 impl_->donor=d;impl_->donorSplit=r.statistics.meetingPoint;
             }
         }catch(const HeuristicQuotaReached&){r.status=PricingStatus::HeuristicLimit;r.message="heuristic search quota; no pricing certificate";}
-        catch(const Interrupted& e){r.status=e.status;r.message=e.message;}
+        catch(const Interrupted& e){r.status=e.status;r.message=e.message;r.cutTimedOutStart=e.cutStart;}
         catch(const std::bad_alloc&){r.status=PricingStatus::ResourceLimit;r.message="pricing allocation failed";}
         catch(const std::exception& e){r.status=PricingStatus::Error;r.message=e.what();}
         if(r.status!=PricingStatus::Complete || o.safeArcs.enabled)impl_->donor.reset();

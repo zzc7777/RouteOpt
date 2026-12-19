@@ -14,6 +14,12 @@ constexpr PricingDirection directions[]{PricingDirection::Forward,PricingDirecti
 std::size_t cgCalls{},bpCalls{},arcRows{},reductions{},dynamicStages{};
 
 int independentCoefficient(const StageRoute& route,const CutState& state,const Cuts::CutDefinition& cut) {
+    if(!cut.byStart.empty()) {
+        auto local=cut;const auto& rule=cut.byStart.at(route.startKey);
+        local.byStart.clear();local.memoryMode=rule.memoryMode;
+        local.memory=rule.memory;local.arcMemory=rule.arcMemory;
+        return independentCoefficient(route,state,local);
+    }
     if(cut.family==Cuts::CutFamily::Rcc || cut.memoryMode==Cuts::LmMemoryMode::Node)
         return oracleCut(route,state,cut);
     std::map<int,int> weight;
@@ -103,6 +109,143 @@ Cuts::LmSrcSpec fullArcSpec(const StageProblem& s) {
     for(std::size_t a=0;a<s.customers.size();++a)for(std::size_t b=a;b<s.customers.size();++b)
         spec.arcMemory.emplace_back(s.customers[a].id,s.customers[b].id);
     return spec;
+}
+
+// Six-column fixture: each vehicle contributes only 0.5. The common
+// customer row, for {1,2,3} sees 1.5 > 1 across the three starts.
+void perStart() {
+    using Mode=Cuts::LmMemoryMode;
+    auto s=sample();s.originStart.remainingCapacity=5;
+    s.customers.clear();
+    for(int i=1;i<=5;++i)s.customers.push_back({i,{10,0},1,0,90,0});
+    s.externalStarts={{42,StartKind::External,99,{0,0},10,3},
+                      {77,StartKind::External,88,{0,0},10,3}};
+    StageSolveSession session(s);
+    auto model=session.makeRmp({},{});
+    const std::vector<StageRoute> support{{0,{1,3}},{0,{4,5}},{42,{1,4,2}},{42,{}},{77,{2,5,3}},{77,{}}};
+    model->addRoutes(support);
+    const auto phase=model->solveLp();
+    check(phase.status==RmpLpStatus::OptimalRmp && phase.artificialSum,phase.message);
+    close(*phase.artificialSum,0);
+    model->enterCostPhase();
+    const auto lp=model->solveLp();
+    check(lp.status==RmpLpStatus::OptimalRmp && lp.lambda.size()==6,lp.message);
+    for(double x:lp.lambda)close(x,.5);
+    Cuts::LmSrcSeparationOptions options;
+    options.perStart=true;options.maxBaseSize=3;options.maxUpdates=8;
+    options.startModes={{0,Mode::Node},{42,Mode::Node},{77,Mode::Node}};
+    // {2,4,5} is also violated. Isolate the specified base rather than
+    // relying on heuristic tie-breaking among equally violated candidates.
+    auto selected=[&] {
+        auto batch=separateLmSrcCuts(session.data(),lp,model->columns(),options);
+        std::erase_if(batch.candidates,[](const auto& candidate){
+            return candidate.definition.customers!=std::vector<int>({1,2,3});
+        });
+        return batch;
+    };
+    auto batch=selected();
+    check(batch.status==Cuts::SeparationStatus::Complete && batch.candidates.size()==1,batch.message);
+    close(batch.candidates.front().violation,.5);
+    auto nodes=session.withSeparatedLmSrcCuts(batch,lp,model->columns());
+    check(nodes->definitions.size()==1,"split the global row");
+    const auto& c=nodes->definitions.front();
+    check(c.rhs==1 && c.customers==std::vector<int>({1,2,3}) && c.byStart.size()==3,"wrong global customer base");
+    check(c.byStart.at(0).memory==std::vector<int>({1,2,3}) &&
+          c.byStart.at(42).memory==std::vector<int>({1,2,3,4}) &&
+          c.byStart.at(77).memory==std::vector<int>({1,2,3,5}),"foreign support leaked into node memory");
+    const std::vector<int> seq{1,4,2};
+    check(cutCoefficient(c,seq,42)==1 && cutCoefficient(c,seq,77)==0,"key not used for identical sequences");
+    NodeCgDetail::Rank1SupportHistory history;
+    NodeCgDetail::rememberRank1Support(history,lp,model->columns());
+    Cuts::SeparationBudget zero;zero.maxWork=0;
+    check(convertLmSrcHistoryToArc(session.data(),nodes,history,zero,77)==nodes,"partial conversion published");
+    const auto mixed=convertLmSrcHistoryToArc(session.data(),nodes,history,{},77);
+    const auto& x=mixed->definitions.front();
+    check(mixed->revision==nodes->revision+1 && x.id==c.id && x.byStart.at(77).memoryMode==Mode::Arc &&
+          c.byStart.at(77).memoryMode==Mode::Node && x.byStart.at(42)==c.byStart.at(42) &&
+          x.byStart.at(0)==c.byStart.at(0),"conversion affected another start or changed cut identity");
+    check(cutCoefficient(x,seq,77)==0,"converted arc memory used another start's support");
+    const auto inherited=NodeCgDetail::initialStartModes(s,model->columns(),options,false,
+        BidirectionalSplitResource::Time,mixed.get());
+    check(inherited.at(42)==Mode::Node && inherited.at(77)==Mode::Arc,"child lost scoped modes");
+    options.startModes=inherited;
+    batch=selected();
+    check(batch.status==Cuts::SeparationStatus::Complete && batch.candidates.size()==1,batch.message);
+    close(batch.candidates.front().violation,.5);
+    const auto direct=session.withSeparatedLmSrcCuts(batch,lp,model->columns());
+    for(auto state:{mixed,direct}) {
+        const auto& row=state->definitions.front();
+        check(row.byStart.at(77).memoryMode==Mode::Arc,"wrong constructed mode");
+        double lhs=0;
+        for(std::size_t i=0;i<support.size();++i) {
+            const auto& route=support[i];
+            const auto a=cutCoefficient(row,route.customerSequence,route.startKey);
+            check(a==(i%2==0?1:0),"unexpected scoped support coefficient");
+            lhs+=a*lp.lambda[i];
+        }
+        close(lhs,1.5);
+    }
+}
+
+void perStartSwitch() {
+    using Mode=Cuts::LmMemoryMode;
+    auto s=fractional();
+    s.externalStarts.push_back({42,StartKind::External,99,{0,0},10,0});
+    RootCgOptions o(PricingBackend::BucketGraph);
+    o.pricing.direction=PricingDirection::Bidirectional;
+    o.cuts.mode=CutMode::LmSrc;o.cuts.lm.perStart=true;
+    o.routeoptSchedule=o.cuts.routeoptSchedule=true;
+    o.cuts.management.enabled=false;
+    // The threshold uses a separate mean for each pool, not a stage average.
+    std::vector<RmpColumn> lengths(3);
+    lengths[0].route.startKey=0;lengths[0].route.customerSequence.resize(9,3);
+    lengths[1].route.startKey=42;lengths[1].route.customerSequence.resize(2,3);
+    lengths[2].route.startKey=42;
+    const auto modes=NodeCgDetail::initialStartModes(s,lengths,o.cuts.lm,true,
+        BidirectionalSplitResource::Capacity,nullptr);
+    check(modes.at(0)==Mode::Arc && modes.at(42)==Mode::Node,"route-length policy mixed starts");
+    const BranchContext ctx{0,BranchStrategy::StartDirectedArc,{}};
+    const auto expected=solveFullMip(enumerateStage(s));
+    auto solve=[&](const StageProblem& stage){
+        auto result=DVRP_RootCgController{}.solve(stage,ctx,o);++cgCalls;
+        check(result.status==RootCgStatus::IntegerGapClosed && result.retainedLowerBound &&
+              result.pruningUpperBound && result.incumbent,result.message);
+        check(result.cutStatistics.newLm>0 && result.cuts,"no real cut round");
+        const auto full=solveFullMip(enumerateStage(stage));
+        close(*result.retainedLowerBound,*full.routeCost);
+        close(*result.pruningUpperBound,*full.routeCost);
+        close(result.incumbent->routeCost,*full.routeCost);
+        close(fullLp(stage,result),*full.routeCost);
+        return result;
+    };
+    auto regular=solve(s);
+    check(regular.cuts->definitions.front().byStart.size()==2,"automatic per-start cut missing");
+    // A zero directional allowance deliberately interrupts labeling, not the stage.
+    // Each accepted conversion must rebuild the model and re-price on its own.
+    o.cuts.nodeMemoryPricingSeconds=0.;
+    auto retry=solve(s);
+    check(retry.cutStatistics.arcConversions>0 && !retry.cutStatistics.roundRollbacks,"missing scoped retry");
+    std::set<int> changed;
+    for(const auto& it:retry.iterations)if(it.action.starts_with("convert node cut memory")) {
+        auto pos=it.action.find(" start=");
+        check(pos!=std::string::npos,"unattributed conversion");
+        const int key=std::stoi(it.action.substr(pos+7));
+        check(changed.insert(key).second && (key==0 || key==42),"converted a start twice");
+    }
+    for(const auto& c:retry.cuts->definitions)for(const auto& [key,m]:c.byStart)
+        check((m.memoryMode==Mode::Arc)==changed.contains(key),"trial changed the wrong start");
+    check(*retry.retainedLowerBound<=*expected.routeCost+1e-7,"scoped retry invalid lower bound");
+    o.cuts.nodeMemoryPricingSeconds=6.;
+    BpOptions bp(BranchStrategy::StartDirectedArc,PricingBackend::BucketGraph);
+    bp.nodeCg=o;
+    verified(s,DVRP_BpController{}.solve(s,bp),expected);
+    s.externalStarts.clear();
+    const auto one=solve(s);
+    o.cuts.lm.perStart=false;
+    const auto shared=solve(s);
+    check(one.cuts->definitions.front().byStart.empty() && one.cutLoop.startModes.empty(),"one-start C did not reuse A");
+    close(*one.pruningUpperBound,*shared.pruningUpperBound);
+    close(*one.retainedLowerBound,*shared.retainedLowerBound);
 }
 
 void automatic() {
@@ -246,6 +389,35 @@ void dynamic() {
     const Input three{{0,0,0,0,0,1000,0,0},{1,10,0,10,0,900,20,0},{2,12,0,10,0,900,0,5},{3,14,0,10,0,900,0,15}};
     const Input clustered{{0,0,0,0,0,1000,0,0},{1,10,0,1,0,900,20,0},{2,10,0,1,0,900,20,0},
                           {3,10,0,1,0,900,20,0},{4,12,0,1,0,900,0,5},{5,14,0,1,0,900,0,15}};
+    // Two vehicles are still en route with their full capacity committed when
+    // three requests appear. Their direct returns remain distinct LP columns.
+    const Input twoVehicles{{0,0,0,0,0,1000,0,0},{1,10,0,2,0,900,20,0},{2,10,0,2,0,900,20,0},
+                            {3,10,0,1,0,900,0,5},{4,10,0,1,0,900,0,5},{5,10,0,1,0,900,0,5}};
+    for(bool scoped:{false,true}) {
+        BpOptions config(BranchStrategy::StartDirectedArc,PricingBackend::BucketGraph);
+        auto& cg=config.nodeCg;
+        cg.cuts.mode=CutMode::LmSrc;cg.cuts.lm.perStart=scoped;
+        cg.routeoptSchedule=cg.cuts.routeoptSchedule=true;
+        cg.pricing.direction=PricingDirection::Bidirectional;
+        bool checked=false;
+        auto run=SimulationDetail::runWithSolver(DynamicController(twoVehicles,2),config,
+            [&](const StageProblem& stage,const BpOptions& options){
+                auto r=DVRP_BpController{}.solve(stage,options);
+                verified(stage,r,solveFullMip(enumerateStage(stage)));
+                check(!r.nodes.front().inheritedCuts,"cross-stage cut leak");
+                if(stage.currentTime==5) {
+                    check(stage.externalStarts.size()==2 && r.cutStatistics.newLm>0,"missing dynamic lm-SRC");
+                    for(const auto& round:r.nodes.front().cutRounds)if(round.family==Cuts::CutFamily::LmSrc && round.updates) {
+                        check(round.separationByStart.size()==(scoped?3:0),"wrong dynamic start coverage");
+                        checked=true;
+                    }
+                }
+                return r;
+            });
+        check(run.status==SimulationStatus::Completed && checked,run.message);
+        auditDynamic(twoVehicles,2,run);
+        close(run.finalState.cumulativeActualDistance,80);
+    }
     for(int example=0;example<2;++example)for(auto backend:backends)for(auto direction:directions)for(bool ng:{false,true}) {
         const auto& input=example?clustered:three;const double capacity=example?2:100;
         BpOptions o(BranchStrategy::StartDirectedArc,backend);configure(o.nodeCg,direction,ng,true);
@@ -281,6 +453,7 @@ int main(int argc,char** argv) {
     try {
         check(argc==2,"case required");const std::string name=argv[1];
         if(name=="automatic")automatic();else if(name=="random")random();else if(name=="lifecycle")lifecycle();
+        else if(name=="per_start")perStart();else if(name=="per_start_switch")perStartSwitch();
         else if(name=="limits")limits();else if(name=="dynamic")dynamic();else throw std::runtime_error("unknown case");
         std::cout<<"PASS "<<name<<" cg_calls="<<cgCalls<<" bp_calls="<<bpCalls<<" arc_rows="<<arcRows
                  <<" actual_reductions="<<reductions<<" dynamic_stages="<<dynamicStages<<'\n';return 0;

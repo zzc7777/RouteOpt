@@ -30,13 +30,42 @@ bool contains(const std::vector<int>& v,int i){return std::binary_search(v.begin
 void require(bool ok,const char* why){if(!ok)throw std::invalid_argument(why);}
 std::pair<int,int> edge(int i,int j){return {std::min(i,j),std::max(i,j)};}
 std::size_t memorySize(const Cuts::CutDefinition& c){
-    return c.memoryMode==Cuts::LmMemoryMode::Arc?c.arcMemory.size():c.memory.size();
+    std::size_t size=c.arcMemory.size()+c.memory.size();
+    for(const auto& [start,rule]:c.byStart)size+=rule.arcMemory.size()+rule.memory.size();
+    return size;
+}
+bool accumulateVisit(const Cuts::CutDefinition& c,unsigned char& residue,int to) {
+    const int sum=int(residue)+multiplier(c,to);
+    const bool carry=sum>=c.denominator;
+    residue=static_cast<unsigned char>(sum-(carry?c.denominator:0));return carry;
+}
+template<class Memory>
+bool step(const Cuts::CutDefinition& c,const Memory& rule,unsigned char& residue,int from,int to) {
+    if(rule.memoryMode==Cuts::LmMemoryMode::Node) {
+        if(!contains(rule.memory,to)){residue=0;return false;}
+    } else {
+        require(rule.memoryMode==Cuts::LmMemoryMode::Arc,"invalid lm-SRC memory mode");
+        if(!std::binary_search(rule.arcMemory.begin(),rule.arcMemory.end(),edge(from,to)))residue=0;
+    }
+    return accumulateVisit(c,residue,to);
+}
+// Resolve the memory once per column, without copying other starts' rules.
+template<class Memory>
+int evaluate(const Cuts::CutDefinition& c,const Memory& rule,std::span<const int> seq,Cuts::SeparationWork* work) {
+    unsigned char residue=0;int value=0,previous=0;
+    for(int j:seq){
+        if(work)work->check();
+        if(step(c,rule,residue,previous,j)) {
+            if(value==std::numeric_limits<int>::max())throw std::overflow_error("lm coefficient overflow");
+            ++value;
+        }
+        previous=j;
+    }
+    return value;
 }
 int checkedCoefficient(const Cuts::CutDefinition& c,std::span<const int> seq,Cuts::SeparationWork& work){
-    int value=0,previous=0;unsigned char residue=0;
-    for(int j:seq){work.check();if(advance(c,residue,previous,j)){
-        require(value<std::numeric_limits<int>::max(),"lm coefficient overflow");++value;}previous=j;}
-    return value;
+    require(c.byStart.empty(),"expected a projected lm-SRC memory");
+    return evaluate(c,c,seq,&work);
 }
 }
 std::vector<MultiplierPlan> defaultPlans(int size) {
@@ -69,36 +98,78 @@ void validate(const Cuts::CutDefinition& c,int n) {
         supported|=weights==plan.multipliers && c.denominator==plan.denominator;}
     require(supported && c.rhs==std::accumulate(weights.begin(),weights.end(),0)/c.denominator,"unsupported lm-SRC multipliers/RHS");
     require(canonical(c.customers),"invalid lm-SRC base");
-    if(c.memoryMode==Cuts::LmMemoryMode::Node){
-        require(c.arcMemory.empty() && canonical(c.memory) && std::includes(c.memory.begin(),c.memory.end(),c.customers.begin(),c.customers.end()),"invalid lm-SRC C/M");
-    }else{
-        require(c.memoryMode==Cuts::LmMemoryMode::Arc && c.memory.empty(),"invalid lm-SRC memory mode");
-        require(std::is_sorted(c.arcMemory.begin(),c.arcMemory.end()) &&
-            std::adjacent_find(c.arcMemory.begin(),c.arcMemory.end())==c.arcMemory.end(),"noncanonical lm arc memory");
-        for(const auto& [i,j]:c.arcMemory)require(i>=1 && i<=j && j<=n,"invalid lm arc-memory endpoint");
+    auto validateRule=[&](const auto& rule) {
+        if(rule.memoryMode==Cuts::LmMemoryMode::Node){
+            require(rule.arcMemory.empty() && canonical(rule.memory) &&
+                std::includes(rule.memory.begin(),rule.memory.end(),c.customers.begin(),c.customers.end()),"invalid lm-SRC C/M");
+        }else{
+            require(rule.memoryMode==Cuts::LmMemoryMode::Arc && rule.memory.empty(),"invalid lm-SRC memory mode");
+            require(std::is_sorted(rule.arcMemory.begin(),rule.arcMemory.end()) &&
+                std::adjacent_find(rule.arcMemory.begin(),rule.arcMemory.end())==rule.arcMemory.end(),"noncanonical lm arc memory");
+            for(const auto& [i,j]:rule.arcMemory)require(i>=1 && i<=j && j<=n,"invalid lm arc-memory endpoint");
+        }
+    };
+    if(c.byStart.empty())return validateRule(c);
+    require(c.memoryMode==Cuts::LmMemoryMode::Node && c.memory.empty() && c.arcMemory.empty(),
+        "mixed shared and per-start lm-SRC memory");
+    for(const auto& [start,rule]:c.byStart) {
+        require(start>=0,"invalid lm-SRC start key");
+        validateRule(rule);
     }
 }
 bool advance(const Cuts::CutDefinition& c,unsigned char& residue,int j) {
-    require(c.memoryMode==Cuts::LmMemoryMode::Node,"arc-memory transition requires both endpoints");
-    if(!contains(c.memory,j)){residue=0;return false;}
-    const int sum=int(residue)+multiplier(c,j);
-    const bool carry=sum>=c.denominator;
-    residue=static_cast<unsigned char>(sum-(carry?c.denominator:0));return carry;
+    require(c.byStart.empty() && c.memoryMode==Cuts::LmMemoryMode::Node,"expected projected lm-SRC node memory");
+    return step(c,c,residue,0,j);
 }
 bool advance(const Cuts::CutDefinition& c,unsigned char& residue,int from,int to) {
-    if(c.memoryMode==Cuts::LmMemoryMode::Node)return advance(c,residue,to);
-    require(c.memoryMode==Cuts::LmMemoryMode::Arc,"invalid lm-SRC memory mode");
-    if(!std::binary_search(c.arcMemory.begin(),c.arcMemory.end(),edge(from,to)))residue=0;
-    const int sum=int(residue)+multiplier(c,to);
-    const bool carry=sum>=c.denominator;
-    residue=static_cast<unsigned char>(sum-(carry?c.denominator:0));return carry;
+    require(c.byStart.empty(),"lm-SRC transition requires a start-specific projection");
+    return step(c,c,residue,from,to);
 }
 int coefficient(const Cuts::CutDefinition& c,std::span<const int> seq) {
-    unsigned char residue=0;int value=0,previous=0;
-    for(int j:seq){if(advance(c,residue,previous,j)) {
-        if(value==std::numeric_limits<int>::max())throw std::overflow_error("lm coefficient overflow");++value;
-    }previous=j;}
-    return value;
+    require(c.byStart.empty(),"lm-SRC coefficient requires a start key");
+    return evaluate(c,c,seq,nullptr);
+}
+int coefficient(const Cuts::CutDefinition& c,std::span<const int> seq,int start) {
+    return c.byStart.empty()?evaluate(c,c,seq,nullptr):evaluate(c,c.byStart.at(start),seq,nullptr);
+}
+int coefficient(const Cuts::CutDefinition& c,std::span<const int> seq,int start,Cuts::SeparationWork& work) {
+    return c.byStart.empty()?evaluate(c,c,seq,&work):evaluate(c,c.byStart.at(start),seq,&work);
+}
+long double unionLhs(const Cuts::CutDefinition& cut,std::span<const Cuts::CutColumnView> support,
+                     Cuts::SeparationWork& work) {
+    require(cut.family==Cuts::CutFamily::LmSrc && !cut.byStart.empty(),"expected per-start lm-SRC");
+    // All rules belong to ONE validated row. Include even starts with no current positive column.
+    std::set<int> nodes;
+    std::set<std::pair<int,int>> arcs;
+    for(const auto& [key,rule]:cut.byStart) {
+        work.check();
+        for(int j:rule.memory){work.check();nodes.insert(j);}
+        for(auto e:rule.arcMemory){work.check();arcs.insert(e);}
+    }
+    long double lhs=0;
+    for(const auto& col:support) {
+        work.check();
+        require(cut.byStart.contains(col.startKey) && std::isfinite(col.weight),"invalid lm union column");
+        if(col.weight==0)continue;
+        int prev=0,coefficient=0;
+        unsigned char residue=0;
+        for(int j:col.customers) {
+            work.check();
+            // A node-only rule carries between remembered endpoints. In a mixed row
+            // take the union of these induced edges and explicit arcs, not all
+            // edges between arc endpoints. An incoming arc may retain to a base.
+            if(residue && !(nodes.contains(prev) && nodes.contains(j)) && !arcs.contains(edge(prev,j)))
+                residue=0;
+            if(accumulateVisit(cut,residue,j)){
+                require(coefficient<std::numeric_limits<int>::max(),"lm union coefficient overflow");
+                ++coefficient;
+            }
+            prev=j;
+        }
+        lhs+=static_cast<long double>(col.weight)*coefficient;
+    }
+    require(std::isfinite(lhs),"nonfinite lm union activity");
+    return lhs;
 }
 bool extendArcMemory(Cuts::CutDefinition& cut,std::span<const Cuts::CutColumnView> support,Cuts::SeparationWork& work) {
     require(cut.family==Cuts::CutFamily::LmSrc && cut.memoryMode==Cuts::LmMemoryMode::Arc,"expected arc cut");
@@ -280,6 +351,19 @@ std::vector<std::pair<int,int>> selectArcMemory(const Cuts::CutDefinition& cut,
 Cuts::CutDefinition reduceMemory(const Cuts::CutDefinition& cut,
     std::span<const Cuts::CutColumnView> columns,Cuts::SeparationWork& work) {
     work.check();
+    if(!cut.byStart.empty()) {
+        std::map<int,std::vector<Cuts::CutColumnView>> grouped;
+        for(const auto& col:columns) {
+            work.check();require(cut.byStart.contains(col.startKey),"unknown lm-SRC shrink start");
+            if(col.weight!=0)grouped[col.startKey].push_back(col);
+        }
+        auto result=cut;
+        for(auto& [start,rule]:result.byStart) {
+            work.check();
+            rule=reduceMemory(cut.forStart(start),grouped[start],work).asMemory();
+        }
+        return result;
+    }
     require(cut.memoryMode==Cuts::LmMemoryMode::Node || cut.memoryMode==Cuts::LmMemoryMode::Arc,"invalid lm-SRC memory mode");
     std::vector<std::pair<std::span<const int>,int>> nonzero;
     for(const auto& col:columns){work.check();require(std::isfinite(col.weight),"nonfinite shrink LP weight");
@@ -303,6 +387,31 @@ Cuts::CutDefinition reduceMemory(const Cuts::CutDefinition& cut,
     }
     work.check();return selected;
 }
+namespace {
+// Build on top of this rule's previous memory. No other start's support or
+// inherited vertices participate. Work and deadlines are shared by the row.
+bool growMemory(int n,Cuts::CutDefinition& cut,std::span<const Cuts::CutColumnView> support,
+                bool aligned,const Cuts::LmSrcSeparationOptions& o,Cuts::SeparationWork& work) {
+    if(cut.memoryMode==Cuts::LmMemoryMode::Node) {
+        if(aligned && o.optimizeMemory) {
+            auto selected=alignedNodeMemory(n,cut,cut.memory,support,o.supportTolerance,work);
+            if(!selected)return false;
+            cut.memory=std::move(*selected);
+        } else cut.memory=o.optimizeMemory?
+            selectMemory(cut,cut.memory,support,o.supportTolerance,work):
+            buildMemory(cut,cut.memory,support,o.supportTolerance,work);
+        return cut.memory.size()<=o.maxMemory;
+    }
+    if(aligned && o.optimizeMemory) {
+        auto selected=alignedArcMemory(cut,cut.arcMemory,support,work);
+        if(!selected)return false;
+        cut.arcMemory=std::move(*selected);
+    } else cut.arcMemory=o.optimizeMemory?
+        selectArcMemory(cut,cut.arcMemory,support,o.supportTolerance,work):
+        buildArcMemory(cut,cut.arcMemory,support,o.supportTolerance,work);
+    return cut.arcMemory.size()<=o.maxArcMemory;
+}
+}
 Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> columns,
     std::span<const Cuts::CutDefinition> existing,const Cuts::LmSrcSeparationOptions& o,Cuts::SeparationWork& work,
     const std::vector<std::vector<double>>* distances) {
@@ -314,19 +423,41 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
         if(!o.maxCandidates || !o.maxUpdates)throw SeparationStop{SeparationStatus::SoftLimit};
         const bool aligned=o.routeOptCandidates && n>8 && o.maxBaseSize==5;
         if(aligned)require(distances && distances->size()>std::size_t(n),"missing Rank-1 customer distances");
+        const bool local=!o.startModes.empty(); // single-start C uses the shared path
+        for(const auto& [start,mode]:o.startModes) {
+            work.check();
+            require(start>=0 && (mode==LmMemoryMode::Node || mode==LmMemoryMode::Arc),"invalid lm-SRC start mode");
+        }
         std::map<std::vector<int>,const CutDefinition*> old;
-        for(const auto& c:existing){work.check();if(c.family==CutFamily::LmSrc){validate(c,n);require(old.emplace(key(c),&c).second,"duplicate lm weighted base");}}
+        for(const auto& c:existing){work.check();if(c.family==CutFamily::LmSrc){
+            validate(c,n);
+            require(c.byStart.size()==o.startModes.size(),"lm-SRC start scope changed");
+            for(const auto& [start,rule]:c.byStart){work.check();require(o.startModes.contains(start),"unknown lm-SRC memory start");}
+            require(old.emplace(key(c),&c).second,"duplicate lm weighted base");
+        }}
+        // State limits apply to a pricing automaton (start, customer), but
+        // maxActiveCuts counts the global row only once. Map order is stable
+        // even when the stage contains non-contiguous vehicle identities.
+        const auto stride=static_cast<std::size_t>(n)+1;
         auto stateVertices=[&](const CutDefinition& c) {
-            std::vector<int> vertices=c.customers;
-            if(c.memoryMode==LmMemoryMode::Node)for(int j:c.memory){work.check();vertices.push_back(j);}
-            else for(auto [i,j]:c.arcMemory){work.check();vertices.push_back(i);vertices.push_back(j);}
+            std::vector<std::size_t> vertices;
+            std::size_t offset=0;
+            auto append=[&](const auto& rule) {
+                for(int j:c.customers)vertices.push_back(offset+j);
+                if(rule.memoryMode==LmMemoryMode::Node)for(int j:rule.memory){work.check();vertices.push_back(offset+j);}
+                else for(auto [i,j]:rule.arcMemory){work.check();vertices.push_back(offset+i);vertices.push_back(offset+j);}
+                offset+=stride;
+            };
+            if(!local)append(c);
+            else for(const auto& [start,rule]:c.byStart){work.check();append(rule);}
             std::sort(vertices.begin(),vertices.end());vertices.erase(std::unique(vertices.begin(),vertices.end()),vertices.end());
             return vertices;
         };
         std::vector<std::size_t> oldVertexStates;
         if(o.maxStatesPerCustomer) {
-            oldVertexStates.resize(std::size_t(n)+1);
-            for(const auto& [identity,c]:old)for(int j:stateVertices(*c)){work.check();++oldVertexStates[j];}
+            require(o.startModes.size()<=oldVertexStates.max_size()/stride,"lm-SRC state quota size overflow");
+            oldVertexStates.resize(stride*std::max<std::size_t>(1,o.startModes.size()));
+            for(const auto& [identity,c]:old)for(auto j:stateVertices(*c)){work.check();++oldVertexStates[j];}
         }
         std::vector<std::set<int>> neighbors(static_cast<std::size_t>(n)+1);
         struct Posting {std::size_t column;int visits;};
@@ -336,15 +467,20 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
         std::vector<bool> inSearch(aligned?columns.size():0);
         // Validate ALL columns once, including zero weights. Keep tiny signed weights;
         // supportTolerance is only for the candidate graph and memory construction.
+        auto searchColumn=[&](const CutColumnView& col) {
+            const auto mode=local?o.startModes.at(col.startKey):o.memoryMode;
+            return col.weight>o.supportTolerance && (!aligned || mode==LmMemoryMode::Node ||
+                (col.weight>=1e-3 && col.weight<=1.-1e-3));
+        };
         for(std::size_t column=0;column<columns.size();++column) {
             const auto& col=columns[column];
             work.check();require(std::isfinite(col.weight) && col.weight>=-1e-6,"invalid lm LP weight");
+            require(!local || o.startModes.contains(col.startKey),"unknown lm-SRC column start");
             if(col.weight==0)++result.statistics.zeroColumns;
             else {nonzero.push_back(col);++result.statistics.nonzeroColumns;}
             // RouteOpt updateInfo drops nearly integral columns for ARC discovery
             // only. Never project lambda in the final limited-memory calculation.
-            const bool search=col.weight>o.supportTolerance && (!aligned || o.memoryMode==LmMemoryMode::Node ||
-                (col.weight>=1e-3 && col.weight<=1.-1e-3));
+            const bool search=searchColumn(col);
             if(aligned)inSearch[column]=search;
             if(aligned && col.weight>o.supportTolerance && !col.customers.empty())support.push_back(col);
             int previous=0;for(int i:col.customers){work.check();++result.statistics.inputVisits;
@@ -357,12 +493,23 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
                 }
                 if(previous && previous!=i && search){neighbors[previous].insert(i);neighbors[i].insert(previous);}previous=i;}
         }
-        if(aligned) {
-            std::sort(support.begin(),support.end(),[&](const auto& a,const auto& b){work.check();return a.weight>b.weight;});
-            if(o.memoryMode==LmMemoryMode::Arc)
-                std::erase_if(support,[](const auto& v){return v.weight<1e-3 || v.weight>1.-1e-3;});
-        }
+        if(aligned)std::sort(support.begin(),support.end(),[&](const auto& a,const auto& b){work.check();return a.weight>b.weight;});
         const auto& memoryColumns=aligned?support:nonzero;
+        // Partition only the memory builder's input. Old cuts retain their
+        // own mode; candidate generation and ranking still use ONE LP.
+        struct LocalSupport {std::vector<CutColumnView> node,arc;};
+        std::map<int,LocalSupport> grouped;
+        if(local) {
+            for(const auto& [start,mode]:o.startModes)grouped.try_emplace(start);
+            for(const auto& col:memoryColumns) {
+                work.check();if(col.weight<=o.supportTolerance || col.customers.empty())continue;
+                auto& group=grouped.at(col.startKey);
+                group.node.push_back(col);
+                if(!aligned || (col.weight>=1e-3 && col.weight<=1.-1e-3))group.arc.push_back(col);
+            }
+        }
+        if(aligned && (local || o.memoryMode==LmMemoryMode::Arc))
+            std::erase_if(support,[&](const auto& col){return !searchColumn(col);});
         auto less=[](const auto& a,const auto& b){return a.violation!=b.violation?a.violation>b.violation:
             memorySize(a.definition)!=memorySize(b.definition)?memorySize(a.definition)<memorySize(b.definition):
             a.definition.customers!=b.definition.customers?a.definition.customers<b.definition.customers:key(a.definition)<key(b.definition);};
@@ -393,13 +540,13 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
                     if(!c.definition.id && active>=o.maxActiveCuts){++result.statistics.activeQuotaRejected;continue;}
                     if(o.maxStatesPerCustomer) {
                         const auto vertices=stateVertices(c.definition);
-                        std::vector<int> before;
+                        std::vector<std::size_t> before;
                         if(c.definition.id)before=stateVertices(*old.at(key(c.definition)));
                         bool fits=true;
-                        for(int j:vertices){work.check();if(!std::binary_search(before.begin(),before.end(),j) &&
+                        for(auto j:vertices){work.check();if(!std::binary_search(before.begin(),before.end(),j) &&
                             vertexStates[j]>=o.maxStatesPerCustomer){fits=false;break;}}
                         if(!fits){++result.statistics.stateQuotaRejected;continue;}
-                        for(int j:vertices){work.check();if(!std::binary_search(before.begin(),before.end(),j))++vertexStates[j];}
+                        for(auto j:vertices){work.check();if(!std::binary_search(before.begin(),before.end(),j))++vertexStates[j];}
                     }
                     if(!c.definition.id)++active;
                     chosen.push_back(c);selected[i]=true;++taken;
@@ -492,33 +639,43 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
             }
             ++result.statistics.fullViolated;
             cut.id=prior?prior->id:0;
-            cut.memoryMode=prior?prior->memoryMode:o.memoryMode;
             {
                 Elapsed timing{result.statistics.memorySeconds};
                 ++result.statistics.memoryCalls;
-                if(cut.memoryMode==LmMemoryMode::Node){
-                    cut.arcMemory.clear();
-                    if(aligned && o.optimizeMemory) {
-                        auto selected=alignedNodeMemory(n,cut,prior?prior->memory:std::vector<int>{},memoryColumns,o.supportTolerance,work);
-                        if(!selected){++result.statistics.rejected;++result.statistics.memoryRejected;return;}
-                        cut.memory=std::move(*selected);
-                    } else cut.memory=o.optimizeMemory?
-                        selectMemory(cut,prior?prior->memory:std::vector<int>{},memoryColumns,o.supportTolerance,work):
-                        buildMemory(cut,prior?prior->memory:std::vector<int>{},memoryColumns,o.supportTolerance,work);
-                    if(cut.memory.size()>o.maxMemory){++result.statistics.rejected;++result.statistics.memoryRejected;return;}
-                    if(prior && prior->memory==cut.memory){++result.statistics.rejected;++result.statistics.unchangedMemory;return;}
-                }else{
-                    cut.memory.clear();
-                    const auto& previous=prior?prior->arcMemory:std::vector<std::pair<int,int>>{};
-                    if(aligned && o.optimizeMemory) {
-                        auto selected=alignedArcMemory(cut,previous,memoryColumns,work);
-                        if(!selected){++result.statistics.rejected;++result.statistics.memoryRejected;return;}
-                        cut.arcMemory=std::move(*selected);
-                    } else cut.arcMemory=o.optimizeMemory?
-                        selectArcMemory(cut,previous,memoryColumns,o.supportTolerance,work):
-                        buildArcMemory(cut,previous,memoryColumns,o.supportTolerance,work);
-                    if(cut.arcMemory.size()>o.maxArcMemory){++result.statistics.rejected;++result.statistics.memoryRejected;return;}
-                    if(prior && prior->arcMemory==cut.arcMemory){++result.statistics.rejected;++result.statistics.unchangedMemory;return;}
+                if(!local) {
+                    // Existing rows arrive as copies of the original definition.
+                    if(!prior)cut.memoryMode=o.memoryMode;
+                    if(!growMemory(n,cut,memoryColumns,aligned,o,work)){
+                        ++result.statistics.rejected;++result.statistics.memoryRejected;return;
+                    }
+                } else {
+                    cut.byStart.clear();
+                    const auto prototype=cut;
+                    for(const auto& [start,mode]:o.startModes) {
+                        work.check();
+                        auto projected=prior?prior->forStart(start):prototype;
+                        if(!prior)projected.memoryMode=mode;
+                        const auto& group=grouped.at(start);
+                        const bool node=projected.memoryMode==LmMemoryMode::Node;
+                        const auto& input=node?group.node:group.arc;
+                        if(input.empty()) {
+                            // No supporting path yet: preserve inherited memory.
+                            // New rows remember only the base (internal edges in arc mode).
+                            if(!prior) {
+                                if(node)projected.memory=base;
+                                else for(int i:base)for(int j:base)if(i<j)projected.arcMemory.emplace_back(i,j);
+                            }
+                            if(memorySize(projected)>(node?o.maxMemory:o.maxArcMemory)){
+                                ++result.statistics.rejected;++result.statistics.memoryRejected;return;
+                            }
+                        } else if(!growMemory(n,projected,input,aligned,o,work)) {
+                            ++result.statistics.rejected;++result.statistics.memoryRejected;return;
+                        }
+                        cut.byStart.emplace(start,projected.asMemory());
+                    }
+                }
+                if(prior && prior->memory==cut.memory && prior->arcMemory==cut.arcMemory && prior->byStart==cut.byStart) {
+                    ++result.statistics.rejected;++result.statistics.unchangedMemory;return;
                 }
             }
             long double lhs=0;
@@ -526,9 +683,7 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
                 Elapsed timing{result.statistics.verificationSeconds};
                 for(const auto& col:nonzero) {
                     work.check();
-                    unsigned char residue=0;
-                    int previous=0,count=0;
-                    for(int j:col.customers){work.check();count+=advance(cut,residue,previous,j);previous=j;}
+                    const int count=coefficient(cut,col.customers,col.startKey,work);
                     lhs+=static_cast<long double>(col.weight)*count;
                 }
             }

@@ -11,6 +11,34 @@
 namespace RouteOpt::Application::DVRP {
 namespace {
 void require(bool ok,const char* why) {if(!ok)throw std::invalid_argument(std::string("DVRP cuts: ")+why);}
+// Lookup by immutable stage start key, never by location or externalStarts position.
+template<class T> void validateStarts(const std::map<int,T>& rules,const StageData& data) {
+    require(rules.size()==1+data.stage.externalStarts.size() &&
+        rules.contains(data.stage.originStart.startKey),"incomplete lm start map");
+    for(const auto& start:data.stage.externalStarts)
+        require(rules.contains(start.startKey),"missing external lm start");
+}
+void validateLm(const Cuts::CutDefinition& c,const StageData& data) {
+    if(!c.byStart.empty())validateStarts(c.byStart,data);
+    Rank1Cuts::validate(c,data.n());
+}
+// True for an unchanged rule as well. Ordinary separation may only add entries;
+// changing a mode or removing an entry needs a dedicated transaction.
+bool containsMemory(const Cuts::CutDefinition& large,const Cuts::CutDefinition& small) {
+    auto includes=[](const auto& a,const auto& b) {
+        return a.memoryMode==b.memoryMode &&
+            std::includes(a.memory.begin(),a.memory.end(),b.memory.begin(),b.memory.end()) &&
+            std::includes(a.arcMemory.begin(),a.arcMemory.end(),b.arcMemory.begin(),b.arcMemory.end());
+    };
+    if(large.byStart.size()!=small.byStart.size() || !includes(large,small))return false;
+    for(const auto& [key,m]:small.byStart)
+        if(!large.byStart.contains(key) || !includes(large.byStart.at(key),m))return false;
+    return true;
+}
+bool sameMemory(const Cuts::CutDefinition& a,const Cuts::CutDefinition& b) {
+    return a.memoryMode==b.memoryMode && a.memory==b.memory &&
+        a.arcMemory==b.arcMemory && a.byStart==b.byStart;
+}
 int rhs(const StageData& d,const std::vector<int>& local) {
     std::vector<double> demands;
     for(int i:local) {
@@ -30,9 +58,9 @@ void validateCutState(const CutState& s,const StageData& data) {
         require(!c.customers.empty() && std::is_sorted(c.customers.begin(),c.customers.end())
             && std::adjacent_find(c.customers.begin(),c.customers.end())==c.customers.end(),"noncanonical customer set");
         require(keys.emplace(c.family,c.family==Cuts::CutFamily::LmSrc?Rank1Cuts::key(c):c.customers).second,"duplicate cut definition");
-        if(c.family==Cuts::CutFamily::Rcc)require(c.memory.empty() && c.arcMemory.empty() &&
+        if(c.family==Cuts::CutFamily::Rcc)require(c.byStart.empty() && c.memory.empty() && c.arcMemory.empty() &&
             c.memoryMode==Cuts::LmMemoryMode::Node && c.rhs==rhs(data,c.customers),"RCC RHS/memory invalid");
-        else Rank1Cuts::validate(c,data.n());
+        else validateLm(c,data);
     }
 }
 std::shared_ptr<const CutState> removeCuts(std::shared_ptr<const StageData> data,
@@ -80,30 +108,76 @@ std::vector<std::pair<Cuts::CutId,int>> evaluateCuts(const CutState& s,const Sta
     for(int id:route.customerSequence)local.push_back(s.data->index.at(id));
     std::vector<std::pair<Cuts::CutId,int>> out;
     for(const auto& c:s.definitions) {
-        const int value=cutCoefficient(c,local);
+        const int value=cutCoefficient(c,local,route.startKey);
         if(value)out.emplace_back(c.id,value);
     }
     return out;
 }
 int cutCoefficient(const Cuts::CutDefinition& c,std::span<const int> local) {
+    require(c.byStart.empty(),"per-start cut requires the route start key");
+    return cutCoefficient(c,local,0);
+}
+int cutCoefficient(const Cuts::CutDefinition& c,std::span<const int> local,int startKey) {
     if(c.family==Cuts::CutFamily::Rcc)return RCCs::internalCoefficient(c,local);
-    if(c.family==Cuts::CutFamily::LmSrc)return Rank1Cuts::coefficient(c,local);
+    if(c.family==Cuts::CutFamily::LmSrc)return Rank1Cuts::coefficient(c,local,startKey);
     throw std::invalid_argument("unknown cut family");
 }
+namespace {
+// Conversion always builds one projected rule per cut; only publish after the
+// entire transaction (including all saved LP supports) has succeeded.
+std::shared_ptr<CutState> conversionSnapshot(const CutState& previous,std::optional<int> startKey) {
+    auto next=std::make_shared<CutState>(previous);
+    for(auto& c:next->definitions)if(c.family==Cuts::CutFamily::LmSrc) {
+        require(startKey.has_value()==!c.byStart.empty(),"lm conversion scope mismatch");
+        if(startKey) {
+            require(c.byStart.contains(*startKey),"unknown lm conversion start");
+            c=c.forStart(*startKey);
+        }
+    }
+    return next;
+}
+std::shared_ptr<const CutState> finishConversion(const CutState& previous,std::shared_ptr<CutState> next,
+    std::optional<int> startKey,bool haveSupport,Cuts::SeparationWork& work) {
+    if(startKey)for(std::size_t i=0;i<next->definitions.size();++i) {
+        auto& c=next->definitions[i];
+        if(c.family!=Cuts::CutFamily::LmSrc)continue;
+        // The same initialization as for a new scoped arc rule with no support:
+        // a direct return alone supplies no information about customer edges.
+        if(!haveSupport && previous.definitions[i].byStart.at(*startKey).memoryMode==Cuts::LmMemoryMode::Node)
+            for(int u:c.customers)for(int v:c.customers)if(u<v)c.arcMemory.emplace_back(u,v);
+        Cuts::LmMemory m{c.memoryMode,std::move(c.memory),std::move(c.arcMemory)};
+        c=previous.definitions[i];
+        c.byStart.at(*startKey)=std::move(m);
+    }
+    require(next->revision<std::numeric_limits<std::size_t>::max(),"cut revision exhausted");
+    ++next->revision;
+    validateCutState(*next,*previous.data);work.check();return next;
+}
+}
 std::shared_ptr<const CutState> convertLmSrcToArc(const std::shared_ptr<const StageData>& data,
-    std::shared_ptr<const CutState> previous,std::span<const StageRoute> support,const Cuts::SeparationBudget& budget) {
+    std::shared_ptr<const CutState> previous,std::span<const StageRoute> support,const Cuts::SeparationBudget& budget,
+    std::optional<int> startKey) {
     require(bool(data),"null conversion stage");
     if(!previous)return previous;
     validateCutState(*previous,*data);
     Cuts::SeparationWork work{budget};
+    bool haveSupport=false;
     std::vector<std::vector<int>> local;local.reserve(support.size());
     for(const auto& route:support) {
-        work.check();auto& seq=local.emplace_back();seq.reserve(route.customerSequence.size());
+        work.check();
+        if(startKey && route.startKey!=*startKey) {
+            require(route.startKey==data->stage.originStart.startKey ||
+                std::any_of(data->stage.externalStarts.begin(),data->stage.externalStarts.end(),
+                    [&](const auto& start){return start.startKey==route.startKey;}),"unknown start in conversion support");
+            continue;
+        }
+        haveSupport|=!route.customerSequence.empty();
+        auto& seq=local.emplace_back();seq.reserve(route.customerSequence.size());
         for(int id:route.customerSequence){work.check();seq.push_back(data->index.at(id));}
     }
     std::vector<Cuts::CutColumnView> views;views.reserve(local.size());
     for(const auto& seq:local)views.push_back({seq,1.});
-    auto next=std::make_shared<CutState>(*previous);bool changed=false;
+    auto next=conversionSnapshot(*previous,startKey);bool changed=false;
     for(auto& c:next->definitions)if(c.family==Cuts::CutFamily::LmSrc && c.memoryMode==Cuts::LmMemoryMode::Node) {
         const auto old=c;c.memoryMode=Cuts::LmMemoryMode::Arc;c.memory.clear();
         c.arcMemory=Rank1Cuts::buildArcMemory(c,{},views,0,work);
@@ -117,12 +191,11 @@ std::shared_ptr<const CutState> convertLmSrcToArc(const std::shared_ptr<const St
         changed=true;
     }
     if(!changed)return previous;
-    require(next->revision<std::numeric_limits<std::size_t>::max(),"cut revision exhausted");++next->revision;
-    validateCutState(*next,*data);work.check();return next;
+    return finishConversion(*previous,std::move(next),startKey,haveSupport,work);
 }
 std::shared_ptr<const CutState> convertLmSrcHistoryToArc(const std::shared_ptr<const StageData>& data,
     std::shared_ptr<const CutState> previous,const std::deque<std::vector<StageRoute>>& support,
-    const Cuts::SeparationBudget& budget) {
+    const Cuts::SeparationBudget& budget,std::optional<int> startKey) {
     require(bool(data),"null conversion stage");
     if(!previous)return previous;
     validateCutState(*previous,*data);
@@ -132,7 +205,7 @@ std::shared_ptr<const CutState> convertLmSrcHistoryToArc(const std::shared_ptr<c
     Cuts::SeparationWork work{budget};
     try {
         work.check();
-        auto next=std::make_shared<CutState>(*previous);
+        auto next=conversionSnapshot(*previous,startKey);
         std::vector<Cuts::CutDefinition*> converted;
         for(auto& c:next->definitions)if(c.family==Cuts::CutFamily::LmSrc && c.memoryMode==Cuts::LmMemoryMode::Node) {
             c.memoryMode=Cuts::LmMemoryMode::Arc;c.memory.clear();
@@ -141,6 +214,7 @@ std::shared_ptr<const CutState> convertLmSrcHistoryToArc(const std::shared_ptr<c
         if(converted.empty() || support.empty())return previous;
         std::set<int> starts{data->stage.originStart.startKey};
         for(const auto& start:data->stage.externalStarts)starts.insert(start.startKey);
+        bool haveSupport=false;
         for(const auto& batch:support) {
             work.check();
             std::vector<std::vector<int>> local;local.reserve(batch.size());
@@ -148,16 +222,16 @@ std::shared_ptr<const CutState> convertLmSrcHistoryToArc(const std::shared_ptr<c
             for(const auto& route:batch) {
                 work.check();
                 require(starts.contains(route.startKey),"unknown start in conversion history");
+                if(startKey && route.startKey!=*startKey)continue;
+                haveSupport|=!route.customerSequence.empty();
                 auto& seq=local.emplace_back();seq.reserve(route.customerSequence.size());
                 for(int id:route.customerSequence){work.check();seq.push_back(data->index.at(id));}
-                columns.push_back({seq,1.}); // Only order and membership matter here.
+                columns.push_back({seq,1.,route.startKey}); // Only order and membership matter here.
             }
             for(auto* cut:converted)
                 if(!Rank1Cuts::extendArcMemory(*cut,columns,work))return previous;
         }
-        require(next->revision<std::numeric_limits<std::size_t>::max(),"cut revision exhausted");
-        ++next->revision;
-        validateCutState(*next,*data);work.check();return next;
+        return finishConversion(*previous,std::move(next),startKey,haveSupport,work);
     } catch(const Cuts::SeparationStop& stop) {
         if(stop.status==Cuts::SeparationStatus::SoftLimit)return previous;
         throw;
@@ -173,39 +247,49 @@ std::shared_ptr<const CutState> appendLmSrcCuts(std::shared_ptr<const StageData>
     auto local=[&](const std::vector<int>& original){std::vector<int> ids;
         for(int id:original){auto it=data->index.find(id);require(it!=data->index.end(),"unknown lm customer ID");ids.push_back(it->second);}
         std::sort(ids.begin(),ids.end());require(std::adjacent_find(ids.begin(),ids.end())==ids.end(),"duplicate lm customer ID");return ids;};
+    auto localRule=[&](const auto& source,auto& rule) {
+        rule.memoryMode=source.memoryMode;
+        rule.memory=local(source.memory);
+        for(auto [from,to]:source.arcMemory) {
+            auto a=data->index.find(from),b=data->index.find(to);
+            require(a!=data->index.end() && b!=data->index.end(),"unknown arc memory customer ID");
+            rule.arcMemory.emplace_back(std::min(a->second,b->second),std::max(a->second,b->second));
+        }
+        auto& edges=rule.arcMemory;
+        std::sort(edges.begin(),edges.end());
+        require(std::adjacent_find(edges.begin(),edges.end())==edges.end(),"duplicate arc memory connection");
+    };
     bool changed=false;
+    auto mergeRule=[&](auto& dest,const auto& source) {
+        require(dest.memoryMode==source.memoryMode,"manual memory mode replacement requires a separate transaction");
+        auto merge=[&]<class T>(std::vector<T>& a,const std::vector<T>& b) {
+            std::vector<T> joined;
+            std::set_union(a.begin(),a.end(),b.begin(),b.end(),std::back_inserter(joined));
+            if(joined!=a){a=std::move(joined);changed=true;}
+        };
+        if(dest.memoryMode==Cuts::LmMemoryMode::Arc)merge(dest.arcMemory,source.arcMemory);
+        else merge(dest.memory,source.memory);
+    };
     for(const auto& s:specs) {
         require(s.multipliers.empty() || s.multipliers.size()==s.customers.size(),"misaligned lm multipliers");
         std::vector<std::pair<int,int>> assigned;
         for(std::size_t j=0;j<s.customers.size();++j){auto it=data->index.find(s.customers[j]);
             require(it!=data->index.end(),"unknown lm customer ID");assigned.emplace_back(it->second,s.multipliers.empty()?1:s.multipliers[j]);}
         std::sort(assigned.begin(),assigned.end());
-        Cuts::CutDefinition c;c.family=Cuts::CutFamily::LmSrc;c.memory=local(s.memory);c.denominator=s.denominator;
-        c.memoryMode=s.memoryMode;
-        for(auto [from,to]:s.arcMemory) {
-            auto a=data->index.find(from),b=data->index.find(to);
-            require(a!=data->index.end() && b!=data->index.end(),"unknown arc memory customer ID");
-            c.arcMemory.emplace_back(std::min(a->second,b->second),std::max(a->second,b->second));
-        }
-        std::sort(c.arcMemory.begin(),c.arcMemory.end());
-        require(std::adjacent_find(c.arcMemory.begin(),c.arcMemory.end())==c.arcMemory.end(),"duplicate arc memory connection");
+        Cuts::CutDefinition c;c.family=Cuts::CutFamily::LmSrc;c.denominator=s.denominator;
+        localRule(s,c);
+        for(const auto& [k,m]:s.byStart)localRule(m,c.byStart[k]);
         long long total=0;for(const auto& [id,weight]:assigned){c.customers.push_back(id);c.multipliers.push_back(weight);total+=weight;}
         require(s.denominator>0 && total>=0 && total<=std::numeric_limits<int>::max(),"invalid lm multiplier sum/denominator");
         c.rhs=int(total/s.denominator);
         if(std::all_of(c.multipliers.begin(),c.multipliers.end(),[](int x){return x==1;}))c.multipliers.clear();
-        Rank1Cuts::validate(c,data->n());
+        validateLm(c,*data);
         const auto identity=Rank1Cuts::key(c);
         auto found=std::find_if(next.definitions.begin(),next.definitions.end(),[&](const auto& d){return d.family==c.family && Rank1Cuts::key(d)==identity;});
         if(found!=next.definitions.end()) {
-            require(c.memoryMode==found->memoryMode,"manual memory mode replacement requires a separate transaction");
-            if(c.memoryMode==Cuts::LmMemoryMode::Arc) {
-                std::vector<std::pair<int,int>> joined;
-                std::set_union(c.arcMemory.begin(),c.arcMemory.end(),found->arcMemory.begin(),found->arcMemory.end(),std::back_inserter(joined));
-                if(joined!=found->arcMemory){found->arcMemory=std::move(joined);changed=true;}
-                continue;
-            }
-            std::vector<int> joined;std::set_union(c.memory.begin(),c.memory.end(),found->memory.begin(),found->memory.end(),std::back_inserter(joined));
-            if(joined!=found->memory){found->memory=std::move(joined);changed=true;}
+            require(c.byStart.empty()==found->byStart.empty(),"manual memory scope replacement");
+            if(c.byStart.empty())mergeRule(*found,c);
+            else for(const auto& [k,m]:c.byStart)mergeRule(found->byStart.at(k),m);
         } else {
             if(nextId==std::numeric_limits<Cuts::CutId>::max())throw std::overflow_error("cut ID exhausted");
             c.id=nextId++;next.definitions.push_back(std::move(c));changed=true;
@@ -275,7 +359,8 @@ std::vector<std::vector<int>> separationInput(const StageData& data,const RmpLpR
     }
     if(lp.cuts)for(const auto& cut:lp.cuts->definitions) {
         long double value=0;
-        for(std::size_t j=0;j<local.size();++j){work.check();value+=static_cast<long double>(lp.lambda[j])*cutCoefficient(cut,local[j]);}
+        for(std::size_t j=0;j<local.size();++j){work.check();
+            value+=static_cast<long double>(lp.lambda[j])*cutCoefficient(cut,local[j],columns[j].route.startKey);}
         require(value<=cut.rhs+TOLERANCE,"existing cut not satisfied");
     }
     return local;
@@ -354,12 +439,21 @@ LmSrcCutBatch separateLmSrcCuts(std::shared_ptr<const StageData> data,const RmpL
     LmSrcCutBatch out;Cuts::SeparationWork work{budget};const auto began=std::chrono::steady_clock::now();
     try {
         work.check();require(bool(data),"null lm separation data");const auto local=separationInput(*data,lp,columns,work);
-        std::vector<Cuts::CutColumnView> views;for(std::size_t j=0;j<local.size();++j){work.check();views.push_back({local[j],lp.lambda[j]});}
+        std::vector<Cuts::CutColumnView> views;
+        for(std::size_t j=0;j<local.size();++j){work.check();views.push_back({local[j],lp.lambda[j],columns[j].route.startKey});}
         const auto existing=lp.cuts?std::span<const Cuts::CutDefinition>(lp.cuts->definitions):std::span<const Cuts::CutDefinition>{};
         // Bind owned provenance BEFORE discovery can consume its soft work allowance.
         out.data=data;out.sourceLp=lp;out.options=o;
+        if(o.perStart && !data->stage.externalStarts.empty()) {
+            auto& modes=out.options.startModes;
+            if(modes.empty()) {
+                modes.emplace(data->stage.originStart.startKey,o.memoryMode);
+                for(const auto& start:data->stage.externalStarts)modes.emplace(start.startKey,o.memoryMode);
+            }
+            validateStarts(modes,*data);
+        } else require(o.startModes.empty(),"unexpected start modes in shared lm separation");
         for(const auto& c:columns){work.check();out.sourceColumns.push_back(c);}work.check();
-        static_cast<Cuts::LmSrcSeparationResult&>(out)=Rank1Cuts::separate(data->n(),views,existing,o,work,&data->distances);
+        static_cast<Cuts::LmSrcSeparationResult&>(out)=Rank1Cuts::separate(data->n(),views,existing,out.options,work,&data->distances);
         if(std::chrono::steady_clock::now()>=budget.deadline)throw Cuts::SeparationStop{Cuts::SeparationStatus::TimeLimit};
     }catch(const Cuts::SeparationStop& e){out.status=e.status;out.message="lm snapshot interrupted";}
      catch(const std::bad_alloc&){out.status=Cuts::SeparationStatus::ResourceLimit;out.message="lm snapshot allocation failed";}
@@ -370,11 +464,11 @@ LmSrcCutBatch separateLmSrcCuts(std::shared_ptr<const StageData> data,const RmpL
 }
 std::size_t estimateLmCommitWork(const RmpLpResult& lp,std::span<const RmpColumn> columns,
     std::size_t maxUpdates,std::size_t maxMemory,Cuts::SeparationWork& work,std::size_t* discoveryPreparation,
-    std::size_t stateQuotaCustomerCount) {
+    std::size_t stateQuotaCustomerCount,std::size_t startCount) {
     const auto max=std::numeric_limits<std::size_t>::max();
     auto add=[&](std::size_t a,std::size_t b){return b>max-a?max:a+b;};
     auto mul=[&](std::size_t a,std::size_t b){return a && b>max/a?max:a*b;};
-    work.check();require(lp.lambda.size()==columns.size(),"lm estimate weight/column mismatch");
+    work.check();require(lp.lambda.size()==columns.size() && startCount>0,"lm estimate columns/starts mismatch");
     std::size_t visits=0,nonzeroVisits=0;
     for(std::size_t j=0;j<columns.size();++j){work.check();const auto count=columns[j].route.customerSequence.size();
         visits=add(visits,count);if(lp.lambda[j]!=0)nonzeroVisits=add(nonzeroVisits,count);}
@@ -387,13 +481,24 @@ std::size_t estimateLmCommitWork(const RmpLpResult& lp,std::span<const RmpColumn
     // Kept separate from commit reserve so round slicing applies only to search.
     if(discoveryPreparation)*discoveryPreparation=add(3,add(add(mul(4,columns.size()),mul(2,visits)),
         add(mul(rows,columns.size()),lp.cuts?lp.cuts->definitions.size():0)));
-    total=add(total,mul(maxUpdates,add(6,add(nonzeroVisits,maxMemory))));
+    // A candidate is a single master row; only memory entries and state quotas
+    // multiply by start count. Each nonzero route is still checked just once.
+    total=add(total,mul(maxUpdates,add(6,add(nonzeroVisits,mul(maxMemory,startCount)))));
+    if(startCount>1 && discoveryPreparation) {
+        const auto checkedRules=mul(startCount,add(1,mul(stateQuotaCustomerCount?2:1,lp.cuts?lp.cuts->definitions.size():0)));
+        *discoveryPreparation=add(*discoveryPreparation,add(checkedRules,columns.size()));
+    }
     if(stateQuotaCustomerCount) {
         std::size_t oldStates=0,maxOldStates=0;
         if(lp.cuts)for(const auto& c:lp.cuts->definitions){work.check();if(c.family==Cuts::CutFamily::LmSrc){
-            const auto size=add(c.customers.size(),add(mul(2,c.memory.size()),mul(3,c.arcMemory.size())));
+            auto quotaWork=[&](const auto& m) {
+                return add(c.customers.size(),add(mul(2,m.memory.size()),mul(3,m.arcMemory.size())));
+            };
+            std::size_t size=c.byStart.empty()?quotaWork(c):0;
+            for(const auto& [key,m]:c.byStart)size=add(size,quotaWork(m));
             oldStates=add(oldStates,size);maxOldStates=std::max(maxOldStates,size);}}
-        total=add(total,add(stateQuotaCustomerCount,add(oldStates,mul(maxUpdates,add(maxOldStates,add(5,mul(3,maxMemory)))))));
+        const auto added=mul(startCount,add(5,mul(3,maxMemory)));
+        total=add(total,add(mul(startCount,stateQuotaCustomerCount),add(oldStates,mul(maxUpdates,add(maxOldStates,added)))));
         if(discoveryPreparation)*discoveryPreparation=add(*discoveryPreparation,oldStates);
     }
     return total;
@@ -415,52 +520,79 @@ std::shared_ptr<const CutState> commitLmSrcBatch(const std::shared_ptr<const Sta
     const auto local=separationInput(*data,lp,columns,work);
     require(batch.candidates.size()<=batch.options.maxUpdates && std::isfinite(batch.options.violationTolerance) && batch.options.violationTolerance>0,"invalid lm batch options");
     std::map<std::vector<int>,const Cuts::CutDefinition*> previous;
-    if(lp.cuts)for(const auto& c:lp.cuts->definitions)if(c.family==Cuts::CutFamily::LmSrc)previous[Rank1Cuts::key(c)]=&c;
-    std::vector<std::size_t> beforeStates,afterStates;
-    auto updateStates=[&](const Cuts::CutDefinition& c,std::vector<std::size_t>& counts,bool remove) {
+    const bool scoped=batch.options.perStart && !data->stage.externalStarts.empty();
+    if(scoped)validateStarts(batch.options.startModes,*data);
+    else require(batch.options.startModes.empty(),"unexpected start modes in shared lm batch");
+    if(lp.cuts)for(const auto& c:lp.cuts->definitions)if(c.family==Cuts::CutFamily::LmSrc) {
+        require(scoped==!c.byStart.empty(),"lm batch changed memory scope");
+        previous[Rank1Cuts::key(c)]=&c;
+    }
+    using Quota=std::map<int,std::vector<std::size_t>>;
+    Quota beforeStates,afterStates;
+    auto updateStates=[&](const Cuts::CutDefinition& c,Quota& states,bool remove) {
         // Independent commit-side quota replay; not the separator's selection state.
-        std::set<int> vertices(c.customers.begin(),c.customers.end());
-        for(int j:c.memory){work.check();vertices.insert(j);}
-        for(auto [i,j]:c.arcMemory){work.check();vertices.insert(i);vertices.insert(j);}
-        for(int j:vertices){work.check();if(remove){require(counts.at(j)>0,"lm state quota underflow");--counts[j];}else ++counts.at(j);}
+        auto update=[&](int key,const auto& rule) {
+            auto& counts=states.at(key);
+            std::set<int> vertices(c.customers.begin(),c.customers.end());
+            for(int j:rule.memory){work.check();vertices.insert(j);}
+            for(auto [i,j]:rule.arcMemory){work.check();vertices.insert(i);vertices.insert(j);}
+            for(int j:vertices){work.check();if(remove){require(counts.at(j)>0,"lm state quota underflow");--counts[j];}else ++counts.at(j);}
+        };
+        if(c.byStart.empty())update(0,c);
+        else for(const auto& [key,m]:c.byStart)update(key,m);
     };
     if(batch.options.maxStatesPerCustomer) {
-        beforeStates.resize(std::size_t(data->n())+1);
+        if(!scoped)beforeStates[0].resize(std::size_t(data->n())+1);
+        else for(const auto& [key,mode]:batch.options.startModes)beforeStates[key].resize(std::size_t(data->n())+1);
         for(const auto& [key,c]:previous)updateStates(*c,beforeStates,false);
         afterStates=beforeStates;
     }
+    auto verifyQuota=[&](const auto& rule) {
+        require(rule.memory.size()<=batch.options.maxMemory && rule.arcMemory.size()<=batch.options.maxArcMemory,
+            "lm candidate memory quota");
+    };
+    auto toOriginal=[&](const auto& rule,auto& spec) {
+        spec.memoryMode=rule.memoryMode;
+        for(int i:rule.memory){work.check();spec.memory.push_back(data->stage.customers.at(i-1).id);}
+        for(auto [a,b]:rule.arcMemory){work.check();spec.arcMemory.emplace_back(data->stage.customers.at(a-1).id,data->stage.customers.at(b-1).id);}
+    };
     std::size_t active=previous.size();std::set<std::vector<int>> seen;std::vector<Cuts::LmSrcSpec> specs;
     for(const auto& candidate:batch.candidates) {
-        work.check();const auto& c=candidate.definition;Rank1Cuts::validate(c,data->n());
+        work.check();const auto& c=candidate.definition;validateLm(c,*data);
         const auto identity=Rank1Cuts::key(c);
-        require(seen.insert(identity).second && (c.memoryMode==Cuts::LmMemoryMode::Node?
-            c.memory.size()<=batch.options.maxMemory:c.arcMemory.size()<=batch.options.maxArcMemory),"duplicate lm candidate/memory quota");
+        require(seen.insert(identity).second && scoped==!c.byStart.empty(),"duplicate lm candidate or wrong memory scope");
+        if(!scoped)verifyQuota(c);
+        else for(const auto& [key,m]:c.byStart)verifyQuota(m);
         auto found=previous.find(identity);
         if(found!=previous.end()) {const auto& oldCut=*found->second;
-            require(c.id==oldCut.id && c.memoryMode==oldCut.memoryMode,"lm update changes ID/memory mode");
-            require(c.memoryMode==Cuts::LmMemoryMode::Node?
-                c.memory!=oldCut.memory && std::includes(c.memory.begin(),c.memory.end(),oldCut.memory.begin(),oldCut.memory.end()):
-                c.arcMemory!=oldCut.arcMemory && std::includes(c.arcMemory.begin(),c.arcMemory.end(),oldCut.arcMemory.begin(),oldCut.arcMemory.end()),
-                "lm separation update must grow memory");
-        } else {require(c.id==0,"new lm candidate already has ID");++active;}
+            require(c.id==oldCut.id && containsMemory(c,oldCut) && !sameMemory(c,oldCut),
+                "lm separation update must grow memory without changing ID/mode");
+        } else {
+            require(c.id==0,"new lm candidate already has ID");
+            for(const auto& [key,m]:c.byStart)require(m.memoryMode==batch.options.startModes.at(key),"unexpected lm start mode");
+            ++active;
+        }
         if(batch.options.maxStatesPerCustomer) {
             if(found!=previous.end())updateStates(*found->second,afterStates,true);
             updateStates(c,afterStates,false);
         }
         // Exact zeros contribute nothing to this linear sum. Preserve column order
         // and every tiny signed weight; do not trust the separator's cached violation.
-        long double lhs=0;for(auto j:nonzero){unsigned char residue=0;int count=0,from=0;
-            for(int i:local[j]){work.check();count+=Rank1Cuts::advance(c,residue,from,i);from=i;}lhs+=static_cast<long double>(lp.lambda[j])*count;}
+        long double lhs=0;
+        for(auto j:nonzero)lhs+=static_cast<long double>(lp.lambda[j])*
+            Rank1Cuts::coefficient(c,local[j],columns[j].route.startKey,work);
         require(lhs-c.rhs>batch.options.violationTolerance,"lm candidate no longer violated");
         specs.emplace_back();for(int i:c.customers){work.check();specs.back().customers.push_back(data->stage.customers.at(i-1).id);}
         specs.back().multipliers=c.multipliers;specs.back().denominator=c.denominator;
-        specs.back().memoryMode=c.memoryMode;
-        for(int i:c.memory){work.check();specs.back().memory.push_back(data->stage.customers.at(i-1).id);}
-        for(auto [a,b]:c.arcMemory){work.check();specs.back().arcMemory.emplace_back(data->stage.customers.at(a-1).id,data->stage.customers.at(b-1).id);}
+        if(!scoped)toOriginal(c,specs.back());
+        else for(const auto& [key,m]:c.byStart)toOriginal(m,specs.back().byStart[key]);
     }
     require(active<=batch.options.maxActiveCuts,"lm active quota exceeded");
-    if(batch.options.maxStatesPerCustomer)for(std::size_t j=1;j<afterStates.size();++j){work.check();
-        require(afterStates[j]<=std::max(beforeStates[j],batch.options.maxStatesPerCustomer),"lm per-customer state quota exceeded");}
+    for(const auto& [key,counts]:afterStates) {
+        const auto& before=beforeStates.at(key);
+        for(std::size_t j=1;j<counts.size();++j){work.check();
+            require(counts[j]<=std::max(before[j],batch.options.maxStatesPerCustomer),"lm per-customer state quota exceeded");}
+    }
     work.check();auto out=appendLmSrcCuts(data,lp.cuts,specs,nextId);work.check();return out;
 }
 std::shared_ptr<const CutState> reduceLmSrcMemory(const std::shared_ptr<const StageData>& data,
@@ -470,23 +602,22 @@ std::shared_ptr<const CutState> reduceLmSrcMemory(const std::shared_ptr<const St
     const auto local=separationInput(*data,lp,columns,work);
     if(!lp.cuts)return lp.cuts;
     std::vector<Cuts::CutColumnView> views;
-    for(std::size_t j=0;j<columns.size();++j){work.check();views.push_back({local[j],lp.lambda[j]});}
+    for(std::size_t j=0;j<columns.size();++j){work.check();views.push_back({local[j],lp.lambda[j],columns[j].route.startKey});}
     auto next=std::make_shared<CutState>(*lp.cuts);bool changed=false;
     for(auto& c:next->definitions) {
         work.check();if(c.family!=Cuts::CutFamily::LmSrc)continue;
         const auto old=c;auto reduced=Rank1Cuts::reduceMemory(c,views,work);
-        Rank1Cuts::validate(reduced,data->n());
+        validateLm(reduced,*data);
         require(reduced.id==old.id && reduced.memoryMode==old.memoryMode && Rank1Cuts::key(reduced)==Rank1Cuts::key(old),
             "memory reduction changed cut identity");
-        require(std::includes(old.memory.begin(),old.memory.end(),reduced.memory.begin(),reduced.memory.end()) &&
-            std::includes(old.arcMemory.begin(),old.arcMemory.end(),reduced.arcMemory.begin(),reduced.arcMemory.end()),
-            "memory reduction added an entry");
+        require(containsMemory(old,reduced),"memory reduction added an entry or changed a rule");
         // Independently replay every nonzero column; never reuse reducer's checkpoints.
         for(std::size_t j=0;j<local.size();++j)if(lp.lambda[j]!=0) {
             for(auto unused:local[j]){(void)unused;work.check();}
-            require(cutCoefficient(old,local[j])==cutCoefficient(reduced,local[j]),"memory reduction lost a support coefficient");
+            const int key=columns[j].route.startKey;
+            require(cutCoefficient(old,local[j],key)==cutCoefficient(reduced,local[j],key),"memory reduction lost a support coefficient");
         }
-        changed|=old.memory!=reduced.memory || old.arcMemory!=reduced.arcMemory;c=std::move(reduced);
+        changed|=!sameMemory(old,reduced);c=std::move(reduced);
     }
     work.check();if(!changed)return lp.cuts;
     require(next->revision<std::numeric_limits<std::size_t>::max(),"cut revision exhausted");

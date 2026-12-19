@@ -58,7 +58,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         next.visited.set(j);next.predecessor=child;
         // Rank-1 memory uses undirected edges. The same transition therefore
         // computes the head residue of the suffix, preserving previous carries.
-        if(!w.costs.rank1.rules.empty())w.costs.rank1.extend(memory,previous,next);
+        if(!w.lm.rules.empty())w.lm.extend(memory,previous,next);
         return next;
     }
     bool BackwardSearch::dominates(const Label& a,const Label& b) {
@@ -78,7 +78,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             else if(a.visits>b.visits)return false;
         }
         if(((a.visited & b.visited) ^ a.visited).any())return false;
-        if(a.lmCount && !w.costs.rank1.dominates(memory,a,b))return false;
+        if(a.lmCount && !w.lm.dominates(memory,a,b))return false;
         if(visitLimitCertified && a.visits>b.visits)++w.stats.backwardReverseVisitDominations;
         return true;
     }

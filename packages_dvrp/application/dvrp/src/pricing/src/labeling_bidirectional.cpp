@@ -18,10 +18,13 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             std::vector<std::vector<int>> neighbors;
             std::vector<double> arcDuals;
             double capacityDual{};
+            const LmPlan* lm{}; // Plan identity is interned by RoundCosts for this call only.
+            std::optional<double> directionLimit;
             bool operator==(const RuleKey&) const = default;
             explicit RuleKey(const Work& w):banned(w.bannedCustomers),next(w.forcedNext),previous(w.forcedPrevious),
                 forbidden(w.forbiddenArcs),neighbors(w.requiredNeighbors),arcDuals(w.branchContributions),
-                capacityDual(w.duals.capacityDuals.contains(w.start.startKey)?w.duals.capacityDuals.at(w.start.startKey):0.) {}
+                capacityDual(w.duals.capacityDuals.contains(w.start.startKey)?w.duals.capacityDuals.at(w.start.startKey):0.),
+                lm(&w.lm),directionLimit(w.budget.options.startDirectionLimit(w.start.startKey)) {}
         };
         struct Group {RuleKey key;std::vector<std::size_t> starts;double capacity{},earliestStart{};};
         struct Joined {std::size_t forward{NO_LABEL},backward{NO_LABEL};double cost{},rc{INF};};
@@ -191,7 +194,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                                 double rc=lower;
                                 ++w.stats.feasibleJoins;
                                 if(front.lmCount && back.lmCount &&
-                                    !w.costs.rank1.concatenate(rc,threshold,w.workspace,front,b.memory,back)) {
+                                    !w.lm.concatenate(rc,threshold,w.workspace,front,b.memory,back)) {
                                     ++w.stats.boundSkips;continue; // Later labels can have different carries.
                                 }
                                 add({f,id,checked(front.cost+distance+back.cost),rc});
@@ -335,7 +338,8 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                 backwardBudget.softLabelLimit=budget.options.heuristicMaxLabels
                     ?std::max(std::size_t(1),budget.options.heuristicMaxLabels/3):0;
             }
-            const Budget& backwardScope=(heuristic || budget.options.cutDirectionSeconds)?backwardBudget:budget;
+            const bool trial=budget.options.cutDirectionSeconds || group.key.directionLimit;
+            const Budget& backwardScope=(heuristic || trial)?backwardBudget:budget;
             Work rules(data,*starts[group.starts.front()],duals,backwardScope,result.statistics,nullptr,&costs,false);
             // For each start, a prefix crossing rho*R leaves at most (1-rho)*R
             // for its suffix. The shared group's maximum R is a safe superset.
@@ -350,8 +354,9 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             try {
                 backwardStorage.emplace(rules,memory.backward,suffixCapacity,capacitySplit?-INF:meeting,certifiedVisits);
                 backwardStorage->seedCapacity=group.capacity;
-                if(budget.options.cutDirectionSeconds)
-                    backwardBudget.beginCutDirection(elapsed(),result.statistics.backwardSeconds);
+                // A shared suffix trial belongs to the representative only. A
+                // retry changing its memory must regroup before any labels run.
+                if(trial)backwardBudget.beginCutDirection(elapsed(),result.statistics.backwardSeconds,rules.start.startKey);
                 backwardStorage->run(backwardGraph);
                 backwardFinished=true;
                 if(budget.options.routeoptSupply)memory.opposingSeedsReady=true;
@@ -378,7 +383,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                         ++result.statistics.heuristicForwardSoftStops;continue;
                     }
                 }
-                const Budget& forwardScope=(heuristic || budget.options.cutDirectionSeconds)?forwardBudget:budget;
+                const Budget& forwardScope=(heuristic || trial)?forwardBudget:budget;
                 std::optional<Work> forwardStorage;
                 try {forwardStorage.emplace(data,*starts[at],duals,forwardScope,result.statistics,&forwardMemory,&costs);}
                 catch(const HeuristicQuotaReached&) {
@@ -403,8 +408,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                 w.otherRetainedLabels=backward.labels.size();
                 result.statistics.peakRetainedLabels=std::max(result.statistics.peakRetainedLabels,w.labels.size()+w.otherRetainedLabels);
                 bool batchReady=false;
-                if(budget.options.cutDirectionSeconds)
-                    forwardBudget.beginCutDirection(elapsed(),result.statistics.forwardSeconds);
+                if(trial)forwardBudget.beginCutDirection(elapsed(),result.statistics.forwardSeconds,w.start.startKey);
                 try {Timer timer(result.statistics.forwardSeconds);
                      if(forwardGraph)runBucket(w,*forwardGraph);else runPlain(w);}
                 catch(const HeuristicQuotaReached&) {

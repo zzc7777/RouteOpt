@@ -221,7 +221,81 @@ void multiwordMemory() {
     check(w.labels[full].rc==7.+1e-10 && joined==w.labels[full].rc,"multiword arc or tiny dual lost");
 }
 void transformsCase(){transformAudit(false);transformAudit(true);multiwordMemory();check(transforms>1000&&joins>1000&&dominanceChecks>100,"transform coverage did not execute");}
+void perStartPricing() {
+    // Same locations, different keys (3 is also a customer ID). The same
+    // route 3->11->5 must cost one carry more at O than at 42.
+    auto s=sample();s.customers.push_back({11,{0,0},1,0,90,1});
+    for(auto& c:s.customers){c.location={0,0};c.serviceTime=1;}
+    for(auto& k:s.externalStarts){k.location={0,0};k.remainingCapacity=3;}
+    const auto data=std::make_shared<const StageData>(s);
+    DVRP_PricingController engine(data);
+    for(bool differentNode:{false,true}) {
+        Cuts::LmSrcSpec spec;spec.customers={3,5,8};
+        spec.byStart[0]={Cuts::LmMemoryMode::Node,{3,5,8,11},{}};
+        spec.byStart[3]=spec.byStart[0];
+        if(differentNode)spec.byStart[3].memory.pop_back();
+        spec.byStart[42]={Cuts::LmMemoryMode::Arc,{},{{3,5},{3,8},{5,8},{5,11}}};
+        Cuts::CutId next=1;const auto cuts=appendLmSrcCuts(data,{},{spec},next);
+        engine.bindCuts(cuts);
+        for(bool relaxed:{false,true}) {
+            const auto ng=relaxed?makeNgState(data,1):nullptr;engine.bindNg(ng);
+            auto d=duals(s,{},ng,cuts,1);
+            d.customers={{3,20.},{5,18.},{8,1.},{11,10.}};
+            d.externalStarts={{3,0.},{42,0.}};d.cutDuals.begin()->second=-12.;
+            const auto all=universe(s,{},ng);
+            // Oracle uses only original IDs and the specified rule, not the
+            // compiled cut or its key projection. Every visit except 11 weighs 1/2.
+            auto expected=[&] {
+                Expected e(s,{},d);
+                for(const auto& r:all) {
+                    const int key=r.route.startKey;
+                    int previous=0,segment=0,value=0;
+                    for(int id:r.route.customerSequence) {
+                        const bool split=key==42?
+                            ((previous==11 && id!=5) || (id==11 && previous!=5)):
+                            (key==3 && differentNode && id==11);
+                        if(split){value+=segment/2;segment=0;}
+                        segment+=id!=11;previous=id;
+                    }
+                    const double rc=NgOracle::rc(r,d)-(value+segment/2)*d.cutDuals.begin()->second;
+                    e.minima.at(key)=std::min(e.minima.at(key),rc);
+                    e.routes[{key,r.route.customerSequence}]={r.cost,rc};
+                }
+                return e;
+            };
+            const auto e=expected();
+            close(e.routes.at({0,{3,11,5}}).second,-36.);
+            close(e.routes.at({42,{3,11,5}}).second,-48.);
+            if(relaxed)close(e.routes.at({42,{3,11,3}}).second,-50.);
+            PricingOptions o;o.backend=PricingBackend::BucketGraph;o.maxNegativeRoutesPerStart=16;
+            verify(engine.price(d,o),e);
+            o.direction=PricingDirection::Bidirectional;o.balanceBidirectional=false;o.bidirectionalBucketBounds=true;
+            for(bool aligned:{false,true})for(bool share:{false,true}) {
+                o.routeoptSupply=o.frontierJoins=aligned;o.shareBackwardLabels=share;
+                o.splitResource=aligned?BidirectionalSplitResource::Capacity:BidirectionalSplitResource::Time;
+                o.meetingFraction=aligned?.5:.025;
+                const auto result=engine.price(d,o);verify(result,e);
+                check(result.statistics.backwardGroups==(share && !differentNode?2:3),"incompatible backward plans shared");
+            }
+            d.cutDuals.begin()->second=0.;
+            const auto free=engine.price(d,o);verify(free,expected());
+            check(free.statistics.backwardGroups==1,"zero-priced rows split backward plans");
+            d.cutDuals.begin()->second=-12.;
+            for(int key:{0,3,42}) {
+                o.cutDirectionByStart={{key,0.}};
+                const auto interrupted=engine.price(d,o);
+                check(interrupted.status==PricingStatus::TimeLimit && interrupted.cutTimedOutStart==key &&
+                      interrupted.starts.empty() && interrupted.candidates.empty(),"wrong directional timeout attribution");
+            }
+            o.timeLimitSeconds=0.;
+            const auto hard=engine.price(d,o);
+            check(hard.status==PricingStatus::TimeLimit && !hard.cutTimedOutStart,"hard deadline charged to a start");
+            o.timeLimitSeconds=60.;o.cutDirectionByStart.clear();verify(engine.price(d,o),e);
+        }
+    }
+}
 void isolation() {
+    perStartPricing();
     const auto s=five();auto data=std::make_shared<const StageData>(s);const auto first=memoryCuts(data,1),second=memoryCuts(data,0),third=memoryCuts(data,3);
     DVRP_PricingController p(data);PricingOptions o;o.backend=PricingBackend::BucketGraph;o.direction=PricingDirection::Bidirectional;o.balanceBidirectional=false;
     std::size_t hit=0;

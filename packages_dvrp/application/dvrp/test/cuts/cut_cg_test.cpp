@@ -383,7 +383,65 @@ void automaticRandom() {
     }
     check(batches>=20*16,"automatic cut integration not exercised");std::cout<<"seed=20261119 stages=100 configurations=1600 batches="<<batches<<" skipped="<<skipped<<'\n';
 }
+void lmPerStartMatrix() {
+    auto s=sample();
+    s.customers.push_back({17,{2,0},1,0,90,0});
+    s.externalStarts.back().remainingCapacity=3;
+    StageSolveSession session(s);
+    Cuts::LmSrcSpec spec;
+    spec.customers={8,3,5};
+    spec.byStart[0].memory={3,5,8};
+    spec.byStart[3].memory={17,8,5,3};
+    spec.byStart[42]={Cuts::LmMemoryMode::Arc,{},{{17,3}}};
+    const auto old=session.withLmSrcCuts({spec});
+    RmpOptions options;options.cuts=old;
+    auto model=session.makeRmp({},options);
+    model->addInitialRoutes();
+    const std::vector<StageRoute> initial{{0,{3,17,5}},{3,{3,17,5}},{42,{3,17,5}}};
+    const std::vector<StageRoute> later{{0,{5,17,3}},{3,{5,17,3}},{42,{5,17,3}}};
+    const auto first=model->addRoutes(initial);
+    // Read actual solver coefficients, not cached CutDefinition evaluations.
+    auto verify=[&](const auto& ids,int last) {
+        const auto raw=model->inspectModel();
+        check(raw.rows.size()==7 && raw.rows.back().cutId==old->definitions.front().id,
+              "per-start rules must share one row and CutId");
+        const int row=raw.rows.back().lpRow;
+        close(coefficientAt(raw,model->columns().at(ids.at(0)).lpColumn,row),0);
+        close(coefficientAt(raw,model->columns().at(ids.at(1)).lpColumn,row),1);
+        close(coefficientAt(raw,model->columns().at(ids.at(2)).lpColumn,row),last);
+    };
+    verify(first,0);
+    auto toCost=[](DVRP_RmpController& rmp) {
+        const auto phaseI=rmp.solveLp();
+        check(phaseI.status==RmpLpStatus::OptimalRmp,phaseI.message);
+        close(phaseI.artificialSum.value(),0);
+        rmp.enterCostPhase();
+    };
+    toCost(*model);
+    // Extend ONLY key 42. The original arc must survive the union.
+    spec.byStart.at(42).arcMemory={{5,17}};
+    const auto updated=session.withLmSrcCuts({spec},old);
+    check(updated->revision==old->revision+1 && old->definitions.front().byStart.at(42).arcMemory.size()==1,
+          "per-start update mutated the parent");
+    check(model->updateDomain({},updated)==0,"per-start update dropped a route");
+    verify(first,1);
+    const auto second=model->addRoutes(later);
+    verify(second,1);
+    options.cuts=updated;
+    auto fresh=session.makeRmp({},options);
+    fresh->addInitialRoutes();fresh->addRoutes(initial);fresh->addRoutes(later);toCost(*fresh);
+    const auto warm=model->inspectModel(),cold=fresh->inspectModel();
+    check(warm.columns.size()==cold.columns.size(),"updated model differs from fresh column count");
+    for(std::size_t j=0;j<warm.columns.size();++j)
+        check(warm.columns[j].coefficients==cold.columns[j].coefficients,"per-start matrix differs from fresh model");
+    const auto a=model->solveLp(),b=fresh->solveLp();
+    check(a.status==RmpLpStatus::OptimalRmp && b.status==RmpLpStatus::OptimalRmp,"per-start reoptimization failed");
+    close(a.objective.value(),b.objective.value());
+    model->updateDomain({},old);
+    verify(first,0);verify(second,0); // Existing nonzero entries must actually be cleared.
+}
 void lmMatrix() {
+    lmPerStartMatrix();
     auto s=fractional();StageSolveSession session(s);
     auto cuts=session.withLmSrcCuts({{{3,5,8},{3,5,8}}});RmpOptions o;o.cuts=cuts;
     auto model=session.makeRmp({},o);model->addRoutes({{0,{3,5}},{0,{3,8}},{0,{5,8}}});

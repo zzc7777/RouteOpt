@@ -66,6 +66,8 @@ namespace RouteOpt::Application::DVRP::NodeCgDetail {
     using Rank1SupportHistory=std::deque<std::vector<StageRoute>>;
     void rememberRank1Support(Rank1SupportHistory&,const RmpLpResult&,std::span<const RmpColumn>);
     bool startInArcMemory(Cuts::LmMemoryMode mode,bool root,double mean,BidirectionalSplitResource axis);
+    std::map<int,Cuts::LmMemoryMode> initialStartModes(const StageProblem&,std::span<const RmpColumn>,
+        const Cuts::LmSrcSeparationOptions&,bool root,BidirectionalSplitResource,const CutState* inherited);
     // One-shot tail-off comparison only. Never a certificate of the new LP.
     struct RetirementReference {
         double previousBound;

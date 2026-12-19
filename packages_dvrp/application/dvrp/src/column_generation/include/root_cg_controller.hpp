@@ -9,6 +9,7 @@
 #include "integer_witness.hpp"
 #include "pool_mip.hpp"
 #include <string_view>
+#include <map>
 
 namespace RouteOpt::Application::DVRP {
     enum class RootCgStatus {
@@ -21,6 +22,7 @@ namespace RouteOpt::Application::DVRP {
         bool enabled{true}; // Only within enabled cut mode/scope; false reproduces append-only scheduling.
         std::size_t inactiveClosures{2}, maxRemovalsPerNode{4};
         double dualTolerance{1e-9}, slackTolerance{1e-6};
+        bool recheckLmUnion{false}; // Temporary per-start union for near-zero-dual retirement only.
     };
     // Optional root-only experiment. These are hard ceilings, not a promise to
     // consume every round. Descendants retain the ordinary per-node budgets.
@@ -52,6 +54,15 @@ namespace RouteOpt::Application::DVRP {
         // One submission may include both families and undergo several domain rebuilds.
         std::size_t pendingBegin{};
         std::shared_ptr<const CutState> pendingCuts;
+        // Empty for shared memory and single-start stages. In C the aggregate
+        // flag above governs only global cut-loop tail-off (all starts arc).
+        std::map<int,Cuts::LmMemoryMode> startModes;
+        void refreshArcPhase() {
+            if(startModes.empty())return;
+            arcMemory=true;
+            for(const auto& entry:startModes)
+                if(entry.second==Cuts::LmMemoryMode::Node){arcMemory=false;break;}
+        }
     };
     struct CutRunStatistics {
         std::size_t calls{}, rounds{}, work{}, softStops{}, skipped{};
@@ -68,6 +79,7 @@ namespace RouteOpt::Application::DVRP {
         CutStopReason stopReason{CutStopReason::None};
         bool rootScheduleUsed{};
         std::size_t arcConversions{}, roundRollbacks{};
+        std::size_t unionChecks{}, unionKept{}; // Completed row inspections, not distinct cut IDs.
     };
     struct CutRoundRecord {
         Cuts::CutFamily family{Cuts::CutFamily::Rcc};
@@ -88,6 +100,7 @@ namespace RouteOpt::Application::DVRP {
         double cgWorkSecondsBefore{}; // Sum of measured LP/pricing work, not wall time.
         std::optional<double> averageRouteLength;
         std::optional<Cuts::LmMemoryMode> separationMemory;
+        std::map<int,Cuts::LmMemoryMode> separationByStart;
     };
     struct EarlySupplyOptions {
         bool enabled{true}; // Only with useHeuristicPricing; false restores legacy escalation.

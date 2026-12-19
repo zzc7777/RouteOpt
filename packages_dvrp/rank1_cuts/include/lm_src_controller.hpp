@@ -14,6 +14,11 @@ bool advance(const Cuts::CutDefinition&,unsigned char& residue,int customer);
 // base weight, including on C->C. The 3-argument overload is Node-only.
 bool advance(const Cuts::CutDefinition&,unsigned char& residue,int from,int to);
 int coefficient(const Cuts::CutDefinition&,std::span<const int> sequence);
+// Project the memory rule by stable start identity. Shared cuts ignore the key.
+int coefficient(const Cuts::CutDefinition&,std::span<const int> sequence,int startKey);
+int coefficient(const Cuts::CutDefinition&,std::span<const int> sequence,int startKey,Cuts::SeparationWork&);
+// Retirement diagnostic only. Never install this union in the RMP or in pricing.
+long double unionLhs(const Cuts::CutDefinition&,std::span<const Cuts::CutColumnView>,Cuts::SeparationWork&);
 // Extend one converted cut with one already sorted support batch. False means
 // the local arc search could not preserve all full coefficients.
 bool extendArcMemory(Cuts::CutDefinition&,std::span<const Cuts::CutColumnView>,Cuts::SeparationWork&);

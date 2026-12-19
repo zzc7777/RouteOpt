@@ -3,6 +3,7 @@
  * Legacy budgets unchanged; optional root-only adaptive scheduling and diagnostics. */
 #include "node_cg_internal.hpp"
 #include "cut_controller.hpp"
+#include "lm_src_controller.hpp"
 #include "route_opt_macro.hpp"
 #include <algorithm>
 #include <cmath>
@@ -71,7 +72,8 @@ namespace RouteOpt::Application::DVRP {
                     o.lm.maxStatesPerCustomer=127; // MAX_POSSIBLE_NUM_R1CS_FOR_VERTEX - 1.
                     o.lm.maxMemory=result.data->n();
                     o.lm.maxArcMemory=std::size_t(result.data->n())*(result.data->n()+1)/2;
-                    o.lm.memoryMode=result.cutLoop.arcMemory?Cuts::LmMemoryMode::Arc:o.lm.memoryMode;
+                    if(!result.cutLoop.startModes.empty())o.lm.startModes=result.cutLoop.startModes;
+                    else o.lm.memoryMode=result.cutLoop.arcMemory?Cuts::LmMemoryMode::Arc:o.lm.memoryMode;
                 }
                 // Restriction-free root, independent of its numeric node ID.
                 if(!input.routeoptSchedule && input.rootSchedule.enabled && result.rootNode) {
@@ -240,6 +242,8 @@ namespace RouteOpt::Application::DVRP {
             require(o.mode==CutMode::Off || o.mode==CutMode::Rcc || o.mode==CutMode::LmSrc || o.mode==CutMode::Both,"unknown cut mode");
             require(o.scope==CutScope::RootOnly || o.scope==CutScope::EveryNode,"unknown cut scope");
             if(o.mode==CutMode::Off)return;
+            require(!o.management.recheckLmUnion || (o.routeoptSchedule && o.management.enabled && o.lm.perStart &&
+                (o.mode==CutMode::LmSrc || o.mode==CutMode::Both)),"union retirement requires managed per-start lm-SRC");
             require(!o.routeoptSchedule || (std::isfinite(o.nodeMemoryPricingSeconds)&&o.nodeMemoryPricingSeconds>=0 &&
                 std::isfinite(o.arcMemoryPricingSeconds)&&o.arcMemoryPricingSeconds>=0),"invalid cut repricing limits");
             const auto& p=o.rootSchedule;
@@ -297,14 +301,40 @@ namespace RouteOpt::Application::DVRP {
                 if(input.routeoptSchedule) {
                     // BbNode::findNonActiveCuts, not the pre-pricing slack test.
                     std::vector<Cuts::CutId> ids;
+                    // Read the LP support once, only if a split-memory row is up for
+                    // retirement. Keep the exact signed weights and the original start.
+                    std::vector<std::vector<int>> local;
+                    std::vector<Cuts::CutColumnView> support;
+                    std::size_t checks=0,kept=0;
                     for(const auto& c:definitions) {
                         work.check();
-                        if(!c.requiredForFeasibility && std::abs(lp.duals->cutDuals.at(c.id))<1e-6)
-                            ids.push_back(c.id);
+                        if(c.requiredForFeasibility || std::abs(lp.duals->cutDuals.at(c.id))>=1e-6)continue;
+                        if(m.recheckLmUnion && !result.cutLoop.stopped && c.family==Cuts::CutFamily::LmSrc &&
+                           c.byStart.size()>1) {
+                            if(!checks)for(std::size_t j=0;j<columns.size();++j) {
+                                work.check();
+                                const auto weight=lp.lambda[j];
+                                require(columns[j].id==j && std::isfinite(weight) && weight>=-TOLERANCE,
+                                        "invalid lm union column/weight");
+                                if(weight==0)continue;
+                                const auto& route=columns[j].route;
+                                auto& seq=local.emplace_back();
+                                seq.reserve(route.customerSequence.size());
+                                for(int id:route.customerSequence){work.check();seq.push_back(session.data()->index.at(id));}
+                                support.push_back({seq,weight,route.startKey});
+                            }
+                            ++checks;
+                            if(Rank1Cuts::unionLhs(c,support,work)-c.rhs>o.lm.violationTolerance) {
+                                ++kept;
+                                continue; // Keep the original row, NOT the temporary union.
+                            }
+                        }
+                        ids.push_back(c.id);
                     }
                     const auto next=ids.empty()?nullptr:removeCuts(session.data(),lp.cuts,ids);
                     work.check();
                     ++stats.managementObservations;stats.managementCandidates+=ids.size();
+                    stats.unionChecks+=checks;stats.unionKept+=kept;
                     result.cutActivity={};
                     return next;
                 }
@@ -317,7 +347,7 @@ namespace RouteOpt::Application::DVRP {
                     for(int id:columns[j].route.customerSequence){work.check();local.push_back(session.data()->index.at(id));}
                     for(std::size_t i=0;i<definitions.size();++i) {
                         work.check();for(auto unused:local){(void)unused;work.check();}
-                        lhs[i]+=static_cast<long double>(weight)*cutCoefficient(definitions[i],local);
+                        lhs[i]+=static_cast<long double>(weight)*cutCoefficient(definitions[i],local,columns[j].route.startKey);
                     }
                 }
                 CutActivityState observed;observed.cuts=lp.cuts;observed.stamp=lp.stamp;
@@ -335,7 +365,7 @@ namespace RouteOpt::Application::DVRP {
                     if(std::abs(lp.duals->cutDuals.at(c.id))<=m.dualTolerance && slack>m.slackTolerance) {
                         if(old.cuts)for(const auto& before:old.cuts->definitions)if(before.id==c.id) {
                             if(before.family==c.family && before.customers==c.customers && before.memory==c.memory &&
-                                before.memoryMode==c.memoryMode && before.arcMemory==c.arcMemory &&
+                                before.memoryMode==c.memoryMode && before.arcMemory==c.arcMemory && before.byStart==c.byStart &&
                                 before.rhs==c.rhs && before.numerator==c.numerator && before.denominator==c.denominator &&
                                 before.multipliers==c.multipliers && old.inactiveClosures.contains(c.id))age=old.inactiveClosures.at(c.id);
                             break;
@@ -415,6 +445,41 @@ namespace RouteOpt::Application::DVRP {
         history.push_back(std::move(support));
         if(history.size()>20)history.pop_front(); // SOL_KEEPER_LIMIT
     }
+    // C uses the actual pool at the first separation opportunity, not the
+    // combined LP support. Empty returns have length zero. A start without
+    // columns has no evidence for an automatic upgrade to arc memory.
+    std::map<int,Cuts::LmMemoryMode> initialStartModes(const StageProblem& stage,std::span<const RmpColumn> columns,
+        const Cuts::LmSrcSeparationOptions& options,bool root,BidirectionalSplitResource axis,const CutState* inherited) {
+        using Mode=Cuts::LmMemoryMode;
+        if(!options.perStart || stage.externalStarts.empty())return {};
+        struct Length { double sum{}; std::size_t count{}; };
+        std::map<int,Length> lengths;
+        lengths.try_emplace(stage.originStart.startKey);
+        for(const auto& start:stage.externalStarts)lengths.try_emplace(start.startKey);
+        for(const auto& column:columns) {
+            auto& value=lengths.at(column.route.startKey);
+            value.sum+=double(column.route.customerSequence.size());
+            ++value.count;
+        }
+        std::map<int,Mode> modes;
+        for(const auto& [key,value]:lengths) {
+            const double mean=value.count?value.sum/double(value.count):0.;
+            modes.emplace(key,startInArcMemory(options.memoryMode,root,mean,axis)?Mode::Arc:Mode::Node);
+        }
+        // A child must adopt the exact inherited transitions. Do not reinterpret
+        // the parent's rows using a new mean length from the child's columns.
+        bool seen=false;
+        if(inherited)for(const auto& c:inherited->definitions)if(c.family==Cuts::CutFamily::LmSrc) {
+            require(c.byStart.size()==modes.size(),"inherited lm-SRC scope differs from node");
+            for(auto& [key,mode]:modes) {
+                const auto current=c.byStart.at(key).memoryMode;
+                require(!seen || current==mode,"inconsistent inherited lm-SRC start modes");
+                mode=current;
+            }
+            seen=true;
+        }
+        return modes;
+    }
     bool startInArcMemory(Cuts::LmMemoryMode mode,bool root,double mean,BidirectionalSplitResource axis) {
         // RouteOpt VRPTW templates benchmarks_tw_{capmain,single}: NODE_MEMORY_ROUTE_LENGTH.
         const double threshold=axis==BidirectionalSplitResource::Capacity?8.:30.;
@@ -438,9 +503,13 @@ namespace RouteOpt::Application::DVRP {
             } else require(result.snapshot && result.snapshot->bound,"missing cut-round pricing reference");
             if(!state.initialized) {
                 state.initialized=true;state.rank1Phase=!result.rootNode;
-                state.arcMemory=startInArcMemory(input.lm.memoryMode,result.rootNode,session.averageRouteLength(),axis);
-                if(lp.cuts)for(const auto& c:lp.cuts->definitions)
-                    state.arcMemory|=c.family==Cuts::CutFamily::LmSrc && c.memoryMode==Cuts::LmMemoryMode::Arc;
+                state.startModes=initialStartModes(session.data()->stage,columns,input.lm,result.rootNode,axis,lp.cuts.get());
+                if(!state.startModes.empty())state.refreshArcPhase();
+                else {
+                    state.arcMemory=startInArcMemory(input.lm.memoryMode,result.rootNode,session.averageRouteLength(),axis);
+                    if(lp.cuts)for(const auto& c:lp.cuts->definitions)
+                        state.arcMemory|=c.family==Cuts::CutFamily::LmSrc && c.memoryMode==Cuts::LmMemoryMode::Arc;
+                }
             }
             const auto o=effectiveCutOptions(input,result);
             stats.rootScheduleUsed=false;
@@ -489,8 +558,9 @@ namespace RouteOpt::Application::DVRP {
                             accept(std::move(batch),[&](const auto& b,std::size_t* used){return session.withSeparatedRccCuts(b,lp,columns,budget(),used);});
                         } else {
                             record.averageRouteLength=session.averageRouteLength();
-                            record.separationMemory=o.lm.memoryMode;
-                            if(history && result.rootNode && !state.arcMemory)
+                            if(state.startModes.empty())record.separationMemory=o.lm.memoryMode;
+                            else record.separationByStart=state.startModes;
+                            if(history && (result.rootNode || !state.startModes.empty()) && !state.arcMemory)
                                 rememberRank1Support(*history,lp,columns);
                             auto batch=separateLmSrcCuts(session.data(),lp,columns,o.lm,budget());
                             accept(std::move(batch),[&](const auto& b,std::size_t* used){return session.withSeparatedLmSrcCuts(b,lp,columns,budget(),used);});
@@ -518,7 +588,8 @@ namespace RouteOpt::Application::DVRP {
                         // sibling-family update with the source batch's old row.
                         const Cuts::CutDefinition* source=nullptr;
                         if(lp.cuts)for(const auto& v:lp.cuts->definitions)if(v.id==c.id){source=&v;break;}
-                        const bool changed=!source || c.memory!=source->memory || c.arcMemory!=source->arcMemory || c.memoryMode!=source->memoryMode;
+                        const bool changed=!source || c.memory!=source->memory || c.arcMemory!=source->arcMemory || c.memoryMode!=source->memoryMode ||
+                            c.byStart!=source->byStart;
                         if(!changed)continue;
                         if(old==next->definitions.end()) {next->definitions.push_back(c);(c.family==Cuts::CutFamily::Rcc?stats.newRcc:stats.newLm)++;}
                         else {*old=c;++stats.memoryUpdates;}
@@ -614,10 +685,12 @@ namespace RouteOpt::Application::DVRP {
                         std::size_t preparation=0;
                         bool hasArc=options.memoryMode==Cuts::LmMemoryMode::Arc;
                         if(lp.cuts)for(const auto& c:lp.cuts->definitions)hasArc|=c.memoryMode==Cuts::LmMemoryMode::Arc;
+                        const std::size_t startCount=options.perStart?1+session.data()->stage.externalStarts.size():1;
+                        if(startCount>1)hasArc=true;
                         try{record.commitReserve=estimateLmCommitWork(lp,columns,options.maxUpdates,
                             hasArc?std::max(options.maxArcMemory,std::min(options.maxMemory,std::size_t(session.data()->n()))):
                                 std::min(options.maxMemory,std::size_t(session.data()->n())),planning,&preparation,
-                                options.maxStatesPerCustomer?std::size_t(session.data()->n()):0);}
+                                options.maxStatesPerCustomer?std::size_t(session.data()->n()):0,startCount);}
                         catch(...){record.planningWork=planning.used;stats.work+=planning.used;throw;}
                         record.planningWork=planning.used;stats.work+=planning.used;
                         if(o.lm.maxBaseSize>3 && session.data()->n()>=4) {
@@ -652,7 +725,7 @@ namespace RouteOpt::Application::DVRP {
                         const Cuts::CutDefinition* old=nullptr;
                         if(lp.cuts)for(const auto& v:lp.cuts->definitions)if(v.id==c.id){old=&v;break;}
                         if(!old){if(c.family==Cuts::CutFamily::Rcc)++stats.newRcc;else ++stats.newLm;}
-                        else if(c.memory!=old->memory || c.arcMemory!=old->arcMemory)++stats.memoryUpdates;
+                        else if(c.memory!=old->memory || c.arcMemory!=old->arcMemory || c.byStart!=old->byStart)++stats.memoryUpdates;
                     }
                     return next;
                 }

@@ -240,6 +240,7 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
             add(cs.newRcc,ns.newRcc);add(cs.newLm,ns.newLm);add(cs.memoryUpdates,ns.memoryUpdates);add(cs.inherited,ns.inherited);
             add(cs.managementObservations,ns.managementObservations);add(cs.managementWork,ns.managementWork);
             add(cs.managementQuotaHits,ns.managementQuotaHits);add(cs.managementCandidates,ns.managementCandidates);
+            add(cs.unionChecks,ns.unionChecks);add(cs.unionKept,ns.unionKept);
             add(cs.retirementPasses,ns.retirementPasses);add(cs.retiredRcc,ns.retiredRcc);add(cs.retiredLm,ns.retiredLm);
             add(cs.arcConversions,ns.arcConversions);add(cs.roundRollbacks,ns.roundRollbacks);
             cs.managementSeconds+=ns.managementSeconds;

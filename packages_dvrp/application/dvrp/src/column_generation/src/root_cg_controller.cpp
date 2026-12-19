@@ -658,21 +658,31 @@ namespace RouteOpt::Application::DVRP {
             std::shared_ptr<const NgState> cutCheckpointNg;
             std::shared_ptr<const CutState> cutCheckpointCuts;
             CutActivityState cutCheckpointActivity;
+            std::map<int,Cuts::LmMemoryMode> checkpointModes;
             bool cutRepricing=false,cutConverted=false,branchGainRecorded=false,cutAwaitingValidation=false;
             double cutCheckpointObjective{};
             double cutPricingLimit=std::numeric_limits<double>::infinity();
             NodeCgDetail::Rank1SupportHistory cutSupportHistory;
-            auto recoverCutRound=[&](RootCgIteration& log,bool forceRollback=false) {
+            // Directional limits are trials, never fresh stage deadlines. Each
+            // successful conversion removes only its own trial until the next batch.
+            std::map<int,double> cutStartLimits;
+            auto recoverCutRound=[&](RootCgIteration& log,bool forceRollback=false,
+                                     std::optional<int> timedOutStart=std::nullopt) {
                 if(!o.cuts.routeoptSchedule || !cutRepricing)return false;
                 remaining();
-                const bool hasNodeMemory=result.cuts && std::any_of(result.cuts->definitions.begin(),result.cuts->definitions.end(),
-                    [](const auto& c){return c.family==Cuts::CutFamily::LmSrc && c.memoryMode==Cuts::LmMemoryMode::Node;});
-                if(hasNodeMemory && !cutConverted && !forceRollback) {
+                auto& modes=result.cutLoop.startModes;
+                const bool independent=!modes.empty();
+                const bool eligible=independent
+                    ? timedOutStart && cutStartLimits.contains(*timedOutStart) &&
+                        modes.at(*timedOutStart)==Cuts::LmMemoryMode::Node
+                    : !cutConverted && result.cuts && std::any_of(result.cuts->definitions.begin(),result.cuts->definitions.end(),
+                        [](const auto& c){return c.family==Cuts::CutFamily::LmSrc && c.memoryMode==Cuts::LmMemoryMode::Node;});
+                if(eligible && !forceRollback) {
                     Cuts::SeparationBudget budget;
                     budget.deadline=Clock::now()+std::chrono::duration_cast<Clock::duration>(std::chrono::duration<double>(std::min(remaining(),1e8)));
                     budget.maxWork=std::numeric_limits<std::size_t>::max()/8;
                     std::shared_ptr<const CutState> converted;
-                    try { converted=convertLmSrcHistoryToArc(result.data,result.cuts,cutSupportHistory,budget); }
+                    try { converted=convertLmSrcHistoryToArc(result.data,result.cuts,cutSupportHistory,budget,timedOutStart); }
                     catch(const Cuts::SeparationStop& stop) {
                         if(stop.status==Cuts::SeparationStatus::TimeLimit)
                             throw Stop{RootCgStatus::TimeLimit,"cut memory conversion deadline"};
@@ -681,11 +691,19 @@ namespace RouteOpt::Application::DVRP {
                     if(converted!=result.cuts) {
                         NodeCgDetail::followCutBatch(result,result.cuts,converted,true);
                         auto keep=allRoutes();result.cuts=converted;ro.cuts=converted;
-                        result.cutLoop.arcMemory=true;result.cutLoop.tailCounter=0;result.cutLoop.maxRepricingSeconds=0;
-                        cutConverted=true;cutPricingLimit=std::numeric_limits<double>::infinity();
+                        if(independent) {
+                            modes.at(*timedOutStart)=Cuts::LmMemoryMode::Arc;
+                            result.cutLoop.refreshArcPhase();
+                            cutStartLimits.erase(*timedOutStart);
+                        } else {
+                            result.cutLoop.arcMemory=true;
+                            cutConverted=true;cutPricingLimit=std::numeric_limits<double>::infinity();
+                        }
+                        result.cutLoop.tailCounter=0;result.cutLoop.maxRepricingSeconds=0;
                         ++result.cutStatistics.arcConversions;
                         workReason=RootPricingWork::CutArc;
                         log.action="convert node cut memory to arc memory; retry current cut round";
+                        if(independent)log.action+=" start="+std::to_string(*timedOutStart);
                         rebuild(keep,log);return true;
                     }
                     // No partial conversion: restore the last certified domain.
@@ -694,6 +712,10 @@ namespace RouteOpt::Application::DVRP {
                 NodeCgDetail::followCutBatch(result,result.cuts,nullptr);
                 model=std::move(cutCheckpoint);
                 result.ng=cutCheckpointNg;result.cuts=cutCheckpointCuts;result.cutActivity=cutCheckpointActivity;
+                if(!checkpointModes.empty()) {
+                    result.cutLoop.startModes=checkpointModes;
+                    result.cutLoop.refreshArcPhase();
+                }
                 ro.ng=result.ng;ro.cuts=result.cuts;
                 result.snapshot.reset();result.inheritableRoutes.clear();result.status=RootCgStatus::Error;
                 pricing.bindNg(result.ng);pricing.bindCuts(result.cuts);
@@ -703,6 +725,7 @@ namespace RouteOpt::Application::DVRP {
                 ++result.cutStatistics.roundRollbacks;cutRepricing=false;
                 cutAwaitingValidation=false;
                 cutPricingLimit=std::numeric_limits<double>::infinity();
+                cutStartLimits.clear();
                 box={};box.initialized=true;resetLevel();level=PricingLevel::Exact;
                 workReason=RootPricingWork::CutRollback;
                 log.action="rollback difficult cut round; reoptimize and certify restored domain";
@@ -718,14 +741,21 @@ namespace RouteOpt::Application::DVRP {
                     inspectedClosedRows=false;
                     cutCheckpoint=model->checkpoint();cutCheckpointNg=result.ng;
                     cutCheckpointCuts=result.cuts;cutCheckpointActivity=result.cutActivity;
+                    checkpointModes=result.cutLoop.startModes;
                     cutCheckpointObjective=*lp.objective;cutAwaitingValidation=true;
                     cutRepricing=true;cutConverted=false;
-                    const bool nodeMemory=std::any_of(next->definitions.begin(),next->definitions.end(),
-                        [](const auto& c){return c.family==Cuts::CutFamily::LmSrc && c.memoryMode==Cuts::LmMemoryMode::Node;});
+                    const bool nodeMemory=result.cutLoop.startModes.empty()
+                        ? std::any_of(next->definitions.begin(),next->definitions.end(),
+                            [](const auto& c){return c.family==Cuts::CutFamily::LmSrc && c.memoryMode==Cuts::LmMemoryMode::Node;})
+                        : !result.cutLoop.arcMemory;
                     const bool hasLm=std::any_of(next->definitions.begin(),next->definitions.end(),
                         [](const auto& c){return c.family==Cuts::CutFamily::LmSrc;});
                     cutPricingLimit=!hasLm?std::numeric_limits<double>::infinity():
                         (nodeMemory && result.rootNode?o.cuts.nodeMemoryPricingSeconds:o.cuts.arcMemoryPricingSeconds);
+                    cutStartLimits.clear();
+                    if(hasLm)for(const auto& [key,memory]:result.cutLoop.startModes)
+                        cutStartLimits.emplace(key,memory==Cuts::LmMemoryMode::Node && result.rootNode
+                            ?o.cuts.nodeMemoryPricingSeconds:o.cuts.arcMemoryPricingSeconds);
                 }
                 auto keep=allRoutes();
                 // RouteOpt separates RCC as well in the Rank-1 phase. Ordinary
@@ -890,7 +920,7 @@ namespace RouteOpt::Application::DVRP {
                         for(std::size_t i=0;i<lp.lambda.size();++i)if(lp.lambda[i]!=0) {
                             remaining();std::vector<int> local;
                             for(int id:rmp.columns()[i].route.customerSequence)local.push_back(result.data->index.at(id));
-                            lhs+=static_cast<long double>(lp.lambda[i])*cutCoefficient(cut,local);
+                            lhs+=static_cast<long double>(lp.lambda[i])*cutCoefficient(cut,local,rmp.columns()[i].route.startKey);
                         }
                         if(cut.rhs-lhs>TOLERANCE)slack.push_back(cut.id);
                     }
@@ -1029,11 +1059,13 @@ namespace RouteOpt::Application::DVRP {
                 // Mixing is part of the same node deadline, never a fresh budget.
                 po.timeLimitSeconds=std::min(po.timeLimitSeconds,remaining());
                 po.cutDirectionSeconds.reset();
+                po.cutDirectionByStart.clear();
                 if(level==PricingLevel::Exact && cutRepricing && std::isfinite(cutPricingLimit)) {
                     if(o.routeoptSchedule && po.direction==PricingDirection::Bidirectional &&
-                       po.backend==PricingBackend::BucketGraph)
-                        po.cutDirectionSeconds=cutPricingLimit;
-                    else po.timeLimitSeconds=std::min(po.timeLimitSeconds,cutPricingLimit);
+                       po.backend==PricingBackend::BucketGraph) {
+                        if(result.cutLoop.startModes.empty())po.cutDirectionSeconds=cutPricingLimit;
+                        else po.cutDirectionByStart=cutStartLimits;
+                    } else po.timeLimitSeconds=std::min(po.timeLimitSeconds,cutPricingLimit);
                 }
                 if(ngProgress.saved)po.timeLimitSeconds=std::min(po.timeLimitSeconds,std::max(0.,ngProgress.trialDeadline-elapsed()));
                 log.pricingTimeLimit=po.timeLimitSeconds;
@@ -1049,7 +1081,7 @@ namespace RouteOpt::Application::DVRP {
                 if(p.status==PricingStatus::TimeLimit && ngProgress.saved) {
                     rollbackNg(log);continue;
                 }
-                if(p.status==PricingStatus::TimeLimit && recoverCutRound(log,false))continue;
+                if(p.status==PricingStatus::TimeLimit && recoverCutRound(log,false,p.cutTimedOutStart))continue;
                 if(level!=PricingLevel::Exact && (p.status==PricingStatus::HeuristicFinished||p.status==PricingStatus::HeuristicLimit)) {
                     log.heuristicCandidates=p.candidates.size();
                     std::vector<PricedRoute> rescored;
@@ -1313,6 +1345,10 @@ namespace RouteOpt::Application::DVRP {
                         for(std::size_t i=0;i<result.cuts->definitions.size();++i) {
                             const auto& a=result.cuts->definitions[i];const auto& b=reduced->definitions.at(i);
                             removed+=a.memory.size()-b.memory.size()+a.arcMemory.size()-b.arcMemory.size();
+                            for(const auto& [key,prior]:a.byStart) {
+                                const auto& after=b.byStart.at(key);
+                                removed+=prior.memory.size()-after.memory.size()+prior.arcMemory.size()-after.arcMemory.size();
+                            }
                         }
                         workReason=RootPricingWork::CutShrink;
                         log.action="shrink cut memory and rebuild Phase-I";log.elapsedSeconds=elapsed();remaining();
@@ -1348,7 +1384,13 @@ namespace RouteOpt::Application::DVRP {
         if(result.cuts){result.cutStatistics.active=std::max(result.cutStatistics.active,result.cuts->definitions.size());
             for(const auto& c:result.cuts->definitions){
                 result.cutStatistics.maxMemory=std::max(result.cutStatistics.maxMemory,c.memory.size());
-                result.cutStatistics.maxArcMemory=std::max(result.cutStatistics.maxArcMemory,c.arcMemory.size());}}
+                result.cutStatistics.maxArcMemory=std::max(result.cutStatistics.maxArcMemory,c.arcMemory.size());
+                for(const auto& [key,m]:c.byStart) {
+                    result.cutStatistics.maxMemory=std::max(result.cutStatistics.maxMemory,m.memory.size());
+                    result.cutStatistics.maxArcMemory=std::max(result.cutStatistics.maxArcMemory,m.arcMemory.size());
+                }
+            }
+        }
         if (std::isfinite(o.timeLimitSeconds) && o.timeLimitSeconds>=0 && result.seconds>=o.timeLimitSeconds
             && (result.status==RootCgStatus::LpConverged || result.status==RootCgStatus::LpInfeasible)) {
             result.status=RootCgStatus::TimeLimit; result.message="root time budget exhausted during result finalization";

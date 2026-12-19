@@ -65,7 +65,7 @@ bool allowed(std::string_view key) {
         "max-labels","batch-size","exact-batch-size","bucket-count","ng","ng-size","cuts","cut-scope",
         "cut-rounds","cut-work","cut-updates","lm-quota","cut-management","cut-schedule","domain-updates",
         "stabilization","softbox","resource-mode","column-lifecycle","pool-mip","safe-arcs","branch-testing","lp-reuse","enumeration","ng-adaptive","bidirectional-heuristics",
-        "lm-memory","shrink-memory","early-supply","early-batch","heuristic-pricing","heuristic-restart",
+        "lm-scope","lm-retirement","lm-memory","shrink-memory","early-supply","early-batch","heuristic-pricing","heuristic-restart",
         "inherit-routes","cache-buckets","share-backward","join-bounds","visit-dominance","split-resource","node-seconds","lp-seconds","pricing-seconds","search-cutoff","root-cuts",
         "root-cut-rounds","root-cut-updates","root-cut-work","root-lm-quota","root-lm-states","root-repricing-seconds"};
     return std::find(std::begin(keys),std::end(keys),key)!=std::end(keys);
@@ -244,6 +244,14 @@ void applySolverOption(SolverProfile& profile,std::string_view key,std::string_v
         cg.lpReuse=LpReuseOptions{};
         cg.lpReuse.enabled=value!="off";
         if(value=="basis")cg.lpReuse.cloneParentModel=cg.lpReuse.cleanColumns=false;
+    } else if(key=="lm-scope") {
+        if(value=="shared")cg.cuts.lm.perStart=false;
+        else if(value=="per-start")cg.cuts.lm.perStart=true;
+        else invalid(key,"must be shared or per-start");
+    } else if(key=="lm-retirement") {
+        if(value=="dual")cg.cuts.management.recheckLmUnion=false;
+        else if(value=="union")cg.cuts.management.recheckLmUnion=true;
+        else invalid(key,"must be dual or union");
     } else if(key=="lm-memory") {
         if(value=="node")cg.cuts.lm.memoryMode=Cuts::LmMemoryMode::Node;
         else if(value=="arc")cg.cuts.lm.memoryMode=Cuts::LmMemoryMode::Arc;
@@ -272,6 +280,15 @@ void validateSolverProfile(const SolverProfile& profile) {
     if(std::string_view(pricingName(p.backend))=="invalid")invalid("pricing","must be plain or bucket");
     if(p.direction!=PricingDirection::Forward && p.direction!=PricingDirection::Bidirectional)
         invalid("pricing-direction","must be forward or bidirectional");
+    if(cg.cuts.lm.perStart && (!cg.routeoptSchedule || !cg.cuts.routeoptSchedule ||
+       p.direction!=PricingDirection::Bidirectional || p.backend!=PricingBackend::BucketGraph))
+        invalid("lm-scope","per-start requires aligned, RouteOpt cut scheduling and bidirectional bucket pricing");
+    if(cg.cuts.management.recheckLmUnion) {
+        if(!cg.cuts.lm.perStart)invalid("lm-retirement","union requires --lm-scope per-start");
+        if(!cg.cuts.management.enabled)invalid("lm-retirement","union requires --cut-management on");
+        if(cg.cuts.mode!=CutMode::LmSrc && cg.cuts.mode!=CutMode::Both)
+            invalid("lm-retirement","union requires --cuts lm or both");
+    }
     for(double t:{o.timeLimitSeconds,cg.timeLimitSeconds,cg.rmp.timeLimitSeconds,p.timeLimitSeconds})
         if(!std::isfinite(t) || t<0)invalid("stage-seconds","and component times must be finite nonnegative numbers");
     if(o.searchCutoff && (!std::isfinite(*o.searchCutoff) || *o.searchCutoff<0))
@@ -428,6 +445,8 @@ std::string solverOptionFields(const BpOptions& o) {
         << " lm_base_size=" << c.cuts.lm.maxBaseSize << " lm_optimize_memory=" << truth(c.cuts.lm.optimizeMemory)
         << " lm_states_per_customer=" << c.cuts.lm.maxStatesPerCustomer
         << " lm_balanced=" << truth(c.cuts.lm.balancedSelection) << " lm_memory=" << static_cast<int>(c.cuts.lm.memoryMode)
+        << (c.cuts.lm.perStart?" lm_scope=per-start":"") // Keep the frozen shared options ID.
+        << (c.cuts.management.recheckLmUnion?" lm_retirement=union":"") // Dual-only profiles retain their IDs.
         << " lm_arc_memory_limit=" << c.cuts.lm.maxArcMemory << " lm_shrink=" << truth(c.cuts.lm.shrinkMemory)
         << " lm_violation_tolerance=" << c.cuts.lm.violationTolerance << " lm_support_tolerance=" << c.cuts.lm.supportTolerance
         << " lp_cleanup_min_columns=" << c.lpReuse.cleanupMinColumns << " lp_cleanup_every=" << c.lpReuse.cleanupEvery
@@ -466,6 +485,8 @@ void writeEffectiveSolverProfile(std::ostream& out,const SolverProfile& profile,
     text<<"CONFIG schema=1 profile="<<std::quoted(profile.name)<<" profile_revision="<<(profile.name=="aligned"?10:1)
         <<" profile_status="<<(profile.name=="aligned"?"candidate":"frozen-defaults")
         <<" solver="<<std::quoted(std::string(backend))<<" options_id="<<solverOptionsId(profile.options)
+        << (profile.options.nodeCg.cuts.lm.perStart?"":" lm_scope=shared")
+        << (profile.options.nodeCg.cuts.management.recheckLmUnion?"":" lm_retirement=dual")
         <<' '<<solverOptionFields(profile.options)<<'\n';
     out<<text.str();
 }
@@ -605,7 +626,10 @@ void writeProgress(std::ostream& out,const BpResult& result) {
                     if(c.family==Cuts::CutFamily::Rcc)++rcc;
                     if(c.family==Cuts::CutFamily::LmSrc) {
                         ++lm;
-                        if(c.memoryMode==Cuts::LmMemoryMode::Arc)++arc;
+                        if(c.memoryMode==Cuts::LmMemoryMode::Arc ||
+                           std::any_of(c.byStart.begin(),c.byStart.end(),[](const auto& e){
+                               return e.second.memoryMode==Cuts::LmMemoryMode::Arc;
+                           }))++arc; // Count a mixed row once, never once per vehicle.
                     }
                 }
                 out<<" priced_rcc="<<rcc<<" priced_lm="<<lm<<" priced_arc_lm="<<arc;
@@ -712,6 +736,7 @@ void writeSolverMetrics(std::ostream& out,const BpResult& result) {
         <<" cut_calls="<<result.cutStatistics.calls<<" cut_rounds="<<result.cutStatistics.rounds
         <<" cut_rcc="<<result.cutStatistics.newRcc<<" cut_lm="<<result.cutStatistics.newLm
         <<" cut_retired_rcc="<<result.cutStatistics.retiredRcc<<" cut_retired_lm="<<result.cutStatistics.retiredLm
+        <<" cut_union_checks="<<result.cutStatistics.unionChecks<<" cut_union_kept="<<result.cutStatistics.unionKept
         <<" cut_arc_conversions="<<result.cutStatistics.arcConversions<<" cut_round_rollbacks="<<result.cutStatistics.roundRollbacks
         <<" first_incumbent_seconds="<<optionalNumber(result.firstIncumbentSeconds)
         <<" lower_bound="<<optionalNumber(result.lowerBound)<<" upper_bound="<<optionalNumber(result.upperBound)
@@ -735,7 +760,17 @@ void writeSolverMetrics(std::ostream& out,const BpResult& result) {
                 <<" baseline_reset="<<int(r.resetBaseline)<<" rolled_back="<<int(r.rolledBack)
                 <<" active_rcc_before="<<r.activeRccBefore<<" active_lm_before="<<r.activeLmBefore
                 <<" mean_route_length="<<optionalNumber(r.averageRouteLength)
-                <<" separation_memory="<<(!r.separationMemory?"NA":*r.separationMemory==Cuts::LmMemoryMode::Arc?"arc":"node")
+                <<" separation_memory="<<(!r.separationByStart.empty()?"per-start":
+                    !r.separationMemory?"NA":*r.separationMemory==Cuts::LmMemoryMode::Arc?"arc":"node");
+            if(!r.separationByStart.empty()) {
+                text<<" lm_start_modes=";
+                bool first=true;
+                for(const auto& [key,mode]:r.separationByStart) {
+                    text<<(first?"":",")<<key<<':'<<(mode==Cuts::LmMemoryMode::Node?"node":"arc");
+                    first=false;
+                }
+            }
+            text
                 <<" candidates="<<r.candidateCount<<" work="<<r.work<<" seconds="<<r.seconds
                 <<" discovery_work="<<r.discoveryWork<<" commit_work="<<r.commitWork
                 <<" discovery_seconds="<<r.discovery.seconds<<" nonzero_columns="<<r.discovery.nonzeroColumns

@@ -174,6 +174,69 @@ void observations() {
     disabled=options;disabled.management.maxRemovalsPerNode=1;off=closed(session,cuts,6,first.cutActivity);
     next=observe(session,off,disabled);check(next && next->definitions.size()==2,"removal cap not enforced");
 }
+void unionRetirement() {
+    auto s=sample();s.customers.clear();
+    for(int id:{3,5,8,11,13})s.customers.push_back({id,{0,0},1,0,90,0});
+    s.externalStarts={{42,StartKind::External,99,{0,0},10,3},{77,StartKind::External,88,{0,0},10,3}};
+    StageSolveSession session(s);
+    Cuts::LmSrcSpec keep,drop;keep.customers={3,5,8};drop.customers={5,11,13};
+    for(int k:{0,42,77}) {
+        keep.byStart[k].memory=keep.customers;
+        drop.byStart[k].memory=drop.customers;
+    }
+    keep.byStart[0].memory.push_back(11);
+    drop.byStart[42].memory.insert(drop.byStart[42].memory.begin(),3);
+    const auto cuts=session.withLmSrcCuts({keep,drop});
+    const auto& first=cuts->definitions.at(0);
+    // Seed an actual closed zero-cost model. Pick a particular alternate optimum:
+    // each customer and each external start appears twice at weight 1/2.
+    const std::vector<StageRoute> support{{0,{3,8}},{0,{11,13}},{42,{3,11,5}},{42,{}},{77,{5,8,13}},{77,{}}};
+    std::vector<RmpColumn> seeds;
+    for(const auto& route:support)seeds.push_back({seeds.size(),route});
+    seeds.push_back({seeds.size(),{0,{5,13}}}); // Zero weight, nonzero coefficient on the second row.
+    NodeState node{{0,BranchStrategy::StartDirectedArc,{}}};node.cuts=cuts;node.seedRoutes=session.remember(seeds);
+    auto base=DVRP_NodeSolver{}.solve(session,node,RootCgOptions(PricingBackend::PlainLabeling));
+    check(base.status==RootCgStatus::LpConverged && base.snapshot && base.snapshot->bound,base.message);
+    auto& lp=base.snapshot->lp;close(*lp.objective,0);
+    std::fill(lp.lambda.begin(),lp.lambda.end(),0.);
+    for(const auto& route:support) {
+        const auto& columns=base.snapshot->columns;
+        const auto it=std::find_if(columns.begin(),columns.end(),[&](const auto& col){
+            return col.route.startKey==route.startKey && col.route.customerSequence==route.customerSequence;
+        });
+        check(it!=columns.end(),"missing union-retirement seed");
+        lp.lambda.at(it->id)=.5;
+    }
+    // Current LHS = 1 for both cuts. Full memory yields 1.5 on both.
+    // Union recovers 3-11-5 for the first only: no start remembers 8 on 5-8-13 for the second.
+    for(const auto& c:cuts->definitions) {
+        close(lp.duals->cutDuals.at(c.id),0);
+        double lhs=0;
+        for(const auto& r:support)lhs+=.5*oracleCut(r,*cuts,c.forStart(r.startKey));
+        close(lhs,1);
+    }
+    auto o=management();o.routeoptSchedule=true;o.management.enabled=true;o.lm.perStart=true;
+    base.cutLoop.rank1Phase=true;
+    auto legacy=base;auto removed=observe(session,legacy,o);
+    check(removed && removed->definitions.empty() && !legacy.cutStatistics.unionChecks,"legacy cleanup changed");
+    o.management.recheckLmUnion=true;
+    auto active=base;auto proposal=observe(session,active,o);
+    check(proposal && proposal->definitions.size()==1 && proposal->definitions.front().id==first.id &&
+          proposal->definitions.front().byStart==first.byStart && active.cutStatistics.unionChecks==2 &&
+          active.cutStatistics.unionKept==1,"union check must retain only the violated row without merging its memories");
+    auto stopped=base;stopped.cutLoop.stopped=true;
+    removed=observe(session,stopped,o);
+    check(removed && removed->definitions.empty() && !stopped.cutStatistics.unionChecks,"stopped loop protected cuts");
+    // The aligned budget is max()/8. Interrupt just before publication.
+    auto limited=base;
+    limited.cutStatistics.work=std::numeric_limits<std::size_t>::max()/8-active.cutStatistics.managementWork+1;
+    check(!observe(session,limited,o) && limited.cutStatistics.softStops==1 &&
+          !limited.cutStatistics.managementObservations && limited.cuts==cuts && cuts->definitions.size()==2,
+          "interrupted union inspection published a partial decision");
+    StageSolveSession single(slackStage());auto one=closed(single,fixtureCuts(single));
+    removed=observe(single,one,o);
+    check(removed && removed->definitions.empty() && !one.cutStatistics.unionChecks,"single-start cleanup changed");
+}
 void isolation() {
     StageSolveSession session(slackStage());auto cuts=session.withLmSrcCuts({{{3,5,8},{3,5,8}}});
     auto options=management();options.mode=CutMode::LmSrc;options.lm.maxActiveCuts=1;
@@ -328,6 +391,7 @@ int main(int argc,char** argv) {
     try {
         check(argc==2,"case required");const std::string name=argv[1];
         if(name=="removal")removal();else if(name=="observations")observations();
+        else if(name=="union_retirement")unionRetirement();
         else if(name=="isolation")isolation();else if(name=="integration")integration();
         else if(name=="limits")limits();else if(name=="root_profile")rootProfile();else throw std::runtime_error("unknown case");
         std::cout<<"PASS "<<name<<'\n';return 0;

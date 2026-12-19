@@ -632,7 +632,7 @@ namespace RouteOpt::Application::DVRP {
             if(p.options.cuts)for(const auto& v:p.options.cuts->definitions)if(v.id==c.id){old=&v;break;}
             if(!old || old->family!=c.family || old->customers!=c.customers || old->multipliers!=c.multipliers ||
                 old->numerator!=c.numerator || old->denominator!=c.denominator || old->memoryMode!=c.memoryMode ||
-                old->memory!=c.memory || old->arcMemory!=c.arcMemory) {
+                old->memory!=c.memory || old->arcMemory!=c.arcMemory || old->byStart!=c.byStart) {
                 changed.definitions.push_back(c);changedIds.insert(c.id);
             }
         }

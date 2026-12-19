@@ -42,6 +42,48 @@ void values() {
     c.customers={1};c.rhs=0;seq.clear();visit(6);
     std::cout<<"segmented_checks="<<count<<'\n';
 }
+void memoryUnion() {
+    using Mode=Cuts::LmMemoryMode;
+    Cuts::CutDefinition c{1,Cuts::CutFamily::LmSrc,{1,2,3},1};
+    c.byStart[0]={Mode::Node,{1,2,3,4},{}};
+    c.byStart[19]={Mode::Node,{1,2,3,5},{}};
+    std::vector<int> bridge{1,4,5,2},missing{1,6,2},direct{},one{1},two{2};
+    std::vector<Cuts::CutColumnView> cols{{bridge,.5,19},{missing,.5,0},{direct,1.,19},{one,1.,0},{two,1.,19}};
+    Cuts::SeparationWork w;
+    auto before=c.byStart;
+    check(Rank1Cuts::unionLhs(c,cols,w)==.5L && c.byStart==before,"node union or route reset");
+    check(!Rank1Cuts::coefficient(c,bridge,0) && !Rank1Cuts::coefficient(c,bridge,19),"union leaked into regular memory");
+    cols.push_back({bridge,-1e-10,0});
+    check(std::abs(Rank1Cuts::unionLhs(c,cols,w)-(.5L-1e-10L))<1e-15L,"signed LP terms lost");
+    c.byStart[0]={Mode::Arc,{},{{1,4},{4,5}}};
+    c.byStart[19]={Mode::Arc,{},{{2,5},{3,6}}};
+    cols.resize(2);
+    check(Rank1Cuts::unionLhs(c,cols,w)==.5L,"undirected arc union or spurious endpoint clique");
+
+    // Mixed: the node clique can bridge 1-4; explicit arcs bridge 4-5 and 5-2.
+    c.customers={1,2,3,6};c.multipliers={2,1,1,1};c.denominator=3;
+    c.byStart[0]={Mode::Node,{1,2,3,4,6},{}};
+    c.byStart[19]={Mode::Arc,{},{{2,5},{4,5}}};
+    Rank1Cuts::validate(c,6);
+    std::vector<int> seq;
+    std::function<void(int)> visit=[&](int depth){
+        int total=0,run=0,previous=0;
+        for(int i:seq) {
+            const bool inside=previous!=5 && i!=5;
+            const bool linked=(previous==5 && (i==2 || i==4)) || (i==5 && (previous==2 || previous==4));
+            if(!inside && !linked){total+=run/3;run=0;}
+            run+=i==1?2:(i==2 || i==3 || i==6);
+            previous=i;
+        }
+        const Cuts::CutColumnView view{seq,1.,19};
+        check(Rank1Cuts::unionLhs(c,{&view,1},w)==total+run/3,"mixed union weighted segment mismatch");
+        if(depth)for(int i=1;i<=6;++i){seq.push_back(i);visit(depth-1);seq.pop_back();}
+    };
+    visit(5);
+    w.budget.maxWork=w.used;before=c.byStart;
+    try{(void)Rank1Cuts::unionLhs(c,cols,w);check(false,"union ignored budget");}
+    catch(const Cuts::SeparationStop& e){check(e.status==Cuts::SeparationStatus::SoftLimit && c.byStart==before,"non-atomic union");}
+}
 void memory() {
     std::vector<std::vector<int>> routes{{1,4,5,3,6,2,7,1},{7,2,8,3},{5,3,4,1,7,9,2}};
     std::vector<Cuts::CutColumnView> views;for(const auto& r:routes)views.push_back({r,.2});
@@ -87,7 +129,88 @@ void validity() {
         if(test==2)bad.denominator=3;if(test==3)bad.memory={1,2,3,6};if(test==4)bad.customers={1,1,3};if(test==5)bad.rhs=0;
         bool reject=false;try{Rank1Cuts::validate(bad,5);}catch(...){reject=true;}check(reject,"invalid lm cut accepted");}
 }
+void perStartWeighted() {
+    using Mode=Cuts::LmMemoryMode;
+    using Sequence=std::vector<int>;
+    // Base {1,2,3,4}, weights (2,1,1,1)/3. Three groups contribute .5
+    // each. No single start violates the cut. Other columns close coverage.
+    const Sequence origin{1,5,2},vehicle{1,6,3},third{2,3,4},fill{4,5,6},single{7};
+    std::vector<Cuts::CutColumnView> views{{origin,.5,0},{vehicle,.5,7},{third,.5,43},
+        {fill,.5,0},{single,1.,0},{{},.5,7},{{},.5,43},{{},1.,105},{{},1.,109}};
+    Cuts::LmSrcSeparationOptions o;
+    o.perStart=true;o.startModes={{0,Mode::Node},{7,Mode::Arc},{43,Mode::Node},{105,Mode::Node},{109,Mode::Arc}};
+    o.maxBaseSize=4;o.maxUpdates=o.maxCandidates=o.maxActiveCuts=256;
+    Cuts::SeparationWork work;
+    const auto first=Rank1Cuts::separate(7,views,{},o,work);
+    check(first.status==Cuts::SeparationStatus::Complete,"per-start weighted separation");
+    const auto it=std::find_if(first.candidates.begin(),first.candidates.end(),[](const auto& candidate) {
+        const auto& c=candidate.definition;
+        return c.customers==Sequence{1,2,3,4} && c.multipliers==Sequence{2,1,1,1} && c.denominator==3;
+    });
+    check(it!=first.candidates.end() && it->violation==.5,"global weighted candidate lost");
+    auto cut=it->definition;cut.id=41;
+    Rank1Cuts::validate(cut,7);
+    check(cut.memory.empty() && cut.arcMemory.empty() && cut.byStart.size()==5 &&
+          cut.byStart.at(0).memory==Sequence{1,2,3,4,5} &&
+          cut.byStart.at(7).arcMemory==std::vector<std::pair<int,int>>{{1,6},{3,6}} &&
+          cut.byStart.at(43).memory==cut.customers && cut.byStart.at(105).memory==cut.customers &&
+          cut.byStart.at(109).memoryMode==Mode::Arc && cut.byStart.at(109).arcMemory.size()==6,
+          "per-start support leaked or omitted a direct-return start");
+    const Sequence repeated{1,6,3,1,6,3};
+    check(Rank1Cuts::coefficient(cut,repeated,7)==2 && Rank1Cuts::coefficient(cut,repeated,0)==1 &&
+          Rank1Cuts::coefficient(cut,origin,7)==0 && Rank1Cuts::coefficient(cut,origin,0)==1 &&
+          Rank1Cuts::coefficient(cut,{},109)==0,"per-start repeated visits/reset");
+    bool rejected=false;
+    try{(void)Rank1Cuts::coefficient(cut,origin);}catch(const std::invalid_argument&){rejected=true;}
+    check(rejected,"missing start silently used a shared rule");
+
+    // Only O now requires customer 6. Its old memory must grow monotonically;
+    // the independent arc rule at start 7 must neither change nor consume O's quota.
+    const Sequence changed{1,6,2},newFill{5,4,5};
+    views[0].customers=changed;views[3].customers=newFill;
+    std::vector<Cuts::CutDefinition> old{cut};
+    o.maxStatesPerCustomer=1;o.maxActiveCuts=1;o.maxMemory=5;
+    Cuts::SeparationWork small;
+    const auto capped=Rank1Cuts::separate(7,views,old,o,small);
+    check(capped.status==Cuts::SeparationStatus::Complete && capped.candidates.empty() &&
+          capped.statistics.memoryRejected==1,"partial per-start update escaped memory cap");
+    o.maxMemory=6;
+    const std::vector<std::vector<double>> distances(11,std::vector<double>(11));
+    for(bool aligned:{false,true}) {
+        o.routeOptCandidates=aligned;o.maxBaseSize=aligned?5:4;
+        Cuts::SeparationWork update;
+        const auto batch=Rank1Cuts::separate(aligned?10:7,views,old,o,update,&distances);
+        check(batch.status==Cuts::SeparationStatus::Complete && batch.candidates.size()==1 &&
+              batch.candidates[0].violation==.5,"per-start update lost on global quota");
+        const auto& grown=batch.candidates[0].definition;
+        auto expected=cut.byStart;expected.at(0).memory.push_back(6);
+        check(grown.id==41 && grown.byStart==expected,"update changed another start, memory mode, or ID");
+        Cuts::SeparationWork shrink;
+        const auto reduced=Rank1Cuts::reduceMemory(grown,views,shrink);
+        check(reduced.byStart.at(0).memory==Sequence{1,2,3,4,6} &&
+              reduced.byStart.at(7)==grown.byStart.at(7),"independent shrink lost support");
+        for(const auto& col:views)check(Rank1Cuts::coefficient(grown,col.customers,col.startKey)==
+            Rank1Cuts::coefficient(reduced,col.customers,col.startKey),"shrink changed a positive coefficient");
+    }
+    // An unrelated singleton already uses O's state at 6. It must block
+    // expansion there even though the base itself is disjoint.
+    Cuts::CutDefinition blocker{42,Cuts::CutFamily::LmSrc,{7},0,{}};
+    for(const auto& [k,mode]:o.startModes) {
+        auto& rule=blocker.byStart[k];rule.memoryMode=mode;
+        if(mode==Mode::Node)rule.memory=k==0?Sequence{6,7}:Sequence{7};
+    }
+    old.push_back(blocker);o.maxActiveCuts=2;o.routeOptCandidates=false;o.maxBaseSize=4;
+    Cuts::SeparationWork quota;
+    const auto blocked=Rank1Cuts::separate(7,views,old,o,quota);
+    check(blocked.status==Cuts::SeparationStatus::Complete && blocked.candidates.empty() &&
+          blocked.statistics.stateQuotaRejected>0,"per-start state quota ignored");
+    views.push_back({origin,0.,999});
+    Cuts::SeparationWork invalid;
+    check(Rank1Cuts::separate(7,views,old,o,invalid).status==Cuts::SeparationStatus::Error,
+          "unknown start accepted on a zero-weight column");
+}
 void separation() {
+    perStartWeighted();
     std::vector<std::vector<int>> routes{{1,2},{1,3},{2,3}};std::vector<Cuts::CutColumnView> views;
     for(const auto& r:routes)views.push_back({r,.5});Cuts::SeparationWork w;
     auto r=Rank1Cuts::separate(3,views,{}, {},w);
@@ -226,14 +349,17 @@ void partial() {
     std::cout<<"allocation_failure_points="<<points<<'\n';
     // Exercise the new weighted/optimized path at EVERY allocation on a bounded
     // four-customer fixture, without a quadratic all-work-prefix x all-plans run.
+    // The caller's options may allocate a map sentinel on MSVC. Inject
+    // faults inside separate(), not during argument construction.
+    const Cuts::LmSrcSeparationOptions weightedOptions;
     Cuts::SeparationWork weightedMeasured;AllocationFault::calls=0;
-    auto weighted=Rank1Cuts::separate(4,views,{}, {},weightedMeasured);const auto weightedPoints=AllocationFault::calls;
+    auto weighted=Rank1Cuts::separate(4,views,{},weightedOptions,weightedMeasured);const auto weightedPoints=AllocationFault::calls;
     check(weighted.status==Cuts::SeparationStatus::Complete,"weighted fault baseline");
     for(std::size_t point=0;point<weightedPoints;++point){Cuts::SeparationWork failed;
         AllocationFault::triggered=false;AllocationFault::remaining=static_cast<long>(point);
-        const auto r=Rank1Cuts::separate(4,views,{}, {},failed);AllocationFault::remaining=-1;
+        const auto r=Rank1Cuts::separate(4,views,{},weightedOptions,failed);AllocationFault::remaining=-1;
         check(AllocationFault::triggered && r.status==Cuts::SeparationStatus::ResourceLimit && r.candidates.empty(),"weighted allocation failure leaked checkpoint");}
-    Cuts::SeparationWork weightedRetry;equalCandidates(Rank1Cuts::separate(4,views,{}, {},weightedRetry).candidates,weighted.candidates);
+    Cuts::SeparationWork weightedRetry;equalCandidates(Rank1Cuts::separate(4,views,{},weightedOptions,weightedRetry).candidates,weighted.candidates);
     std::cout<<"weighted_allocation_failure_points="<<weightedPoints<<'\n';
 #else
     std::cout<<"allocation_failure_points=not_exercised_MSVC_Debug\n";
@@ -241,5 +367,5 @@ void partial() {
     std::cout<<"all_cancel_prefixes="<<w.used<<" verified_partials="<<partials<<'\n';
 }
 int main(int argc,char** argv){try{const std::string s=argc>1?argv[1]:"";
-    if(s=="values")values();else if(s=="memory")memory();else if(s=="dominance")dominance();else if(s=="separation")separation();else if(s=="validity")validity();else if(s=="sparse")sparse();else if(s=="partial")partial();else throw std::runtime_error("unknown test");
+    if(s=="values")values();else if(s=="memory")memory();else if(s=="memory_union")memoryUnion();else if(s=="dominance")dominance();else if(s=="separation")separation();else if(s=="validity")validity();else if(s=="sparse")sparse();else if(s=="partial")partial();else throw std::runtime_error("unknown test");
     std::cout<<"PASS "<<s<<'\n';return 0;}catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

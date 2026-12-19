@@ -351,8 +351,8 @@ struct NgCompletion final : CompletionGate {
                 // Never reject it on a dimension relaxed in the support.
                 if((!prefix.duals.relaxCapacity && parent.load+opposite.load>w.start.remainingCapacity+TOLERANCE) ||
                    (parent.visited&opposite.visited).any())continue;
-                if(forward?w.costs.rank1.concatenate(rc,limit,pool,parent,backStorage,opposite)
-                          :w.costs.rank1.concatenate(rc,limit,prefix.workspace,opposite,pool,parent))return true;
+                if(forward?w.lm.concatenate(rc,limit,pool,parent,backStorage,opposite)
+                          :w.lm.concatenate(rc,limit,prefix.workspace,opposite,pool,parent))return true;
             }
         }
         ++out.completionPrunes;
@@ -469,7 +469,7 @@ void enumerateStart(Work& w,EnumerationResult& out,const EnumerationOptions& opt
             double rc=finite(front.rc+bridge+b.rc);if(rc>threshold)break;
             if(earliest>b.time||front.load+b.load>w.start.remainingCapacity+TOLERANCE
                 ||(front.visited&b.visited).any()||(b.pendingNext!=-1&&b.pendingNext!=front.vertex))continue;
-            w.costs.rank1.concatenate(rc,INF,w.workspace,front,back.memory,b);
+            w.lm.concatenate(rc,INF,w.workspace,front,back.memory,b);
             collector.add(id,tail,finite(front.cost+distance+b.cost),rc);
         }
     };
