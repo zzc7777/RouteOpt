@@ -127,7 +127,7 @@ options.nodeCg.lpReuse.cleanColumns = false;
 
 日志中的 `lp_cloned_models`、`lp_basis_restored` 和 `lp_removed_columns` 分别说明真实触发次数/数量；`lp_clone_fallbacks`、`lp_basis_rejected` 记录保守回退。`lp_model_seconds`包含建模及克隆，克隆内部的基恢复也计在该段；`lp_basis_seconds`仅记录外部导出/冷建恢复，不是所有基处理时间。`lp_simplex_iterations`累加每次LP实际迭代数，不把求解器的重复读取当作新迭代。
 
-不新增生产hpp/cpp；主要改动RMP、node、CG、BP、simulation及CMake，新增 `test/rmp/rmp_reuse_test.cpp` 和 `test/refactor/lp_reuse_test.cpp`。稳定接口见[设计19](../设计/M1-标准BP-DVRP/19-LP模型基继承与列池清理文件接口.md)。
+不新增生产hpp/cpp；主要改动RMP、node、CG、BP、simulation及CMake，新增 `test/rmp/rmp_reuse_test.cpp` 和 `test/refactor/lp_reuse_test.cpp`。
 
 ## 7. 验证与性能
 

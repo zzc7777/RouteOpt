@@ -4,7 +4,7 @@
 >
 > 最后更新：2026-10-18
 >
-> 生产能力见[定价模块](DVRP多起点定价模块.md)；本页同时承担本测试工具的流程与方法导读。
+> 生产能力见[定价模块](DVRP多起点定价流程与方法导读.md)；本页同时承担本测试工具的流程与方法导读。
 
 ## 1. 为什么增加这个工具
 
@@ -91,7 +91,7 @@ Phase-II结束时，`finalLpCertificate()`独立检查每个客户和外部起�
 
 ## 4. 构建、测试与实测证据
 
-沿用[定价模块的CPLEX配置](DVRP多起点定价模块.md)，需同时开启DVRP_BUILD_PRICING_TESTS和DVRP_BUILD_RMP_TESTS。无solver构建不编译本工具。仓库根目录执行：
+沿用[CPLEX 测试配置](README.md#验证入口)，需同时开启DVRP_BUILD_PRICING_TESTS和DVRP_BUILD_RMP_TESTS。无solver构建不编译本工具。仓库根目录执行：
 
 ~~~powershell
 cmake --build build/dvrp-pricing --config Release --target dvrp_pricing_mip_test -j 6

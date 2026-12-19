@@ -28,7 +28,7 @@
 
 DVRP 采用与原版平行的 `packages_dvrp/` 源码树；原 `packages/` 保留静态 CVRP/VRPTW。后续以复制原模块再适配的方式复用实现，即使代码相同也维护 DVRP 自己的副本，不默认直接依赖原版源码或共享其全局状态。任何需要支持多起点的修改，都必须证明不会破坏单车场 CVRP/VRPTW。
 
-已确认的目录边界：DVRP 入口为 `packages_dvrp/application/dvrp/`，其余模块在 `packages_dvrp/branching`、`common`、`external` 等同级目录中管理，不再逐个追加 `_dvrp`。最初迁移 reader、实例和测试及其必需的 `common/config/route_opt_macro.hpp`；随后新增动态模块，并为小实例对照复制 `common/solver_interface` 的 CPLEX 必需接口和 `external/cmake_modules/FindCPLEX.cmake`。后续已接通的算法以当前阶段交接和组件表为准，不能把目录存在理解为原版全部能力已迁移。后续按模块复制时保留来源及许可证，分别配置构建，避免两个源码树的同名头文件和实现混用。
+已确认的目录边界：DVRP 入口为 `packages_dvrp/application/dvrp/`，其余模块在 `packages_dvrp/branching`、`common`、`external` 等同级目录中管理，不再逐个追加 `_dvrp`。最初迁移 reader、实例和测试及其必需的 `common/config/route_opt_macro.hpp`；随后新增动态模块，并为小实例对照复制 `common/solver_interface` 的 CPLEX 必需接口和 `external/cmake_modules/FindCPLEX.cmake`。后续已接通的算法以当前计划和组件表为准，不能把目录存在理解为原版全部能力已迁移。后续按模块复制时保留来源及许可证，分别配置构建，避免两个源码树的同名头文件和实现混用。
 
 ## DVRP 输入格式方向
 
@@ -224,7 +224,7 @@ DVRPSimulationController 事件循环、实际距离累计、阶段结果输出
 
 小实例完整集合划分对照工具已实现：先完整枚举 elementary 路线，再以 CPLEX 求 LP/MIP；仅在 `packages_dvrp/application/dvrp/test/stage_reference/` 提供测试入口，每阶段最多5客户/5外部起点，不改变 reader CLI。必需 solver 接口复制到 DVRP 的 `common/solver_interface`。`DVRP_BUILD_REFERENCE_SOLVER` 默认OFF；开启后新增15项测试，Release/Debug均40/40通过，关闭后保留原25项。细节及限制见 `reference/docs/实现说明/DVRP小实例集合划分对照求解器.md`。该工具不包含生产 BP、ng、分支或统一图方案，不表示这些选择已获批准。
 
-当前动态模块已在 `packages_dvrp/application/dvrp/src/dynamic` 实现，采用三个生产文件，接口见总体设计 3.5 节和实现说明。基础25项 CTest包含原 reader 9项和手工路线动态16项；对照工具另验证MIP自动驱动三阶段、最终实际距离28，这项历史测试不是BP闭环。对照接口已设置真实CPLEX时限；本机零秒冒烟仍返回最优，超时有/无解映射及停止由确定性测试覆盖，不宣称已触发真实超时。随后生产BP及CLI自动接线已完成，当前状态见阶段交接；早期测试数量只描述当时版本。
+当前动态模块已在 `packages_dvrp/application/dvrp/src/dynamic` 实现，采用三个生产文件，接口见动态状态与事件推进模块说明。基础25项 CTest包含原 reader 9项和手工路线动态16项；对照工具另验证MIP自动驱动三阶段、最终实际距离28，这项历史测试不是BP闭环。对照接口已设置真实CPLEX时限；本机零秒冒烟仍返回最优，超时有/无解映射及停止由确定性测试覆盖，不宣称已触发真实超时。随后生产BP及CLI自动接线已完成，当前状态见计划入口；早期测试数量只描述当时版本。
 
 每次修改都应让行为可以被小实例和日志复现。优先建立以下测试层次：
 
@@ -239,17 +239,17 @@ DVRPSimulationController 事件循环、实际距离累计、阶段结果输出
 
 ## 当前状态与后续边界
 
-> 当前决定（2026-12-14）：[同机对齐 §10](reference/docs/计划/RouteOpt定价主链实质对齐计划.md#10-均衡模式同机对齐)已交付 rev10 静态 56 对成绩、核验和文档，不追加优化、调参或新一轮跑批。正式对照两边须同电源模式、无已知上界，均衡与性能批次分列，不以复测替换首轮。保护原 packages、Java、研究资料及实例，不修改电源方案、不自动提交或推送。
+> 当前决定（2026-12-14）：[同机验收](reference/docs/结果/性能模式静态56例与RouteOpt同机对照.md#106-rev10-验收结论)已交付 rev10 静态 56 对成绩、核验和文档，不追加优化、调参或新一轮跑批。正式对照两边须同电源模式、无已知上界，均衡与性能批次分列，不以复测替换首轮。保护原 packages、Java、研究资料及实例，不修改电源方案、不自动提交或推送。
 
-- 恢复项目先看[阶段交接](reference/docs/计划/阶段交接-2026-12-04.md)及[计划入口](reference/docs/计划/README.md)；当前性能模式复测见主链计划 §10 和[历轮正式结果](reference/docs/结果/性能模式静态56例与RouteOpt同机对照.md)，历史授权不叠加。
+- 恢复项目先看[文档地图](reference/docs/README.md)及[计划入口](reference/docs/计划/README.md)；当前性能模式复测见[历轮正式结果](reference/docs/结果/性能模式静态56例与RouteOpt同机对照.md)，历史授权不叠加。
 - 已有 reader、动态状态/事件循环、阶段 BP/CLI、两后端和各类增强；A07改善域枚举/最终MIP、A11 ng缩减/回滚及双向启发式已接线。**机制完整等价、正确性覆盖、性能达标是三个不同结论**；具体缺口只维护在[组件计划](reference/docs/计划/RouteOpt组件补全计划.md)。
 - 性能模式 rev8、rev9、rev10 均已单独归档，见[本轮结果](reference/docs/结果/性能模式静态56例与RouteOpt同机对照.md#106-rev10-验收结论)。rev10 在 rev9 的完成表、割恢复和试探前筛列之上对齐 P03 支配与余数、P04 桶依赖顺序、A09 私有试探矩阵索引。持久枚举池、完整变量固定未完成。
 - 试探 LP 的分支行必须按当前矩阵的真实列号、当前投影及路线经过次数构造；不能跨列变更、起点或节点套用旧索引。
-- 夜间正式55例主配置完成21例，32超时、2路线库上限；加12次控制共67次，所有见证核查通过，33次最优匹配参考；不是同条件RouteOpt对标，更不是动态多起点性能结论。概要和可提交结果快照见交接。
+- 夜间正式55例主配置完成21例，32超时、2路线库上限；加12次控制共67次，所有见证核查通过，33次最优匹配参考；不是同条件RouteOpt对标，更不是动态多起点性能结论。详见[历史快照](reference/benchmark-reference/dvrp-checkpoint-20261204.json)。
 - 混合SRC有推导和隔离固定池实验，尚未生产接通；跨阶段历史复用与AI尚未实现。两条研究线不再以追平静态55例为前置，但不改变v4、EXACT证明和超时停止规则。
 - 固定原版基准仍为 `routeopt-baseline-20261129`。Gurobi/参考上界+0.1/700秒主基准与CPLEX/no-u/300秒控制分列；不换tag、不逐例选最快条件。
 - 版本保存授权已用于本地检查点 `0eba7f7`；不自动追加提交或 push。并行研究文档由另一对话处理，保留其改动；M1 用户演示验收仍未代签。
-- [历史协作记录](reference/docs/计划/归档/截至2026-12-03的协作记录.md)仅按需追溯，不再在本文件逐轮追加测试流水。
+- 历史交接与协作流水仅按需从 Git `2239334:reference/docs/计划/` 追溯，不再在本文件逐轮追加测试流水。
 
 ## 协作模式与项目记忆
 

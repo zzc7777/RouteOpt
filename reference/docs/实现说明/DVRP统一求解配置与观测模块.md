@@ -2,7 +2,7 @@
 
 > 状态：已完成（含 aligned rev10；双后端既往专项与本轮 CPLEX Release 分开记录）
 >
-> 最后更新：2026-12-14
+> 最后更新：2026-12-17
 
 ## 1. 解决什么问题
 
@@ -52,6 +52,7 @@
 | 双向定价 | `--join-bounds on/off`、`--split-resource time/capacity`、`--resource-mode full/single`；single 只允许时间分界，不与 RF 或 safe-arcs 混用。完整路线见证仍验证实际容量。 |
 | 资源证书 | `--visit-dominance on/off`：仅EXACT＋ng，资源证书成立才省略次数支配比较；aligned 默认开，扩展/拼接/回溯次数保护不变 |
 | 割 | `--cuts off/rcc/lm/both`、`--cut-scope root/tree`、`--cut-rounds`、`--cut-work`、`--cut-updates`、`--lm-quota`、`--cut-management on/off`、`--root-cuts on/off` |
+| 普通 lm-SRC | `--lm-scope shared/per-start`、`--lm-retirement dual/union`；默认 shared + dual。union 要求 aligned 分起点、双向桶图、启用割管理与 lm-SRC；[仅在退割前临时复查](DVRP当前SRC实现说明.md#12-分起点时退割可选用记忆并集复查)。`CONFIG` 看 `lm_scope`、`lm_retirement`，`METRICS` 看 `cut_union_checks`、`cut_union_kept`。 |
 | 独立根策略 | `--root-cut-rounds`、`--root-cut-updates`、`--root-cut-work`、`--root-lm-quota`、`--root-lm-states`、`--root-repricing-seconds`；只改变可选根策略，不改变普通节点额度 |
 | 可选技术 | `--stabilization on/off`、`--pool-mip on/off`、`--safe-arcs on/off`、`--enumeration on/off`、`--branch-testing off/history/fixed/bkf`、`--lp-reuse off/basis/full`、`--lm-memory node/arc`、`--shrink-memory on/off` |
 | 供列与复用 | `--heuristic-pricing on/off`、`--early-supply on/off`、`--early-batch on/off`、`--heuristic-restart on/off`、`--inherit-routes on/off`、`--cache-buckets on/off` |

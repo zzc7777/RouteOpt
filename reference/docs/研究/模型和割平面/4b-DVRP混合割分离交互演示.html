@@ -1,0 +1,501 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>沿着客户改派寻找混合割 · RouteOpt</title>
+<style>
+:root{--ink:#122f3c;--muted:#516977;--teal:#007765;--deep:#00624f;--mint:#ddf4e9;--line:#dce5e6;--paper:#fff;--orange:#df5a23;--light:#f2f6f6;--mono:"Cascadia Mono","Consolas",monospace}
+*{box-sizing:border-box}
+body{margin:0;background:#f5f7f7;color:var(--ink);font:15px/1.65 "Segoe UI","Microsoft YaHei UI","PingFang SC","Microsoft YaHei",sans-serif;-webkit-font-smoothing:antialiased}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:7px;white-space:nowrap;transition:background .15s,color .15s,border .15s}
+button:disabled{opacity:.4;cursor:default}
+button:focus-visible,summary:focus-visible{outline:3px solid #e58439;outline-offset:3px}
+button svg,.ico{width:18px;height:18px;display:inline-block;vertical-align:middle;fill:none;stroke:currentColor;stroke-linecap:round;stroke-linejoin:round;stroke-width:1.85}
+button:hover:not(:disabled){color:var(--teal)}
+[hidden]{display:none!important}
+.wrap{width:min(1260px,92%);margin-inline:auto}
+.head{background:white;border-bottom:1px solid var(--line)}
+.bar,.left,.right,.spread,.label,.legend,.tog,.tabs,.edge-name,.compare .tile,.selected{display:flex;align-items:center}
+.bar,.spread{justify-content:space-between}
+.bar{height:67px}
+.left{gap:15px}.right{gap:22px}
+.logo{display:flex;align-items:center;gap:10px;letter-spacing:-.6px;font:750 22px/1.2 "Segoe UI",Arial,sans-serif}
+.logo svg{width:34px;height:34px}
+.divider{width:1px;height:21px;background:#dce4e5}
+.bread,.tool{font-weight:500;font-size:14px;color:var(--muted)}
+.bread{letter-spacing:.2px}.crumb{margin-inline:9px;color:#a0b2b7}
+.intro{display:flex;align-items:center;justify-content:space-between;gap:16px;margin:29px auto 23px}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(27px,2.42vw,36px);letter-spacing:-.9px;line-height:1.38;font-weight:720}
+.intro p{color:var(--muted);margin-top:5px;font-size:15px}
+.tog{gap:4px;padding:4px;background:#e6ebec;border-radius:12px;flex-shrink:0}
+.tog button{padding:9px 17px;font-size:14px;border-radius:9px;font-weight:600;color:var(--muted)}
+.tog button[aria-pressed=true]{background:var(--ink);color:white;box-shadow:0 2px 5px #0b263315}
+.layout{display:grid;grid-template-columns:minmax(0,1.72fr) minmax(350px,1fr);gap:19px}
+.card{border:1px solid var(--line);background:var(--paper);border-radius:20px;box-shadow:0 3px 10px #12313a04,0 1px 2px #12313a04;min-width:0;overflow:hidden}
+.panelhead{padding:19px 23px 15px;gap:8px}
+h2{font-size:18px;line-height:1.45;font-weight:700}
+.tabs{background:#f1f4f5;border-radius:9px;padding:3px}
+.tabs button{padding:5px 14px;border-radius:7px;font-size:13px;color:var(--muted);font-weight:550}
+.tabs button[aria-pressed=true]{background:#fff;color:var(--deep);box-shadow:0 1px 5px #15344e17}
+.map{display:flex;flex-direction:column}
+.canvas{position:relative;display:flex;align-items:center;flex:1;background-color:#f7faf9;background-image:radial-gradient(#ccdcd899 1.05px,transparent 1.05px);background-size:18px 18px;background-position:center;isolation:isolate;min-height:300px;border-block:1px solid #e3edeb}
+#graph{display:block;width:100%;overflow:visible;user-select:none}
+#graph text{pointer-events:none;text-anchor:middle}
+#graph .track{fill:none;stroke:#b2c6ce;stroke-width:5;stroke-linecap:round;stroke-linejoin:round;transition:stroke .3s}
+#graph .edge.done .track{stroke:#00947b;stroke-width:6.5}
+#graph .edge .bubble{fill:white;stroke:#cbdade;stroke-width:1.4}
+#graph .edge.done .bubble{fill:#e3f7ee;stroke:#8ad0b8}
+#graph .edge .edgenum{fill:#466573;font:650 17px "Segoe UI",sans-serif}
+#graph .edge.done .edgenum{fill:#006753}
+#graph .edge .shine{stroke:#f7ffff;stroke-width:4;stroke-linecap:round;stroke-dasharray:7 500;fill:none;opacity:0;pointer-events:none}
+#graph .edge.flash .shine{opacity:.92;animation:travel 1.2s ease-in-out 2}
+@keyframes travel{from{stroke-dashoffset:0}to{stroke-dashoffset:-505}}
+#graph .edge.focus .track{stroke:#db5d27;stroke-width:7}
+#graph .edge.focus .bubble{stroke:#de7936;fill:#fff4e9}
+#graph .edge.focus .edgenum{fill:#a4421d}
+#graph .edge{cursor:pointer}
+#graph .node{cursor:pointer;outline:none}
+.node .shape{stroke:#577888;stroke-width:2.5;fill:#fff;transition:fill .18s,stroke .18s}
+.node .number{font:700 30px "Segoe UI",Arial,sans-serif;fill:#284958}
+.node .car{color:#31576b}
+.node .tag{font-weight:600;font-size:16px;fill:#3f5b69}
+.node .halo{fill:transparent;stroke:transparent;stroke-width:3}
+.node.picked .shape{fill:#006e60;stroke:#006e60}
+.node.picked .number{fill:white}
+.node.picked .car{color:white}
+.node.picked .halo{fill:#c5ebdc;stroke:#c5ebdc}
+.node[data-id="7"] .shape{stroke:#e05d23}
+.node[data-id="7"].picked .shape{fill:#ec6a30}
+.node[data-id="7"].picked .halo{fill:#ffddc9;stroke:#ffddc9}
+.node[data-id="7"]:not(.picked) .number,.node[data-id="7"] .tag{fill:#bb4614}
+.node:focus-visible .halo,.node:hover .halo{stroke:#008a74}
+.node[data-id="7"]:focus-visible .halo,.node[data-id="7"]:hover .halo{stroke:#dc571e}
+#oldLayer{display:none}
+#graph.previous #oldLayer{display:block}
+#graph.previous #edges{display:none}
+#graph.previous .node{cursor:default}
+#graph.previous .node .halo{display:none}
+#graph.previous .node .shape{fill:#fff;stroke:#637e89}
+#graph.previous .node .number{fill:#35596a}
+#graph.previous .node .car{color:#35596a}
+#graph.previous .node[data-id="7"] .shape{stroke:#e58456;stroke-dasharray:5 6;fill:#fff5ed}
+#graph.previous .node[data-id="7"] .number{fill:#ce5f2b}
+.legend{justify-content:center;gap:18px;margin-top:-1px;padding:12px 12px 14px;font-size:13px;color:#516875;flex-wrap:wrap;border-bottom:1px solid #e8eded}
+.legend span,.label{display:flex;align-items:center;gap:6px}
+.key{display:inline-block;height:11px;width:11px;border-radius:99px;border:1.7px solid #45616e}
+.key.square{border-radius:3px;width:13px}
+.key.line{width:20px;height:4px;border:none;background:#00947b}
+.key.line.off{background:#b2c6ce}
+.hint{padding:15px 22px;display:flex;align-items:center;gap:8px;color:#4b6672;font-size:13px;min-height:54px}
+.hint svg{color:var(--teal);flex-shrink:0}
+.explain{padding:22px 25px;display:flex;flex-direction:column;gap:15px}
+#stageTitle{font-size:23px;letter-spacing:-.35px;line-height:1.45;margin-bottom:7px}
+#stepText{line-height:1.78;color:#415d6a;font-size:15px;min-height:80px}
+#stepText b,.accent{color:var(--deep);font-weight:650}
+#steps{display:flex;gap:7px;margin:10px 0 0}
+#steps button{height:13px;flex:1;position:relative}
+#steps button:before{content:"";border-radius:5px;background:#e1e9e9;position:absolute;inset:4px 0}
+#steps button.past:before{background:#89cabb}
+#steps button.active:before,#steps button:hover:before{background:var(--teal)}
+.stepnum{color:var(--teal);font:650 14px "Segoe UI","Microsoft YaHei",sans-serif;letter-spacing:.2px}
+.play{font-size:13px;color:var(--muted)}
+.play svg{width:15px;height:15px}
+.selected{flex-wrap:wrap;gap:10px 14px;justify-content:space-between;padding:12px 0;border-top:1px solid #e3eaeb;font-size:14px}
+.rowset{display:flex;align-items:center;gap:7px}
+.rowset small{font-size:13px;color:var(--muted);font-weight:500}
+.rowset i{font-family:Georgia,serif;font-size:16px}
+.chips{display:flex;gap:4px}
+.chip{min-width:28px;height:28px;display:inline-flex;align-items:center;justify-content:center;padding:0 5px;border-radius:50px;color:#006854;background:#dff4ea;font-weight:700;font-size:15px;line-height:1}
+.chip.v{background:#e3ecf1;color:#284f63;border-radius:6px;min-width:32px}
+.chip.new{background:#ffeadc;color:#af4514}
+.empty{color:#91a3a9}
+.score{border-radius:13px;background:#f2f6f6;padding:15px 18px;color:var(--ink);transition:background .25s}
+.score.win{background:#e2f5ec;color:#005945}
+.scoreline{display:flex;justify-content:space-between;align-items:center;font-size:14px;font-weight:600;margin-bottom:10px}
+.status{padding:3px 10px;font-size:12px;line-height:1.55;font-weight:500;background:#fff;border:1px solid #d9e4e6;border-radius:6px;color:#4d6570}
+.win .status{background:var(--teal);border-color:transparent;color:white}
+.calculation{display:grid;grid-template-columns:1fr .42fr 1fr .42fr 1.35fr;text-align:center;align-items:start}
+.calculation div{display:grid;gap:4px;justify-items:center}
+.calculation b{font:650 29px/1.15 "Segoe UI",sans-serif;letter-spacing:-.8px;font-variant-numeric:tabular-nums}
+.calculation span{font:400 22px/1.5 "Segoe UI",sans-serif;color:#7a9098}
+.calculation small{color:#5b727b;font-size:12px;line-height:1.4;white-space:nowrap}
+.win #diff{color:#00735b}
+#arith{display:flex;align-items:center;justify-content:space-between;gap:6px;border-top:1px solid #153e4c19;padding-top:10px;margin-top:13px;color:#42616a;font-size:13px;line-height:1.6;flex-wrap:wrap}
+.win #arith{color:#066953}
+#arith b{font-weight:600}
+#actions{margin-top:auto;display:flex;gap:12px;padding-top:2px}
+.btn{border-radius:10px;font-weight:600;min-height:46px;padding:10px 18px;font-size:14px}
+.primary,.primary:hover:not(:disabled){background:#007563;color:white;flex:1}
+.primary:hover:not(:disabled){background:#005d4f}
+.secondary{border:1px solid #d7e2e3}
+.secondary:hover:not(:disabled){background:#f5f8f8}
+.selectTools{display:flex;gap:7px;flex-wrap:wrap;margin-top:12px}
+.selectTools button{border:1px solid #cddddd;border-radius:8px;padding:5px 10px;font-size:14px;font-weight:600;min-width:39px}
+.selectTools button[aria-pressed=true]{background:#007562;border-color:#007562;color:#fff}
+.bottom{margin:19px auto 0;align-items:start}
+.fine{font-size:13px;color:var(--muted)}
+.tablecard h2,.compare h2{font-size:18px}
+table{width:100%;border-collapse:collapse;font-size:14px;font-variant-numeric:tabular-nums}
+th{color:#54717c;font-weight:550;font-size:13px;background:#f6f8f8}
+th,td{padding:10px 7px;text-align:center;white-space:nowrap}
+td{border-top:1px solid #edf1f1}
+th:first-child,td:first-child{text-align:left;padding-left:23px}
+td:last-child,th:last-child{text-align:right;padding-right:24px}
+tbody tr{cursor:pointer}
+tr.effective td:last-child{color:var(--teal);font-weight:750}
+tr.effective .edge-name{color:var(--teal)}
+tr.hot,tr:hover:not(thead tr):not(tfoot tr){background:#fff6ed}
+.edge-name{justify-content:flex-start;font-weight:600;gap:7px}
+.edge-name svg{width:17px;height:17px}
+.edge-name:focus-visible{outline-offset:1px}
+td .hit{border-radius:6px;display:inline-block;width:24px;background:#eef3f3}
+td .hit.on{color:var(--deep);background:#dff2e9;font-weight:650}
+tfoot{background:#f7faf9;font-weight:650}
+.mathline{font-size:13px;color:#516d79;padding:14px 23px 17px}
+.compare{padding:19px 21px}
+.compare p{margin:5px 0 14px;font-size:13px;color:var(--muted)}
+.tiles{display:grid;gap:9px}
+.compare .tile{justify-content:space-between;gap:10px;width:100%;border:1px solid #dbe5e5;border-radius:12px;padding:13px 12px}
+.tile:hover,.tile[aria-pressed=true]{background:#f0f9f6;border-color:#a3d3c4}
+.tile b{font-size:16px;font-weight:650}
+.tile .tname{font-size:13px;color:#486271}
+.tile .tvalue{width:39px;text-align:right}
+.tile .tvalue.positive{color:#007562}
+.chain{display:inline-flex;gap:4px;align-items:center;flex:1}
+.chain .chip{font-size:13px;min-width:23px;height:23px}
+.chain .chip.v{min-width:26px}
+.compare .note{font-size:14px;margin:15px 1px 0;color:#405b68;line-height:1.75}
+footer{padding:20px 0 34px;font-size:13px;color:#58717d}
+details summary{cursor:pointer;font-weight:600}
+details p{margin:8px 0;max-width:960px}
+dialog{width:min(93vw,530px);border:1px solid var(--line);border-radius:20px;padding:26px;color:var(--ink);box-shadow:0 20px 70px #0e2e3930}
+dialog::backdrop{background:#102e3d60;backdrop-filter:blur(3px)}
+dialog h3{margin:17px 0 5px;font-size:16px}
+dialog p{font-size:14px;color:#445d68}
+dialog button{border-radius:7px;padding:5px;background:#edf2f2}
+@media(min-width:1450px){.explain{gap:19px;padding:26px 28px}.intro{margin:34px auto 28px}}
+@media(max-width:1100px){.wrap{width:94%}.layout{grid-template-columns:minmax(0,1.55fr) minmax(336px,1fr);gap:14px}.explain{padding:19px;gap:12px}.panelhead{padding-inline:17px}.legend{gap:13px}.intro p{font-size:14px}.hint{padding-inline:16px}.compare{padding:16px}.tog button{padding-inline:12px}#stepText{font-size:14px}.bottom{margin-top:14px}.compare .tile{padding:12px 8px}}
+@media(max-width:880px){.wrap{width:min(94%,720px)}.layout{grid-template-columns:minmax(0,1fr)}.intro{margin:21px auto 17px;flex-wrap:wrap;gap:14px}.intro p{font-size:14px}.canvas{min-height:0}.explain{padding:21px;gap:14px}#stepText{min-height:0;font-size:15px}.bar{height:60px}.right{gap:15px}.tog{padding:3px}.tog button{padding:7px 14px}.hint{padding-block:12px;min-height:0}.legend{padding-block:10px}.score{padding:13px 16px}.selected{justify-content:flex-start;gap:16px}.compare .tile{padding:12px}.compare,.tablecard{border-radius:16px}.explain{scroll-margin-top:10px}.map{scroll-margin-top:10px}.intro p{max-width:550px}}
+@media(max-width:600px){.wrap{width:93%}.logo{font-size:19px;gap:8px}.logo svg{width:29px;height:29px}.bread,.divider{display:none}.tool{font-size:13px;gap:4px}.tool svg{width:16px;height:16px}.intro{margin:18px auto 13px;gap:12px}.intro p{font-size:13px;line-height:1.6}.intro h1{font-size:25px;letter-spacing:-.4px}.tog{width:100%}.tog button{flex:1;padding:5px 8px}.card{border-radius:15px}.panelhead{padding:12px 14px}.panelhead h2{font-size:16px}.tabs button{font-size:12px;padding:4px 10px}.canvas{background-size:14px 14px}#graph .node .number{font-size:34px}#graph .node .tag{font-size:22px}#graph .edge .edgenum{font-size:22px}#graph .edge .return-text{font-size:21px}.legend{font-size:12px;gap:7px 14px;padding:9px 5px}.key.line{width:15px}.legend span{gap:4px}.hint{font-size:12px;padding:9px 12px}.hint svg{width:15px}.layout{gap:12px}.explain{padding:16px;gap:11px}#stageTitle{font-size:20px;margin-bottom:4px}#stepText{font-size:14px}.selected{gap:10px 14px;padding-block:9px}.rowset{gap:6px}.chip{min-width:25px;height:25px;font-size:14px}.chip.v{min-width:28px}.rowset small{font-size:12px}.score{padding:12px}.scoreline{margin-bottom:8px}.calculation b{font-size:25px}.btn{min-height:42px;padding:8px 13px}.bottom{margin-top:12px}th,td{padding:9px 3px;font-size:12px}th{font-size:11px}td:first-child,th:first-child{padding-left:10px}td:last-child,th:last-child{padding-right:10px}.edge-name{gap:4px}.edge-name svg{display:none}.tablecard .fine{font-size:11px}.mathline{padding:12px;font-size:12px}.compare .tile{padding:12px 10px}.chain{gap:3px}.compare .tile{gap:7px}.fine{font-size:12px}.tile .tname{font-size:12px}.tile .tvalue{width:36px}.right{gap:13px}}
+@media(max-width:370px){.tool{font-size:12px}.right{gap:10px}.legend{font-size:11px;gap:8px}.legend .key{width:10px}.panelhead{padding-inline:10px}.intro h1{font-size:23px}.tile .chain .chip{min-width:20px;height:20px}.selected{gap:8px}.rowset{gap:4px}.rowset .chip{min-width:23px;height:23px}.edge-name{font-size:11px}}
+@media(max-width:880px){#actions{order:-1;margin:0 0 1px;padding:0}#controller{scroll-margin-top:12px}#mainArea{scroll-margin-top:10px}.btn{min-height:40px;padding-block:7px}#guideTools,#manualTools{order:-2}#guideTools #steps{margin-top:6px}.selected{padding-block:10px}}
+@media(max-width:600px){#arith{font-size:12px}.hint{font-size:12px}.explain{gap:9px}.canvas{overflow:hidden}#graph .node .tag{font-size:23px}#graph.previous .node .tag{font-size:21px}}
+@media(max-width:370px){#actions{gap:6px}#actions .btn{padding:7px;font-size:12px;gap:4px}#controller{padding:12px}.selectTools button{padding:4px 7px;min-width:32px}.explain .ico{width:15px}#stageTitle{font-size:19px}}
+@media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute;overflow:hidden" aria-hidden="true" xmlns="http://www.w3.org/2000/svg">
+<defs>
+<symbol id="help" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.2"/><path d="M9 9a3.1 3.1 0 1 1 4 3c-1 .4-1 1-1 2M12 17v.2"/></symbol>
+<symbol id="reset" viewBox="0 0 24 24"><path d="M3 4v6h6M3.3 10a9 9 0 1 1 .6 6"/></symbol>
+<symbol id="x" viewBox="0 0 24 24"><path d="M5 5l14 14M19 5L5 19"/></symbol>
+<symbol id="next" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+<symbol id="prev" viewBox="0 0 24 24"><path d="M20 12H4m7-7-7 7 7 7"/></symbol>
+<symbol id="play" viewBox="0 0 24 24"><path d="M6 4v16l14-8Z" fill="currentColor"/></symbol>
+<symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14" stroke-width="3.5"/><path d="M16 5v14" stroke-width="3.5"/></symbol>
+<symbol id="walk" viewBox="0 0 24 24"><rect x="3" y="3" width="18" height="18" rx="5"/><path d="M10 8v8l6-4Z" fill="currentColor"/></symbol>
+<symbol id="touch" viewBox="0 0 24 24"><path d="M8 12V5a1.8 1.8 0 0 1 3.6 0v7-3a1.7 1.7 0 0 1 3.4 0v3-1a1.7 1.7 0 0 1 3.4 0v2a1.6 1.6 0 0 1 3.2 0v3a6 6 0 0 1-6 6h-3a7 7 0 0 1-5-2L3 15a1.9 1.9 0 0 1 2.7-2.7L8 14Z"/></symbol>
+<symbol id="pointer" viewBox="0 0 24 24"><path d="M6 6l15 6-6 2 4 5-1.5 1.5-5-4-2 5ZM9 2v1M2 9h1M3 3l1 1"/></symbol>
+<symbol id="truck" viewBox="0 0 40 28"><g fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M3 21V5a2 2 0 0 1 2-2h18v18H13m10 0h4m7 0h3v-7l-5-6h-9m5 1v6h8M3 21h3"/><circle cx="9.5" cy="21.4" r="3.5"/><circle cx="30.5" cy="21.4" r="3.5"/><path d="M8 9h6M8 13h3"/></g></symbol>
+<symbol id="depot" viewBox="0 0 24 24"><g stroke="currentColor" fill="none" stroke-width="1.9" stroke-linejoin="round"><path d="M3 21V8l9-5 9 5v13zm5 0V11h8v10M8 15h8M8 18h8"/></g></symbol>
+</defs>
+</svg>
+<header class="head">
+<div class="wrap bar">
+<div class="left">
+<div class="logo"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#007665"/><path d="M9 25 16 11 27 24" fill="none" stroke="white" stroke-linecap="round" stroke-width="2.3"/><circle cx="9" cy="25" r="3.6" fill="#fff"/><circle cx="16" cy="11" r="3.6" fill="#ffb583"/><circle cx="27" cy="24" r="3.6" fill="#fff"/></svg>RouteOpt</div>
+<span class="divider"></span><div class="bread">DVRP<span class="crumb">/</span>混合割分离</div>
+</div>
+<div class="right">
+<button class="tool" id="showHelp"><svg><use href="#help"/></svg>读图说明</button>
+<button class="tool" id="resetAll"><svg><use href="#reset"/></svg>重新开始</button>
+</div>
+</div>
+</header>
+<main class="wrap">
+<div class="intro">
+<div><h1>沿着客户改派寻找混合割</h1><p>新客户 7 到达后，跟着两辆在途车的备选路径，一步步选出基础集合（Base Set）。</p></div>
+<div class="tog" role="group" aria-label="操作模式">
+<button id="guide" aria-pressed="true"><svg><use href="#walk"/></svg>分步演示</button>
+<button id="free" aria-pressed="false"><svg><use href="#touch"/></svg>自由选行</button>
+</div>
+</div>
+<div class="layout" id="mainArea">
+<section class="card map">
+<div class="panelhead spread"><h2>客户与车辆的关系</h2><div class="tabs" role="group" aria-label="切换原计划和当前 LP"><button id="old" aria-pressed="false">原计划</button><button id="lp" aria-pressed="true">当前 LP</button></div></div>
+<div class="canvas">
+<svg id="graph" viewBox="0 0 750 370" role="group" aria-label="客户和外部车辆的路径共现图。点选节点可切换参与取整的行。">
+<defs><filter id="soft" x="-50%" y="-40%" width="200%" height="200%"><feDropShadow dx="0" dy="3" stdDeviation="3" flood-color="#163b46" flood-opacity=".09"/></filter></defs>
+<g id="edges"></g>
+<g id="oldLayer">
+<g stroke="#678797" fill="none" stroke-width="4.5" stroke-linecap="round"><path d="M222 91L375 224"/><path d="M528 91L676 224"/></g>
+<g fill="#3d6171" font-weight="600" font-size="18">
+<rect x="258" y="139" width="85" height="33" rx="16" fill="#e7eef1"/><text x="300" y="162">原计划</text>
+<rect x="559" y="139" width="85" height="33" rx="16" fill="#e7eef1"/><text x="601" y="162">原计划</text>
+</g>
+<text font-size="19" x="375" y="335" fill="#496876">上一阶段尚未承诺的任务</text>
+</g>
+<g id="nodes"></g>
+</svg>
+</div>
+<div class="legend" id="legend">
+<span><i class="key"></i>客户行</span><span><i class="key square"></i>车辆行</span>
+<span><i class="key line"></i>计入左端</span><span><i class="key line off"></i>未计入</span>
+</div>
+<div class="hint"><svg class="ico"><use href="#pointer"/></svg><span id="hint"></span></div>
+</section>
+<section class="card explain" id="controller">
+<div id="guideTools">
+<div class="spread">
+<span class="stepnum" id="stepNum"></span>
+<button class="play" id="auto"><svg><use href="#play"/></svg>自动播放</button>
+</div>
+<div id="steps" role="group" aria-label="跳转步骤"></div>
+</div>
+<div id="manualTools" hidden><div class="spread"><span class="stepnum">自由选行</span><button class="play" id="emptySet">全部选中</button></div><div class="selectTools" id="selectTools"></div></div>
+<div aria-live="polite" aria-atomic="true"><h2 id="stageTitle"></h2><p id="stepText"></p></div>
+<div>
+<div class="selected">
+<div class="rowset"><small>客户 <i>C</i></small><div id="cset" class="chips"></div></div>
+<div class="rowset"><small>外部车辆 <i>D</i></small><div id="dset" class="chips"></div></div>
+</div>
+<div class="score" id="score">
+<div class="scoreline"><span id="scoreTitle">当前候选</span><span class="status" id="status"></span></div>
+<div class="calculation" aria-live="polite">
+<div><b id="lhs">0</b><small>左端</small></div><span>−</span><div><b id="rhs">0</b><small>右端</small></div><span>=</span><div><b id="diff">0</b><small>违反量</small></div>
+</div>
+<div id="arith"></div>
+</div>
+</div>
+<div id="actions"><button class="btn secondary" id="back"><svg><use href="#prev"/></svg>上一步</button><button class="btn primary" id="forward"></button></div>
+</section>
+</div>
+<div class="layout bottom">
+<section class="card tablecard">
+<div class="spread panelhead"><h2>逐条路径验算</h2><span class="fine" id="totalLabel"></span></div>
+<table aria-label="每条正值路径的命中数、割系数与左端贡献">
+<thead><tr><th>当前 LP 路径</th><th>命中行数</th><th>割系数</th><th>LP 值</th><th>左端贡献</th></tr></thead>
+<tbody id="rows"></tbody>
+<tfoot><tr><td colspan="4">左端合计</td><td id="total">0</td></tr></tfoot>
+</table>
+<div class="mathline" id="mathline"></div>
+</section>
+<section class="card compare">
+<h2>三行和五行，差在哪里？</h2>
+<p>点击下列组合，观察图中亮起的边和违反量。</p>
+<div class="tiles" id="tiles"></div>
+<p class="note">从前三行扩展到五行，新增三条各贡献 0.5 的路径。<b class="accent">左端增加 1.5，右端只增加 1</b>，于是多出了 0.5。</p>
+</section>
+</div>
+</main>
+<footer class="wrap">
+<details><summary>这个例子说明了什么？</summary>
+<p>上一阶段的客户归属决定先试哪些行。每次评价都用本轮 LP 的全部正值列。即使三行割未违反，仍可以沿其他车辆的服务选择继续扩展。改派关系只提供搜索顺序，不能保证找全所有违反割。</p>
+<p>这里只画出与改派有关的未承诺客户。两辆外部车辆各有两条取值 0.5 的备选路径，每个客户也恰好被覆盖一次。原始车场没有车辆选择行，直接返场的列在本例中的 LP 值为 0。图中连线表示路径包含的两行，不能当作行驶路线。</p>
+<p>演示采用完整混合 SRC，所有选中行的乘子均为 1/2。每列的系数是命中次数除以 2 后向下取整。图中的五条列恰好各涉及两行，所以可用边表示。一般路径可能含有更多客户，ng 路径按覆盖行实际访问次数计。使用有限记忆后还要复算违反量。</p>
+</details>
+</footer>
+<dialog id="helpBox" aria-labelledby="helpTitle"><div class="spread"><h2 id="helpTitle">怎么读这张图</h2><button id="closeHelp" aria-label="关闭"><svg><use href="#x"/></svg></button></div>
+<h3>① 对照两个阶段</h3><p>原计划中，车 k₁ 服务 3，车 k₂ 服务 6。新客户 7 到达后，切到“当前 LP”，看每辆车有哪些备选路径。LP 值 0.5 代表线性松弛解中该路径变量的取值。</p>
+<h3>② 选行，观察每条路径</h3><p>每个圆点代表一条客户覆盖行，每个方块代表一条外部车辆选择行。示例中每条边代表一条路径，两个端点都被选中时，这条路径的割系数为 1，左端增加 0.5。下方的弧线代表原始车场同时服务 7 和 6 的一条路径。</p>
+<h3>③ 计算违反量</h3><p>把所有路径的贡献加起来，再减去选中行数的一半向下取整。结果严格大于 0，当前 LP 解就违反了这条割。选中的行里同时有客户和外部车辆，才构成混合候选。</p>
+<h3>自己试试</h3><p>点击图上的节点可以自由选行。点一条边可以查看系数。使用键盘左右方向键切换演示步骤，空格键播放或暂停。</p></dialog>
+<script>
+'use strict';
+const $=s=>document.getElementById(s);
+const icon=(id,cl='ico')=>'<svg class="'+cl+'" aria-hidden="true"><use href="#'+id+'"/></svg>';
+const nodes=[
+ {id:'7',n:'7',x:74,y:224,tag:'新增客户'},
+ {id:'a',n:'k₁',x:222,y:91,tag:'在途车 k₁',car:true},
+ {id:'3',n:'3',x:375,y:224,tag:'原属 k₁'},
+ {id:'b',n:'k₂',x:528,y:91,tag:'在途车 k₂',car:true},
+ {id:'6',n:'6',x:676,y:224,tag:'原属 k₂'}
+];
+const edges=[
+ {id:'7a',name:'k₁ → 7',path:'M74 224L222 91',x:148,y:158},
+ {id:'a3',name:'k₁ → 3',path:'M222 91L375 224',x:298.5,y:158},
+ {id:'3b',name:'k₂ → 3',path:'M375 224L528 91',x:451.5,y:158},
+ {id:'b6',name:'k₂ → 6',path:'M528 91L676 224',x:602,y:158},
+ {id:'67',name:'O → 7 → 6',path:'M74 224 C74 305 140 322 222 322 L528 322 C610 322 676 305 676 224',x:375,y:322,origin:true}
+];
+const story=[
+ {set:'7',title:'从新客户 7 出发',text:'原来 k₁ 负责 3，k₂ 负责 6。先找出<b>哪辆在途车可以接手新客户 7</b>。从 7 出发，沿斜线向上看，能找到车 k₁。',next:'查看车 k₁ 的选择'},
+ {set:'7a',title:'车 k₁ 有两种选择',text:'k₁ 有两条备选路径，LP 值各为 0.5。一条接手新客户 7，另一条继续服务原客户 3。接下来把<b>可能被改派的客户 3</b> 也选进来。',next:'加入客户 3'},
+ {set:'7a3',title:'三行没有违反，继续找',text:'两条绿色路径各贡献 0.5，刚好等于右端 1。再看客户 3，除了 k₁，<b>车 k₂ 也可能接手它</b>。这给了我们下一步的方向。',next:'追踪到车 k₂'},
+ {set:'7a3b',title:'谁会受到车 k₂ 的影响？',text:'车 k₂ 原本服务客户 6，现在也有一条服务 3 的路径。把<b>车 k₂ 原计划中的客户 6</b> 加入，就可以检验这次改派涉及的五行。',next:'加入客户 6，检查五行'},
+ {set:'7a3b6',title:'五行割被违反了',text:'选中 6，车 k₂ 服务 6 的路径亮了，<b>原始车场同时服务 7 和 6 的路径</b>也亮了。五条路径各贡献 0.5，左端比右端多了 0.5。',next:'自己试着选行'}
+];
+const presets=[['7a3','第一组三行'],['3b6','第二组三行'],['7a3b6','完整五行']];
+const all='7a3b6';
+let step=0,free=false,old=false,sel=new Set('7'),pinned=-1,over=-1,timer=0;
+const count=(e,s=sel)=>[...e.id].filter(id=>s.has(id)).length;
+const fmt=n=>n===0?'0':String(n).replace('-','−');
+const sign=n=>n>0?'+'+fmt(n):fmt(n);
+const pressed=(e,b)=>e.setAttribute('aria-pressed',String(b));
+function numbers(s){
+ const lhs=edges.reduce((n,e)=>n+Math.floor(count(e,s)/2)*0.5,0);
+ const rhs=Math.floor(s.size/2);
+ return {lhs,rhs,diff:lhs-rhs};
+}
+function chip(n){return '<span class="chip '+(n.car?'v':n.id==='7'?'new':'')+'">'+n.n+'</span>'}
+function draw(){
+ $('nodes').innerHTML=nodes.map(n=>{
+ const sh=n.car?'<rect class="shape" x="-41" y="-32" width="82" height="64" rx="17"/><use href="#truck" x="-23" y="-16" width="46" height="32" class="car"/>':'<circle class="shape" r="34"/><text class="number" y="10">'+n.n+'</text>';
+ const hl=n.car?'<rect class="halo" x="-46" y="-37" width="92" height="74" rx="21"/>':'<circle class="halo" r="39"/>';
+ const tagoff=n.id==='7'?-10:n.id==='6'?10:0;
+ return '<g class="node" id="nd'+n.id+'" data-id="'+n.id+'" tabindex="0" role="button" aria-label="'+(n.car?'外部车辆 ':'客户 ')+n.n+'" transform="translate('+n.x+' '+n.y+')"><circle r="48" fill="transparent"/>'+hl+'<g filter="url(#soft)">'+sh+'</g><text class="tag" x="'+tagoff+'" y="'+(n.car?-50:-85)+'">'+n.tag+'</text></g>';
+ }).join('');
+ $('edges').innerHTML=edges.map((e,j)=>{
+ const badge=e.origin?'<rect class="bubble" x="-150" y="-22" width="300" height="44" rx="22"/><use href="#depot" x="-131" y="-12" width="24" height="24" style="color:#406673"/><text class="edgenum return-text" x="-19" y="7">原始车场 · 7 → 6</text><path d="M75 -10v20" stroke="#b5ccce"/><text class="edgenum" x="110" y="6">0.5</text>':'<rect class="bubble" x="-29" y="-17" width="58" height="34" rx="17"/><text class="edgenum" y="6">0.5</text>';
+ return '<g class="edge" id="edge'+j+'" data-i="'+j+'"><title>'+e.name+'，LP 值为 0.5</title><path d="'+e.path+'" stroke="transparent" stroke-width="33" fill="none"/><path class="track" d="'+e.path+'"/><path class="shine" pathLength="500" d="'+e.path+'"/><g transform="translate('+e.x+' '+e.y+')">'+badge+'</g></g>';
+ }).join('');
+ $('selectTools').innerHTML=nodes.map(n=>'<button id="pick'+n.id+'" aria-label="选择'+(n.car?'车':'客户')+n.n+'">'+n.n+'</button>').join('');
+ $('steps').innerHTML=story.map((x,i)=>'<button id="jump'+i+'" title="'+(i+1)+' · '+x.title+'" aria-label="第'+(i+1)+'步，'+x.title+'"></button>').join('');
+ $('tiles').innerHTML=presets.map(([s,name],j)=>{
+ const {diff}=numbers(new Set(s));
+ return '<button class="tile" id="tile'+j+'"><span class="tname">'+name+'</span><span class="chain">'+nodes.filter(n=>s.includes(n.id)).map(chip).join('')+'</span><b class="tvalue '+(diff>0?'positive':'')+'">'+sign(diff)+'</b>'+icon('next')+'</button>';
+ }).join('');
+ $('rows').innerHTML=edges.map((e,j)=>'<tr id="row'+j+'"><td><button class="edge-name" aria-label="查看路径'+e.name+'的贡献">'+icon(e.origin?'depot':'truck')+e.name+'</button></td><td><span class="hit" id="hit'+j+'"></span></td><td id="coef'+j+'"></td><td>0.5</td><td id="value'+j+'"></td></tr>').join('');
+}
+function lineInfo(){
+ const i=over<0?pinned:over;
+ edges.forEach((e,j)=>{
+ $('edge'+j).classList.toggle('focus',i===j&&!old);
+ $('row'+j).classList.toggle('hot',i===j&&!old);
+ });
+ let tip='每条边是一条路径。选中两端，左端就增加 0.5。';
+ if(free)tip='点圆点或方块切换选中状态，点一条边查看它的左端贡献。';
+ if(i>=0){
+ const e=edges[i],m=count(e),f=Math.floor(m/2);
+ tip=e.name+'　命中 '+m+' 行，系数 ⌊'+m+' / 2⌋ = '+f+'，贡献 '+f+' × 0.5 = '+(f/2)+'。';
+ }
+ if(old)tip='原计划只用于判断谁可能被改派。验算始终使用当前 LP 的路径。';
+ $('hint').textContent=tip;
+}
+function render(){
+ const s=story[step],{lhs,rhs,diff}=numbers(sel);
+ const cust=nodes.filter(n=>!n.car&&sel.has(n.id)),veh=nodes.filter(n=>n.car&&sel.has(n.id));
+ const mixed=cust.length>0&&veh.length>0;
+ pressed($('guide'),!free);pressed($('free'),free);pressed($('old'),old);pressed($('lp'),!old);
+ $('graph').classList.toggle('previous',old);
+ $('legend').hidden=old;
+ $('guideTools').hidden=free||old;$('manualTools').hidden=!free||old;
+ $('stageTitle').textContent=old?'上一阶段，任务怎样分配？':free?(diff>0?'找到了违反的五行割':!mixed?'从两类行中选择':'已选 '+cust.length+' 个客户和 '+veh.length+' 辆车'):s.title;
+ $('stepText').innerHTML=old?'原来车 k₁ 负责客户 3，车 k₂ 负责客户 6。客户 7 还没有出现。这两个原有客户都<b>尚未承诺服务</b>，重优化时可以改派。':!free?s.text:!mixed?'至少选一个客户和一辆外部车辆，才能得到混合候选。可以点击图上任意节点，也可以用上面的按钮切换。':diff>0?'五条路径都命中两行，合计 2.5。试着去掉任一客户或车辆，观察哪两条路径的贡献消失了。':'此时有 <b>'+lhs*2+' 条路径</b>同时命中两行，左端为 '+lhs*2+' × 0.5 = '+lhs+'。选了 '+sel.size+' 行，右端为 ⌊'+sel.size+' / 2⌋ = '+rhs+'。违反量必须严格大于 0。';
+ $('stepNum').textContent='步骤 0'+(step+1)+' / 05';
+ story.forEach((_,i)=>{
+ const a=$('jump'+i);a.className=i===step?'active':step>i?'past':'';pressed(a,i===step)
+ });
+ $('auto').innerHTML=icon(timer?'pause':'play')+(timer?'暂停演示':'自动播放');
+ $('back').disabled=!free&&!old&&step===0;
+ $('back').hidden=old;
+ $('back').innerHTML=free?icon('reset')+'清空选择':icon('prev')+'上一步';
+ $('forward').innerHTML=(old?'返回当前 LP':free?'回到分步演示':s.next)+icon('next');
+ $('cset').innerHTML=cust.map(chip).join('')||'<span class="empty">∅</span>';
+ $('dset').innerHTML=veh.map(chip).join('')||'<span class="empty">∅</span>';
+ $('scoreTitle').textContent=old?'当前 LP 的验算结果':mixed?sel.size+' 行混合候选':'已选 '+sel.size+' 行';
+ $('status').textContent=!mixed?(veh.length?'待选客户':cust.length?'待选车辆':'待选行'):diff>0?'违反':'未违反';
+ $('score').classList.toggle('win',diff>0);
+ $('lhs').textContent=fmt(lhs);$('rhs').textContent=fmt(rhs);$('diff').textContent=sign(diff);
+ $('total').textContent=fmt(lhs);
+ $('arith').innerHTML='<span>乘子 <b>1/2</b></span><span>'+lhs*2+' × 0.5 − ⌊'+sel.size+' / 2⌋ = <b>'+fmt(diff)+'</b></span>';
+ $('totalLabel').textContent=lhs*2+' / 5 条路径有贡献';
+ $('mathline').textContent='每列系数 = ⌊命中行数 / 2⌋　 ·　右端 = ⌊'+sel.size+' / 2⌋ = '+rhs+'　 ·　⌊ ⌋ 表示向下取整。';
+ nodes.forEach(n=>{
+ const elem=$('nd'+n.id);
+ elem.querySelector('.tag').textContent=old&&n.id==='7'?'尚未到达':n.tag;
+ elem.setAttribute('tabindex',old?'-1':'0');
+ elem.setAttribute('aria-disabled',String(old));
+ elem.classList.toggle('picked',sel.has(n.id));pressed(elem,sel.has(n.id));pressed($('pick'+n.id),sel.has(n.id));
+ });
+ edges.forEach((e,j)=>{
+ const m=count(e),f=Math.floor(m/2);
+ const elem=$('edge'+j);
+ const was=elem.classList.contains('done');
+ elem.classList.toggle('done',!!f);elem.classList.toggle('flash',!was&&!!f);
+ $('row'+j).classList.toggle('effective',!!f);
+ $('hit'+j).textContent=m;$('hit'+j).classList.toggle('on',!!f);
+ $('coef'+j).textContent=f;$('value'+j).textContent=fmt(f/2);
+ });
+ presets.forEach(([keys],j)=>pressed($('tile'+j),keys.length===sel.size&&[...keys].every(k=>sel.has(k))));
+ lineInfo();
+}
+function stop(){clearTimeout(timer);timer=0}
+function resetFocus(){pinned=-1;over=-1}
+function goto(i,keep=false){
+ if(!keep)stop();
+ step=Math.max(0,Math.min(4,i));free=false;old=false;sel=new Set(story[step].set);
+ resetFocus();render();
+}
+function edit(s){stop();old=false;free=true;sel=new Set(s);resetFocus();render()}
+function flip(id){
+ if(old)return;
+ const v=new Set(sel);v.has(id)?v.delete(id):v.add(id);edit(v);
+}
+function changeView(b){stop();old=b;resetFocus();render()}
+function play(){
+ if(timer){stop();render();return}
+ if(matchMedia('(max-width:880px)').matches)seeGraph();
+ if(old||free||step===4)goto(0);
+ function tick(){
+ if(step<4){
+ timer=setTimeout(()=>{goto(step+1,true);tick()},5200);
+ }else stop();
+ render();
+ }
+ tick();
+}
+function seeGraph(){
+ if($('mainArea').getBoundingClientRect().top<0)$('mainArea').scrollIntoView({behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'instant':'smooth',block:'start'});
+}
+draw();
+$('showHelp').onclick=()=>{stop();render();$('helpBox').showModal()};
+$('closeHelp').onclick=()=>$('helpBox').close();
+$('helpBox').onclick=e=>{if(e.target!==$('helpBox'))return;const box=$('helpBox').getBoundingClientRect();if(e.clientX<box.left||e.clientX>box.right||e.clientY<box.top||e.clientY>box.bottom)$('helpBox').close()};
+$('resetAll').onclick=()=>goto(0);
+$('guide').onclick=()=>goto(step);
+$('free').onclick=()=>edit(sel);
+$('emptySet').onclick=()=>edit(all);
+$('old').onclick=()=>changeView(true);
+$('lp').onclick=()=>changeView(false);
+$('auto').onclick=play;
+$('back').onclick=()=>free?edit(''):goto(step-1);
+$('forward').onclick=()=>{
+ if(old)changeView(false);
+ else if(free)goto(step);
+ else if(step<4)goto(step+1);
+ else edit(sel);
+ if(matchMedia('(max-width:880px)').matches)seeGraph();
+};
+nodes.forEach(n=>{
+ const el=$('nd'+n.id);el.onclick=()=>flip(n.id);
+ el.onkeydown=e=>{if(e.key===' '||e.key==='Enter'){e.preventDefault();flip(n.id)}};
+ $('pick'+n.id).onclick=()=>flip(n.id)
+});
+edges.forEach((e,i)=>{
+ for(const el of [$('edge'+i),$('row'+i)]){
+ el.onmouseenter=()=>{if(matchMedia('(hover: hover)').matches){over=i;lineInfo()}};
+ el.onmouseleave=()=>{over=-1;lineInfo()};
+ el.onclick=()=>{if(old)changeView(false);pinned=i===pinned?-1:i;over=-1;lineInfo();if(el.tagName==='TR')seeGraph()}
+ }
+});
+story.forEach((_,i)=>$('jump'+i).onclick=()=>goto(i));
+presets.forEach(([keys],i)=>$('tile'+i).onclick=()=>{edit(keys);seeGraph()});
+document.addEventListener('keydown',e=>{
+ if($('helpBox').open||e.defaultPrevented||e.altKey||e.ctrlKey||e.metaKey)return;
+ if(e.key==='Escape'){resetFocus();lineInfo()}
+ if(!old&&!free){
+ if(e.key==='ArrowLeft')goto(step-1);
+ if(e.key==='ArrowRight')goto(step+1);
+ if(e.key===' '&&e.target===document.body){e.preventDefault();play()}
+ }
+});
+document.addEventListener('visibilitychange',()=>{if(document.hidden&&timer){stop();render()}});
+goto(0);
+</script>
+</body>
+</html>

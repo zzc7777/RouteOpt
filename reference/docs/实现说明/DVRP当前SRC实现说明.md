@@ -1,14 +1,14 @@
 # DVRP 当前 SRC 实现说明
 
-> 状态：已完成（含默认范围Rank-1扩展及可选弧记忆；速度证据分轮记录）
+> 状态：已完成：A 共享记忆、C 分起点自适应记忆及 C 可选的并集退割复查
 >
-> 最后更新：2026-12-01（A08弧记忆与受控缩减通过本轮正确性验证，证据见独立导读；SRC有效性依据不变）
+> 最后更新：2026-12-17
 
 本文把已有 C2 割内核和 C3 生产调度串起来，回答“当前到底怎么做”，不另建实现计划。标准客户SRC的数学构造与适用条件见[SRC一致性证明](../研究/模型和割平面/分起点路径索引建模/补充-DVRP与标准SRC的一致性证明.md)。本文单独记录实际支持范围、配置和运行流程；逐方法细节及历史测试仍分别维护在[C2导读](DVRP节点记忆lm-SRC流程与方法导读.md)和[C3导读](DVRP生产割调度流程与方法导读.md)。
 
 ## 1. 当前不是把论文所有 SRC 都搬过来
 
-当前在lm-1SRC/3SRC之上，增加原版默认基集上限5内的全部10个大小/乘子模板。完整表和证明见[设计13](../设计/M1-标准BP-DVRP/13-默认范围Rank1扩展文件与接口.md)。C2负责系数、分离、记忆和定价，C3负责生产BP的根节点/全树加割循环；不等于已复制原版所有候选和记忆管理策略。
+当前在lm-1SRC/3SRC之上，增加原版默认基集上限5内的全部10个大小/乘子模板。模板和分离步骤见[节点记忆导读](DVRP节点记忆lm-SRC流程与方法导读.md)。C2负责系数、分离、记忆和定价，C3负责生产BP的根节点/全树加割循环；不等于已复制原版所有候选和记忆管理策略。
 
 术语上，全1分子对应此前统一乘子形式的SRC；不同客户分子不同的模板属于更一般的客户行Rank-1割。代码沿用`LmSrc`家族名，但不能把“统一p的SRC”与全部加权模板混为一谈。加权有效性另见设计13，原有数学稿未改动。
 
@@ -16,17 +16,50 @@
 | --- | --- |
 | 基集 C | 1、3、4、5个本阶段待规划客户 |
 | RHS | 客户分子总和除以公共分母向下取整 |
-| 节点记忆 M | 默认，包含C；只含本阶段客户，不含任何起点/返回节点 |
+| 节点记忆 M | 默认起始类型，包含C；只含本阶段客户，不含任何起点/返回节点 |
 | 弧记忆 E | 可选，无向客户连接；未记忆连接清余数，C内部连接也不例外 |
 | 路线系数 | 每个记忆段加权访问和除以分母取整，再相加；ng按次数计 |
 | 起点 | 所有起点的列进入同一条割行，路线身份不变；外部空路线系数0 |
-| 支持组合 | 四种弧分支×普通/桶图，ng开/关；可与RCC并用 |
+| 支持组合 | A 保留原有组合；C 的生产入口要求 aligned 调度、双向桶图和 RouteOpt 割调度。ng 开/关，可与 RCC 并用 |
 | 记忆/活动管理 | A02可受控退出不活跃割；A08可选一次/节点记忆缩减，改变后重建及重新定价 |
-| 不支持 | RF＋cuts；目录外乘子/基集6以上、记忆选择MIP、自动Node→Arc切换及完整回滚策略 |
+| 不支持 | RF＋cuts；目录外乘子/基集6以上、记忆选择MIP；未增加“分起点记忆、统一切换”模式 |
 
 这里“节点记忆”的节点指路径中的客户点，不是搜索树节点。lm记忆用于算割系数，ng记忆用于限制重复访问，两者不是同一份状态。
 
 下文M的计算是默认节点记忆路径；弧记忆、双向拼接、缩减及本轮证据见[A08详细导读](DVRP弧记忆Rank1与记忆缩减模块与方法导读.md)，不能把节点集包含关系直接套到连接记忆。
+
+### 1.1 两种记忆策略
+
+| 模式 | 每条割的记忆集合 | 节点记忆与弧记忆的切换 |
+| --- | --- | --- |
+| A：`shared`（默认） | 所有起点共用 | 统一选择、转换 |
+| C：`per-start` | 原始车场一份，每个参与重规划的外部起点各一份 | 各起点独立选择、转换，同一行允许混用 |
+
+[运行与日志对照见 §9.1](#91-动态实例-ac-对照)；[系数推导与六列算例](../需求/DVRP普通lm-SRC分起点记忆集合需求.md)说明为什么只加一条客户割。
+
+两种模式都只使用一套基集、乘子、割 ID、右端和对偶。C 在没有外部起点时沿用 A 的流程。选择 C 用 `--profile aligned --lm-scope per-start`，保留双向桶图和 RouteOpt 割调度；不需要另加切换参数。
+
+1. [初始选择](../../../packages_dvrp/application/dvrp/src/column_generation/src/node_refinement.cpp)：第一次进入根节点割循环时，用当前 RMP 中每个起点的真实路线列计算各自的平均客户访问次数（不按 λ 加权，直接返场为 0）。容量轴超过 8 或时间轴超过 30 才从弧记忆开始；无列按 0 处理。`--lm-memory node` 允许自动选择，`--lm-memory arc` 指定从弧记忆开始。子节点沿用继承行中的起点类型，新动态阶段重新建立。
+2. [分离与提交](../../../packages_dvrp/application/dvrp/src/cuts/src/cut_controller.cpp)：先全局选基集与乘子，再把支持路线按 `startKey` 分组。新割无支持时，节点记忆取基集，弧记忆取基集内部不同客户的无向连接。普通扩充、受控缩减都不跨起点；按列的原始 LP 值复核整行。更新后重新计算已有列，新列按同一规则入模。例如基集 {1,2,3}，起点 42 记住客户 4，而起点 77 的弧记忆没有连接 {1,4}、{4,2}，序列 1→4→2 的半权系数分别为 1 和 0。
+3. [定价](../../../packages_dvrp/application/dvrp/src/pricing/src/labeling_common.cpp)：每轮按起点编译非零对偶的记忆转移。只有规则完整相同、原有分支与价格条件相容且试探时限一致，才允许共享后向搜索；每条路线的余数仍从零开始。
+4. [割后重新定价](../../../packages_dvrp/application/dvrp/src/column_generation/src/root_cg_controller.cpp)：C 对各起点分别计方向时限。共享后向组仅按代表起点归因；节点记忆超限时只为该起点重放历史支持、转换为弧记忆并重新分组定价。一次转换不改变其他起点；失败时按原规则回滚。总时限不续期，阶段硬超时不会触发按车转换。行级尾停仍只作一次判断，全部起点均为弧记忆时使用弧记忆的尾停参数。
+5. [日志](../../../packages_dvrp/application/dvrp/src/configuration/src/solver_profile.cpp)：看 `CONFIG lm_scope`、`ROOT_CUT lm_start_modes`（如 `0:node,42:arc`）、转换动作中的 `start=` 及 `cut_arc_conversions`。仅对进入分起点分离的根节点轮次输出起点表。`priced_arc_lm` 表示至少有一份弧记忆的行数，混合行只计一次。
+
+**2026-12-16 正确性回归**：MSVC Release / CPLEX，独立目录 `build/lm-ac`，两组共 46 项通过。包含 [多起点全局分离、单起点转换与动态阶段核验](../../../packages_dvrp/application/dvrp/test/cuts/arc_memory_cg_test.cpp)、[原地更新与冷建矩阵对照](../../../packages_dvrp/application/dvrp/test/cuts/cut_cg_test.cpp) 和 [后向共享、超时归属及独立逐路径核价](../../../packages_dvrp/application/dvrp/test/cuts/arc_memory_pricing_test.cpp)。两阶段小例中，时刻 5 有两辆车在途并新增三个请求；A/C 每阶段均与独立整路径模型的最优值一致，实际行驶总距离都是 80。这不是正式速度对照。
+
+### 1.2 分起点时，退割可选用记忆并集复查
+
+`--lm-retirement dual` 是原策略（默认）。在 aligned 的[非活动割清理](../../../packages_dvrp/application/dvrp/src/column_generation/src/node_refinement.cpp)中，非可行性必需的行若对偶绝对值小于 `1e-6`，就进入移除名单。
+
+`--lm-retirement union` 只适用于 C，要求启用活动割管理和 lm-SRC。对上述候选中有多份起点记忆、割循环尚未停止的普通 lm-SRC，增加一次判断：
+
+1. 对同一行的所有起点（包括本轮没有正权重列的起点），分别取节点集合与无向弧集合的并集。若两个端点都在节点并集中，或这条连接在弧并集中，保留余数。弧的端点不会自动变成节点记忆。
+2. 用[临时规则](../../../packages_dvrp/rank1_cuts/src/lm_src_controller.cpp)重算当前整行左端。每条路线从零开始；按原 LP 权重求和，右端只算一次。若左端减右端大于 lm 违反容差，本次暂留**原行**；否则照常退割。后续仍可以再检查并退割。
+3. 不把并集写回主问题、定价或历史记忆，不把暂留视为已经加强割。后续是否真正加强，仍由分离与提交决定。若复查中途耗尽预算，不提交半批退割。单起点、RCC 以及割循环已经停止时的清理不变。
+
+例：半权基集 {1,2,3}，两个起点的节点记忆各额外包含 4 或 5。路线 1→4→5→2 在两份单独记忆下的系数都是 0，临时并集下是 1；路线 1→6→2 在并集下仍为 0，而完整记忆下是 1。是否暂留要看所有路线加权后的整行，不是只看这一列。
+
+日志中 `CONFIG lm_retirement` 标识策略。`SOLVE` 和 `METRICS` 的 `cut_union_checks`、`cut_union_kept` 分别表示完成复查与暂留的行次（同一行可重复统计）；实际退掉的行另看 `cut_retired_lm`。
 
 ## 2. 从一个分数解走完整条调用链
 
@@ -137,7 +170,7 @@ $$
 \bar c_A+\sum_{s:u_{A,s}>u_{B,s}}(-\sigma_s)\le\bar c_B.
 $$
 
-一个相同后缀在共同重置之前最多令A多付一次该割罚值；共同重置后余数相同。这解释了补偿的来源，完整条件见[证明附页第4节](../设计/M1-标准BP-DVRP/12a-割平面正确性与验证.md#4-路线-rc-与标签状态)。LIGHT/HEAVY可以粗筛漏列，但不能发布精确定价证明。
+一个相同后缀在共同重置之前最多令A多付一次该割罚值；共同重置后余数相同。这解释了补偿的来源。LIGHT/HEAVY可以粗筛漏列，但不能发布精确定价证明。
 
 源码：[pricing_controller.cpp](../../../packages_dvrp/application/dvrp/src/pricing/src/pricing_controller.cpp) 的 `Work`、`extend()`、`dominates()`、`recover()`。
 
@@ -145,7 +178,7 @@ $$
 
 生产调度在 `DVRP_NodeSolver::solve()` 委托的节点循环内进行：Cost LP完成EXACT列生成，并先处理ng加强，再尝试找割。提交后重建和重新定价；若第一次定价就触及标签上限，还没有走到自动加割步骤。
 
-| 选项/预算 | 当前默认或含义 |
+| 选项/预算 | 历史基础调度的默认值或含义（非 aligned 的实际配额） |
 | --- | --- |
 | `CutMode` | 生产默认Off；LmSrc只找SRC，Both同时允许RCC/SRC |
 | `CutScope` | 默认RootOnly：只有根生成新割，子节点继承；EveryNode允许子节点也生成 |
@@ -161,6 +194,39 @@ $$
 
 ## 9. 怎样运行和理解结果
 
+### 9.1 动态实例 A/C 对照
+
+**目的**：比较共享记忆（A）与分起点自适应记忆（C）的整体效果。两组使用同一个可执行文件、同一条请求披露轨迹和同一套 `aligned` 配置，不给已知上界。只改变 `--lm-scope`。没有 B 组，因此不能把结果拆成“集合分开”和“分别切换”两项独立收益。
+
+只比较退割规则时，两次都用 `--lm-scope per-start`，分别指定 `--lm-retirement dual` 与 `--lm-retirement union`。复现配置与实测见[动态 RC103 退割对照](../结果/DVRP分起点lm-SRC记忆并集退割对照.md)。
+
+从仓库根目录在 PowerShell 运行。先关闭其他高负载程序，保持同一电源模式。下例使用[动态 RC103 第 1 条轨迹](../../../packages_dvrp/application/dvrp/instance/chen_xu_2006_event_v1/rc103_r01.txt)，不是静态 RC103。`--stage-seconds 300` 是**每个阶段**的求解时限，整条轨迹可能远超五分钟。某一阶段超时即停止该次仿真，保留结果供诊断。
+
+```powershell
+$solver = '.\build\lm-union-1217\Release\dvrp_solve.exe'
+$instance = '.\packages_dvrp\application\dvrp\instance\chen_xu_2006_event_v1\rc103_r01.txt'
+$out = New-Item -ItemType Directory -Path ("build\lm-ac-rc103-" + (Get-Date -Format 'yyyyMMdd-HHmmss')) -ErrorAction Stop
+
+# A：共享记忆；C：分起点自动选择与转换。两个进程按顺序运行。
+foreach ($scope in 'shared', 'per-start') {
+    $log = Join-Path $out.FullName "$scope.log"
+    $err = Join-Path $out.FullName "$scope.err"
+    & $solver $instance --profile aligned --lm-scope $scope --stage-seconds 300 1> $log 2> $err
+    Write-Host "$scope exit=$LASTEXITCODE log=$log"
+    Select-String -LiteralPath $log -Pattern '^(SUMMARY|WALL) '
+}
+```
+
+**怎样判断结果：**
+
+1. 先核对两份日志的 `CONFIG lm_scope`。看 `SUMMARY complete`、`solve_calls` 和 `actual_distance`，两边都完成时再比较 `WALL seconds`。未完成时记录停止阶段、`SOLVE status`、最后的上下界和对应 `.err`，不要把提前退出当作加速。
+2. 再找 `STAGE external_starts > 0` 且有实际 lm 割的阶段。结合 `METRICS cut_lm`（新增行数）、`ROOT_CUT lm_start_modes`（根节点分离时的各起点类型）、`cut_arc_conversions` 和带 `start=` 的转换记录，确认 C 是否有机会发挥作用。起点类型相同不代表记忆集合相同；没有外部起点时 C 沿用 A。
+3. 针对同一阶段输入比较 `exact_calls`、`exact_seconds`、`backward_seconds`、`cut_rounds` 和 `root_lower_bound`。若 A/C 选了不同的等价最优路线，后续车辆起点、剩余容量或待服务客户可能不同。此时整条轨迹仍可比较，但不能把同一事件时刻的耗时差直接解释成同一个定价子问题的加速。
+
+### 9.2 历史静态回归
+
+下面的静态脚本用来检查原有流程，不用于判断分起点记忆的收益。
+
 只测试SRC、桶图、根节点新割：
 
 ```powershell
@@ -169,6 +235,6 @@ python packages_dvrp/application/dvrp/test/cuts/run_solomon56.py --cuts lm --bac
 
 改 `--scope tree` 可在全树生成，改 `--cuts both` 可同时启用RCC。本脚本当前默认400万标签、每例最多五分钟；生产默认仍20万。它是静态56例测试入口，不是新增生产CLI。
 
-日志 `cut_lm` 表示新增lm割数，`cut_updates`表示记忆更新，`cut_rounds`表示成功批次。打开lm开关不保证实际加入了割，必须看统计；加割后下界可能增强，但定价状态增多、支配变弱，总耗时不一定下降。
+对生产求解器，`METRICS cut_lm` 是实际新增的 lm 割数，`cut_rounds` 是成功批次；`ROOT_CUT updates` 是该轮该割族的新增与更新合计。不要将 `CONFIG cut_updates`（配置值）当作实际更新次数。启用 lm 不保证实际加割，也不保证提速。
 
-历史独立验证见[C2模块](DVRP节点记忆lm-SRC模块.md#5-验证证据)与[C3验证报告](../结果/DVRP生产割调度验证与速度结果.md)。[默认范围扩展](../结果/DVRP默认范围Rank1验证与速度结果.md)后已完成[预算/候选协调](../结果/DVRP高阶割预算协调验证与速度结果.md)：281项全量回归与正式整树对照通过，R101和三外部起点例提速，RC101仍有未完成及相对小割版退化。不将割种类更多等同于普遍加速；默认cuts仍关闭，原版/Java/实例不改。
+历史独立验证见[C2 验证](DVRP节点记忆lm-SRC流程与方法导读.md#验证证据)与[C3验证报告](../结果/DVRP生产割调度验证与速度结果.md)。[默认范围扩展](../结果/DVRP默认范围Rank1验证与速度结果.md)后已完成[预算/候选协调](../结果/DVRP高阶割预算协调验证与速度结果.md)：281项全量回归与正式整树对照通过，R101和三外部起点例提速，RC101仍有未完成及相对小割版退化。不将割种类更多等同于普遍加速；该轮使用的基础选项默认关闭 cuts；上面的 A/C 命令使用 `aligned`，默认允许 RCC 和 lm-SRC。

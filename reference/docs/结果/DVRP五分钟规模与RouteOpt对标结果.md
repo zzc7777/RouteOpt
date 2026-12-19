@@ -215,7 +215,7 @@ cmake --build build/cut-budget-20261129/compile --config Debug --target dvrp_cut
 ctest --test-dir build/cut-budget-20261129/compile -C Debug -R "dvrp_cut_(cg|bp)_" --output-on-failure -j 1
 ```
 
-Debug为26项；Release两组分别74、47项。本轮未commit/push；用户数学稿重命名保留。接口与完整工作量公式并入[设计13](../设计/M1-标准BP-DVRP/13-默认范围Rank1扩展文件与接口.md)，行为见[lm模块](../实现说明/DVRP节点记忆lm-SRC模块.md)及[调度导读](../实现说明/DVRP生产割调度流程与方法导读.md)。
+Debug为26项；Release两组分别74、47项。本轮未commit/push；用户数学稿重命名保留。分离与提交行为见[lm模块](../实现说明/DVRP节点记忆lm-SRC流程与方法导读.md)及[调度导读](../实现说明/DVRP生产割调度流程与方法导读.md)。
 
 ### RC101退化定位与原版对照（2026-11-29追加）
 

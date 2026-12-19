@@ -2,7 +2,7 @@
 
 > 状态：已完成实现、本轮正确性验证与代表消融；未显示总体提速，保持Node默认、缩减关闭。
 >
-> 最后更新：2026-12-01
+> 最后更新：2026-12-01（本页保留 A08 当轮口径；2026-12-16 的 CLI、自动切换、后向共享和 A/C 边界以[当前 SRC 实现说明](DVRP当前SRC实现说明.md)为准）
 
 ## 1. 本次改变什么
 
@@ -198,6 +198,6 @@ python build/a08-arc-memory-20261201/run_performance.py performance-01 --audit -
 
 实验脚本与原始流水保存在本机忽略目录build，不属于新增生产CLI；可持久追踪的数学/应用回归在新增3个test cpp中。简版需求已合并至本导读，不保留第二份已完成需求。
 
-当前不包含：原版完整记忆选择优化器、自动Node→Arc切换、跨阶段状态复用，以及所有实例的提速保证。没有全量55例复测、真实大规模动态性能或原版C204/R204长回归。本次不commit/push。
+A08 原始交付时不包含：原版完整记忆选择优化器、自动Node→Arc切换、跨阶段状态复用，以及所有实例的提速保证。没有全量55例复测、真实大规模动态性能或原版C204/R204长回归。本次不commit/push。
 
-来源核对：原版 `packages/rank1_cuts/chg_rc_getter/src/fill_data.cpp` 的双向连接映射、`update_rc.cpp` 的重置/加权及桥进位、`rank1_separation_controller.cpp` 的记忆重构；本版不是原版全部策略的逐行移植。稳定接口见[设计17](../设计/M1-标准BP-DVRP/17-弧记忆Rank1与记忆缩减文件接口.md)。
+来源核对：原版 `packages/rank1_cuts/chg_rc_getter/src/fill_data.cpp` 的双向连接映射、`update_rc.cpp` 的重置/加权及桥进位、`rank1_separation_controller.cpp` 的记忆重构；本版不是原版全部策略的逐行移植。

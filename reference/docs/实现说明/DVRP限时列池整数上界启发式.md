@@ -25,7 +25,7 @@ A01是在LP自然出现整数方案时保存它；A05是在LP仍为分数时，�
 | 既有`validateIntegerRoutes` | 不信任MIP给出的目标或覆盖声明，独立重新核查最终路线 |
 | 既有BP见证接收 | 从节点结果先接收上界，再处理停止/分支；A05不自行剪枝 |
 
-公开BP/根CG接口不变；在选项中启用即可。主要生产入口见[CG](../../../packages_dvrp/application/dvrp/src/column_generation/src/root_cg_controller.cpp)、[列池MIP](../../../packages_dvrp/application/dvrp/src/heuristics/src/pool_mip.cpp)与[整数复核](../../../packages_dvrp/application/dvrp/src/stage/src/integer_witness.cpp)。稳定接口见[设计06第9节](../设计/M1-标准BP-DVRP/06-共同BP搜索树与整数恢复文件与接口.md#9-a05-限时列池-mip2026-11-30)。
+公开BP/根CG接口不变；在选项中启用即可。主要生产入口见[CG](../../../packages_dvrp/application/dvrp/src/column_generation/src/root_cg_controller.cpp)、[列池MIP](../../../packages_dvrp/application/dvrp/src/heuristics/src/pool_mip.cpp)与[整数复核](../../../packages_dvrp/application/dvrp/src/stage/src/integer_witness.cpp)。
 
 原流程为“解LP → A01捕获自然出现的整数解 → 定价”；现在仅在A01未得到整数解且预算允许时，插入“现有路线池 → 独立限时MIP → 复核并保存上界”，之后仍返回原定价流程。新增1个生产头、1个实现和1个测试文件；既有CG负责调用、阶段会话负责预算、BP负责接收、simulation负责日志，CMake负责独立构建接线。
 

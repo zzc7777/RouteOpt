@@ -2,9 +2,9 @@
 
 > 状态：已完成（对应当前根CG源码）
 >
-> 最后更新：2026-12-13
+> 最后更新：2026-12-19
 >
-> 能力、命令、验证和限制统一见[模块说明](DVRP根节点列生成模块.md)。本文解释实际代码，不是下一阶段计划。
+> 本页说明节点内的两阶段 RMP 和定价证明。上层见[共同 BP 搜索树](DVRP共同BP搜索树与整数恢复流程与方法导读.md)。
 
 2026-11-29增量：`solveLp`后增加整数见证筛查与独立核查，路线副本与最终LP快照分别保存；已实现并通过本轮回归，实际接线及验证范围见[A01导读](DVRP列生成中途整数见证.md)，不改变下面的定价证明流程。
 
@@ -26,7 +26,7 @@ rev8 在对齐模式下，`computeBound` 保留定价下界，`integerRouteLower
 
 公开入口只有 `solve`；`RootCgOptions/Result/Snapshot/Iteration/Bound` 都是数据对象，不负责执行算法。`RootCgDetail` 是同一cpp中的内部小函数，不是新类或可替换solver框架。
 
-源代码入口：[声明](../../../packages_dvrp/application/dvrp/src/column_generation/include/root_cg_controller.hpp)、[循环及统一重建](../../../packages_dvrp/application/dvrp/src/column_generation/src/root_cg_controller.cpp)、[ng/割加强决策](../../../packages_dvrp/application/dvrp/src/column_generation/src/node_refinement.cpp)。现由BP节点求解及测试调用；独立`dvrp_solve`已接动态求解，旧`main.cpp`仍只读取。职责拆分和失效边界见[内核整理导读](DVRP现有内核整理流程与方法导读.md)。
+源代码入口：[声明](../../../packages_dvrp/application/dvrp/src/column_generation/include/root_cg_controller.hpp)、[循环及统一重建](../../../packages_dvrp/application/dvrp/src/column_generation/src/root_cg_controller.cpp)、[ng/割加强决策](../../../packages_dvrp/application/dvrp/src/column_generation/src/node_refinement.cpp)。现由BP节点求解及测试调用；独立`dvrp_solve`已接动态求解，旧`main.cpp`仍只读取。
 
 ## 2. 接收阶段：`solve(stage, options)`
 
@@ -67,7 +67,7 @@ Phase-I的目标是人工变量总量，不是距离。
 
 根控制器把当前dual和剩余预算传给已选择的后端。普通标签和桶图标签不会在中途自动切换。每次调用仍逐个处理原始起点和全部外部起点，共用本轮时限。
 
-返回内容有两类：每个起点的最小rc及可行路线见证；每个起点至多K条达到 `rc<-1e-5` 的候选（底层默认1、BP默认16），必须包含最小rc见证。无可行路线的起点用空最小值，不伪造0。
+返回内容有两类：每个起点的最小rc及可行路线见证；每个起点至多K条达到 `rc<-1e-5` 的候选（批量取决于配置和定价层），必须包含最小rc见证。无可行路线的起点用空最小值，不伪造0。
 
 `classifyPricingStatus()` 先处理未完成状态；根循环不消费其部分候选。完整结果才进入 `validatePricingResult()`：
 
@@ -93,7 +93,7 @@ Phase-I的目标是人工变量总量，不是距离。
 
 没有候选只代表没有达到加列阈值的路线，不代表所有rc严格非负。
 
-`computeBound()` 用全部起点最小rc、对偶和及Phase-I人工rc计算保守数值下界，记录修正与舍入余量。数学依据和实际guard公式见模块说明、设计04，不在本文重复。
+`computeBound()` 用全部起点最小rc、对偶和及Phase-I人工rc计算保守数值下界，记录修正与舍入余量。令 `D` 为含分支、容量和活动割右端项的对偶目标，`m` 为客户、外部车辆及显式分支行数之和，`δ` 取 0、各起点最小 rc 和适用人工列 rc 的最小值。非空模型的连续界按 `D + m × (δ − rcGuard) − sumGuard` 再向负无穷舍入。两项误差保护和软盒排除条件见 [computeBound](../../../packages_dvrp/application/dvrp/src/column_generation/src/root_cg_controller.cpp)，并非有理数精确证书。
 
 `classifyBound()` 决定：
 

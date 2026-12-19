@@ -2,11 +2,11 @@
 
 > 状态：已完成（对应当前生产节点循环与继承实现）
 >
-> 最后更新：2026-12-13
+> 最后更新：2026-12-19
 
-这篇只解释 C3 如何调用已完成的 RCC/lm-SRC。割本身怎么计算，分别见[RCC导读](DVRP自动RCC分离流程与方法导读.md)、[lm-SRC导读](DVRP节点记忆lm-SRC流程与方法导读.md)；开关和范围见[模块说明](DVRP生产割调度模块.md)。
+[RCC 分离](DVRP自动RCC分离流程与方法导读.md) · [节点记忆 lm-SRC](DVRP节点记忆lm-SRC流程与方法导读.md) · [历史验证](../结果/DVRP生产割调度验证与速度结果.md)。生产命令行使用 `--cuts off|rcc|lm|both`、`--cut-scope root|tree`，具体组合以[配置检查](DVRP统一求解配置与观测模块.md)为准。
 
-`aligned` 的割调度另见[主链导读](DVRP定价主链对齐实现与导读.md#rev8-从列生成到下一次分支)。该配置启用 RCC 与 Rank-1，按分界资源选择弧记忆切换阈值，退割后重新求解。下文保留通用配置的活动割管理流程。
+`aligned` 的割调度另见[主链导读](DVRP定价主链对齐实现与导读.md#rev8-从列生成到下一次分支)。该配置启用 RCC 与 Rank-1，按分界资源选择弧记忆切换阈值，退割后重新求解。分起点记忆可在移除前[临时复查并集](DVRP当前SRC实现说明.md#12-分起点时退割可选用记忆并集复查)。下文保留通用配置的活动割管理流程。
 
 ## 1. 从哪儿进入
 
@@ -44,7 +44,7 @@ Phase-I 人工量仍为正时不找割。启用 ng 时，已有普通加强和�
 
 ## 4. `nextCuts` 做什么
 
-它是 [node_refinement.cpp](../../../packages_dvrp/application/dvrp/src/column_generation/src/node_refinement.cpp) 中的 `NodeCgDetail::nextCuts`，由 `root_cg_controller.cpp` 调用，不是新的公开求解器。输入是阶段会话、当前 LP、当前列、割选项、剩余截止时间和本节点统计；输出为一个新只读割快照，或“不更新”。职责拆分与统一重建见[内核整理导读](DVRP现有内核整理流程与方法导读.md)，候选和预算规则不变。
+它是 [node_refinement.cpp](../../../packages_dvrp/application/dvrp/src/column_generation/src/node_refinement.cpp) 中的 `NodeCgDetail::nextCuts`，由 `root_cg_controller.cpp` 调用，不是新的公开求解器。输入是阶段会话、当前 LP、当前列、割选项、剩余截止时间和本节点统计；输出为一个新只读割快照，或“不更新”。重建与重新定价见[节点列生成](DVRP根节点列生成流程与方法导读.md)。
 
 以 `Both` 为例：
 
@@ -120,7 +120,7 @@ Phase-I 人工量仍为正时不找割。启用 ng 时，已有普通加强和�
 
 ## 11. Solomon 56 脚本怎样调用现有算法
 
-用户只需启动 `test/cuts/run_solomon56.py`，不需要手动修改源码中的cuts开关。完整命令、输出和实际验证范围见[模块说明第6节](DVRP生产割调度模块.md#6-终端运行完整-solomon-56-实例)。脚本没有新建求解算法：
+`test/cuts/run_solomon56.py` 是早期专用割对照脚本，分别传 `--cuts off` 或 `--cuts both`，同批续跑加 `--resume`。当前静态复测使用[夜间工具](DVRP夜间静态瓶颈批测工具.md)。早期脚本的调用方式如下：
 
 ```text
 56个原始Solomon TXT
@@ -140,4 +140,4 @@ Phase-I 人工量仍为正时不找割。启用 ng 时，已有普通加强和�
 
 `main`负责本轮配置、输出锁、进程生命周期及续跑；当前活动子进程PID/命令写到`active.json`，结束后清除。Ctrl+C仅终止这个子进程，保留已落盘结果。`load_results`核对已完成日志指纹，续跑跳过所有已记录实例；未完成当前例重新求解。它不是求解器内部断点恢复，也不会复用中断节点的LP/标签。
 
-翌日换`--cuts both`会使用不同输出目录，但仍走同一生产BP链。两轮固定输入和其余选项，只比较cuts开关，原始实例、原版RouteOpt和生产CLI均不改变。
+改用`--cuts both`会使用不同输出目录，但仍走同一生产BP链。两轮固定输入和其余选项，只比较cuts开关，原始实例、原版RouteOpt和生产CLI均不改变。

@@ -10,7 +10,7 @@
 
 ## 1. 测试对象和口径
 
-对应[ng模块](../实现说明/DVRP动态ng-route模块.md)、[详细导读](../实现说明/DVRP动态ng-route流程与方法导读.md)和[设计10及证明](../设计/M1-标准BP-DVRP/10-动态ng-route文件接口与正确性.md)。只启用已确认的单向、计次、有界ng和单调加强；RF及CLI默认仍无ng。没有双向、cuts、消弧或整数解启发式。
+对应[详细导读](../实现说明/DVRP动态ng-route流程与方法导读.md)。只启用已确认的单向、计次、有界ng和单调加强；RF及CLI默认仍无ng。没有双向、cuts、消弧或整数解启发式。
 
 Windows、MSVC 19.44、C++20、CPLEX 22.1，solver线程1；性能串行运行，不与构建/CTest并行，不输入已知上界。冻结版本从`93f0c08`导出至`build/ng-route/baseline-src`，单独编译，不修改原版`packages/`。
 

@@ -34,7 +34,7 @@ R103旧失败记录保留，汇总采用修复后23.27秒、最优1208.7的专�
 
 各批`summary.json`、`manifest.json`、`runs/<实例>-current/attempt-001/`保留配置、界、原始日志和输入/程序哈希。三批HEAD均为`58b5c10f6f00c79bfb80b399bb532a836d377e05`且包含未提交源码，不能仅用HEAD代表实测程序。B/C已核对生产源哈希一致；A的RMP源SHA256为`ee45c8e5c04a7a84f9a91963b401854969674aae4fcc60a7d9d8f01a1172a3b3`，B/C为`732df84a1f06e025d66547f7dfbd3b6f63df5f032cdf461505b6b32f6d99107a`。
 
-原始报告：[A](../../../build/dvrp-overnight-20261208-230808-947967/summary.json)、[B](../../../build/dvrp-overnight-20261209-151620-163036/summary.json)、[C](../../../build/dvrp-overnight-20261209-155044-881070/summary.json)。12月3日对照来自`dvrp-overnight-20261203-235416-483567/summary.json`的current条目。本文是紧凑结果快照，不改写原日志；各批manifest完整SHA256依次为：
+原始批次路径（本机生成，不随仓库分发）：A `build/dvrp-overnight-20261208-230808-947967/summary.json`、B `build/dvrp-overnight-20261209-151620-163036/summary.json`、C `build/dvrp-overnight-20261209-155044-881070/summary.json`。12月3日对照来自`dvrp-overnight-20261203-235416-483567/summary.json`的current条目。本文是紧凑结果快照，不改写原日志；各批manifest完整SHA256依次为：
 
 ```text
 A dfff1316cb68ad1d56e368d62534bd595c235a919f26226ff4304a49f7863f1c
@@ -106,7 +106,7 @@ rev4配对9项smoke通过；K5清列25次、累计删除104688列，活动真实
 - A批R103约14.84秒因`route dual/reduced cost`校验停止，不是超时或已证明不可行。原日志有METRICS，解析器却在Error状态提前退出，造成二次缺指标误报。
 - 修复分开原始/投影对偶口径，并保留严格检查、实际矩阵诊断和一次预算内数值重求。B批R103最优1208.7、23.274秒，35项Python/22项C++门禁通过，生产stderr为空、未触发重求；旧日志无失败列数值，不能唯一还原旧异常原因。先前测试编译命名空间错误也已修，失败准备日志原样保留。
 
-较早且不同口径的[五分钟对标](DVRP五分钟规模与RouteOpt对标结果.md)、[静态子集规模测试](DVRP静态VRPTW规模测试结果.md)及[阶段交接](../计划/阶段交接-2026-12-04.md)保留原版本证据，不混算倍率。后续实验可在同目录分别形成结果报告，再从[目录索引](README.md)链接；本文按需更新跨轮概览，不替代各轮报告。
+较早且不同口径的[五分钟对标](DVRP五分钟规模与RouteOpt对标结果.md)、[静态子集规模测试](DVRP静态VRPTW规模测试结果.md)及[历史夜测快照](../../benchmark-reference/dvrp-checkpoint-20261204.json)保留原版本证据，不混算倍率。后续实验可在同目录分别形成结果报告，再从[目录索引](README.md)链接；本文按需更新跨轮概览，不替代各轮报告。
 
 ## 6. 最新56例紧凑快照
 

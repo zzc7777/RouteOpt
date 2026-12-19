@@ -2,13 +2,15 @@
 
 > 状态：已完成（生产接线、回归及代表对照；不宣称普遍提速）
 >
-> 最后更新：2026-11-30
+> 最后更新：2026-12-17
 
 ## 1. 解决什么
 
 此前父割只增不减：根节点的16条lm即使在后代不再起作用，也一直占用名额。现在允许在配额已满时，退出一小批持续不活跃的割，再让既有分离器寻找适合当前节点的割。
 
-不是增加割家族，也不是把16条改成32条。模型、定价规则和独立整数复核不变；原 `packages/` 不改。原版 `call_pricing.cpp → findNonActiveCuts()` 提供清理思路，本实现采用更保守的连续观察及独立模型重建，不复制原版行号操作。
+不是增加割家族，也不是把16条改成32条。模型、定价规则和独立整数复核不变；原 `packages/` 不改。原版 `call_pricing.cpp → findNonActiveCuts()` 提供清理思路，下文的通用调度采用更保守的连续观察及独立模型重建，不复制原版行号操作。
+
+**aligned 例外**：采用近零对偶清理，不要求先占满配额或连续观察。C（分起点）可选 `--lm-retirement union`，只在可继续分离时复查低对偶的普通 lm-SRC；决定去留后仍使用原记忆。见[并集规则与日志](DVRP当前SRC实现说明.md#12-分起点时退割可选用记忆并集复查)。
 
 ## 2. 开关与条件
 
@@ -74,7 +76,7 @@ RootOnly子节点保留父割、不管理活动记录；EveryNode允许后代清
 
 ## 5. 文件与输出
 
-无新增生产文件，接口见[设计12的A02节](../设计/M1-标准BP-DVRP/12-割平面文件与接口.md#14-a02活动割生命周期2026-11-29)。
+调用位置见[生产割调度](DVRP生产割调度流程与方法导读.md)。
 
 跟读源码：[活动判断](../../../packages_dvrp/application/dvrp/src/column_generation/src/node_refinement.cpp)、[节点发布与重建](../../../packages_dvrp/application/dvrp/src/column_generation/src/root_cg_controller.cpp)、[快照删除](../../../packages_dvrp/application/dvrp/src/cuts/src/cut_controller.cpp)、[父子继承](../../../packages_dvrp/application/dvrp/src/branch_and_price/src/bp_controller.cpp)。
 

@@ -1,44 +1,10 @@
-# DVRP 动态 BP 闭环与命令行模块
+# DVRP 动态 BP 闭环与命令行
 
-> 状态：已完成（小实例生产动态BP闭环；无大规模性能承诺）
->
-> 最后更新：2026-11-27
->
-> 实际调用顺序见[方法导读](DVRP动态BP闭环流程与方法导读.md)，稳定边界见[设计07](../设计/M1-标准BP-DVRP/07-动态BP闭环与命令行文件与接口.md)。
+> 状态：已完成（生产事件循环；测试例不代表动态性能验收） · 最后更新：2026-12-19
 
-## 1. 当前能力与边界
+[输入格式](DVRP数据读取模块.md) · [事件状态机](DVRP动态状态与事件推进模块.md) · [求解配置与日志](DVRP统一求解配置与观测模块.md) · [双求解器配置](DVRP双求解器接口与验证说明.md)
 
-本页原交付记录为2026-10-26。现有`BpOptions`可通过C++显式开启[C3生产割调度](DVRP生产割调度模块.md)，动态层新增阶段割统计和日志字段；CLI没有割参数、默认仍Off。每阶段独立会话、不跨阶段继承割，失败或超时（含已有整数解）仍不提交本阶段状态；实际闭环证据见[C3报告](../结果/DVRP生产割调度验证与速度结果.md)。
-
-新增 `dvrp_solve.exe`：完整读取八字段TXT，逐披露事件调用已有单阶段BP，复核并接收整数路线，最后结清所有服务与返场，输出实际累计距离。原 `dvrp.exe` 仍只读摘要；原版 `packages/`、动态状态机及BP内部算法未改。
-
-每次运行显式选择RF或[四种弧分支](DVRP四种弧分支模块.md)，搭配普通标签／前向桶图；整次运行不切换。新增CLI值为`arc-undirected`、`arc-aggregate`、`arc-undirected-aggregate`，旧`rf`/`arc`语义不变。仅BP的Optimal经转换、动态可行性及成本核对通过后才执行。所有超时（含已有解）、节点/资源/迭代上限、数值未解决或错误均停止，不使用旧方案兜底。
-
-阶段最优是现有浮点容差内的BP闭合；Completed表示所有事件处理完且所有车辆返场，不表示预知未来请求的动态全程最优。求解的现实耗时不改变仿真时钟。
-
-## 2. 文件与接口
-
-新增1个生产hpp、2个生产cpp；测试1个cpp、1个CMake脚本、2个TXT。已有源码只改应用CMake。
-
-| 文件（相对应用目录） | 职责 |
-| --- | --- |
-| `src/simulation/include/simulation_controller.hpp` | SimulationResult、StageBpSummary、run接口与退出码 |
-| `src/simulation/src/simulation_controller.cpp` | 单一事件循环、BP接线、状态原子提交和结构化日志 |
-| `src/solve_main.cpp` | 独立CLI，解析选项、复用reader、构造动态控制器并运行 |
-| `test/simulation/simulation_test.cpp` | 真实BP闭环、逐快照MIP核对、停止/异常/输出故障 |
-| `test/simulation/check_cli.cmake` | 精确校验CLI退出码及输出 |
-| `test/simulation/fixtures/{three_events,infeasible}.txt` | 完整三事件例和格式合法但不可行例 |
-
-```cpp
-auto result = DVRP_SimulationController{}.run(
-    DynamicController(info_vertex, capacity, instance_name),
-    BpOptions(BranchStrategy::RyanFoster, PricingBackend::BucketGraph),
-    &std::cout);
-```
-
-run按值拥有新的DynamicController；不支持中途恢复。结果保存最终有效状态、动态阶段记录、BP摘要及停止阶段详细诊断。成功阶段不保留整棵BP树；各阶段重新建模型与定价上下文，不复用旧列、dual或限制。
-
-## 3. 构建与运行
+## 构建与运行
 
 在仓库根目录运行，CPLEX_ROOT按本机修改：
 
@@ -51,13 +17,15 @@ ctest --test-dir build/dvrp-simulation -C Release --output-on-failure
 
 三事件例在0/5/15规划，时间48全部返场，实际总距离28；客户3、车辆1。换成 `--branching arc` 或 `--pricing plain` 即可运行其他组合。
 
-四种弧策略可再加 `--pricing-direction bidirectional` 使用[双向EXACT](DVRP双向精确定价模块.md)，省略或指定 `forward` 仍走单向。方向不自动开启ng/cuts，LIGHT/HEAVY仍前向；RF＋双向报参数错误2，不静默切换。
+上面是手工小例。要运行[当前动态数据](DVRP动态实例构造与复现.md)，例如：
 
-可选 `--stage-seconds 60 --max-nodes 10000` 是每阶段BP预算，不是整个仿真预算；0允许作为预算边界。LP/节点CG/pricing/标签/图预算仍生效，RUN记录显示所有配置上限。未知、重复、缺失或非法参数报错；不支持-u或静默缩小输入。
+```powershell
+.\build\dvrp-simulation\Release\dvrp_solve.exe .\packages_dvrp\application\dvrp\instance\chen_xu_2006_event_v1\rc103_r01.txt --profile aligned --stage-seconds 300
+```
 
-只构建生产入口时使用新构建目录、`-DBUILD_TESTING=OFF -DDVRP_BUILD_SOLVER=ON`，再 `cmake --build <目录> --config Release --target dvrp_solve`；不需要任何测试开关或测试源码。两个新开关均默认OFF，默认reader构建不查找CPLEX。当前仅验证CPLEX，不声称Gurobi已接通。
+`--stage-seconds` 是每阶段预算，不是全天预算；定价、节点和资源上限还会单独生效。只编译生产程序可选 `-DBUILD_TESTING=OFF -DDVRP_BUILD_SOLVER=ON` 并构建目标 `dvrp_solve`。完整选项运行 `dvrp_solve --help`；实际选项以运行回显为准。
 
-## 4. 输出、失败和成本
+## 日志和停止条件
 
 | 记录前缀 | 内容 |
 | --- | --- |
@@ -71,27 +39,94 @@ ctest --test-dir build/dvrp-simulation -C Release --output-on-failure
 
 正常停止沿用动态模块状态，另保留精细BpStatus；超时有路线也标记executed=false。接线/日志失败时，外层状态是StoppedError，而finalState可能保留上一次Running或已完成的有效快照，这不是允许继续运行。输出不是事务型持久化，断流可能留下不完整记录；应同时检查退出码，不能只寻找某条成功文本。
 
-退出码：0=完成/帮助，1=输入/校验/数值/日志/运行错误，2=参数错误，3=当前阶段已证不可行，4=超时，5=节点/资源/迭代上限。非0的实际距离只是已执行的部分结果。
+## 1. 三个角色，谁负责什么
 
-## 5. 验证证据
+可以类比Java：`solve_main`是程序启动方法；`DVRP_SimulationController`是组织整次运行的业务服务；`DynamicController`是保存车辆状态并执行方案的对象。单阶段BP仍是独立的优化服务。
 
-新增22项CTest：16组循环与接线测试＋6组CLI检查。MSVC19.44、CPLEX22.1下，全量Release/Debug均177/177通过，最小配置Release47/47、默认无solver25/25通过；MSVC AddressSanitizer（保留/EHsc）最小配置47/47通过，不覆盖CPLEX内部。生产目标在BUILD_TESTING=OFF下独立构建和运行成功。
+```text
+solve_main.main
+  ├─ parse → reader → DynamicController
+  └─ SimulationController.run
+       └─ runWithSolver（只有一个循环；生产传入真实BP）
+            ├─ buildStageProblem → BP.solve → toStageSolution
+            ├─ 临时动态副本.acceptSolution → 核对成本 → 提交
+            ├─ 临时动态副本.advanceTo / finish → 结算与日志 → 提交
+            └─ SimulationResult
+```
 
-- 手算三事件四组合均实际距离28；同刻服务完成、等待/服务、固定返场、已返回不复用、空初始和外部直接返场均检查。
-- 16个固定种子五客户输入×四组合＝64次动态运行；实际产生216个阶段快照，四组合共864次BP与独立完整MIP核对；oracle不供列、不提供上界或派车。
-- 三客户容量2的根LP30，经真实分支得到整数路线并执行，最终实际距离40。六客户两阶段例实际距离80；在第二阶段树的早/中/晚节点预算中断，真实观察到保留整数见证仍停止，实际距离保持5。
-- 20客户、4事件的手工实例四组合距离40、20辆车；不穷举。只是规模/不复用检查，不是100客户性能结论。
-- 所有停止状态有确定性注入；错误stageId/策略/后端、非法路线、缺证书、错误成本与输出失败不推进。超时已有解是注入测试；不把它说成真实观测到CPLEX超时有解。
-- 完整 `c101_D_25_E_25.txt`（100客户、初始79已披露）未裁剪，RF＋桶图、每阶段3秒：首阶段TimeLimit、退出码4、实际距离0，没有派车。日志 `build/dvrp-simulation/c101-full.log/.err`。
+不会再新建一套客户数据模型，也不会让main直接操纵RMP、根节点或标签。`StageProblem`保持原接口；BP内部自己准备编号、起点资源、模型和树。
 
-全量配置在上述命令中另开启历史八个测试开关：`DVRP_BUILD_REFERENCE_SOLVER`、`DVRP_BUILD_RMP_TESTS`、`DVRP_BUILD_PRICING_TESTS`、`DVRP_BUILD_ROOT_CG_TESTS`、`DVRP_BUILD_BRANCHING_TESTS`、`DVRP_BUILD_BRANCHING_CG_TESTS`、`DVRP_BUILD_BP_TESTS`、`DVRP_BUILD_BP_SOLVER_TESTS`。本轮使用 `build/dvrp-bp`，Debug将构建/CTest配置改为Debug；日志为该目录的 `simulation-{release,debug}-ctest.log`。
+## 2. 启动：`main`和`parse`
 
-ASAN复现使用独立目录 `build/dvrp-simulation-asan`，上述最小测试配置加 `"-DCMAKE_CXX_FLAGS=/EHsc /fsanitize=address /Zi" "-DCMAKE_EXE_LINKER_FLAGS=/DEBUG"`，Release构建；运行前将MSVC `bin/Hostx64/x64`加入PATH。检查的是编译插桩的项目代码，不覆盖CPLEX库内部；过程与结果见该目录build.log和ctest.log。
+源码：[solve_main.cpp](../../../packages_dvrp/application/dvrp/src/solve_main.cpp)。`parse`是文件内辅助函数，不是公开算法接口。
 
-静态回归：复用原Release程序，C204/R204均不带-u。C204=588.1，程序120.35秒；独立重算3条路线、100客户、容量700、时间窗/返场和总距离通过。R204外部180秒截止仍未完成并停止，不报告静态回归全通过。与其他构建/测试并行，不作性能比较；日志为 `build/dvrp-simulation/static-{c204,r204}.log/.err`，原静态源码无差异。
+输入：完整 TXT 路径，以及显式分支和定价组合或命名配置（如 `--profile aligned`），可附加预算。输出：路径及已有 `BpOptions`。它先检查未知参数、重复参数、数字是否合法；错误返回2，尚未读文件或开始求解。
 
-## 6. 保留限制与下一步
+随后main把参数整理为只有“程序名、文件路径”的两项，再调用原 `DVRP_ReadDataController`。因此reader不需要理解RF、桶图或预算，也不需要修改它的接口。
 
-不含动态ng、双向标签、cuts、热启动、批量任务、全仿真总时限、日志恢复或在线计算延迟。每步临时复制动态状态用于安全提交，有额外开销；真实OOM时不能保证还可分配完整诊断结果。标准BP在较大阶段仍可能爆标签或超时。
+reader填充原来的 `info_vertex`、容量和实例名。main用这些数据构造DynamicController，打印车辆数元数据但不把它当作车队上限。旧main仍只读取；用户选择 `dvrp_solve` 才进入新流程。
 
-本模块让小实例动态BP原型可运行；M1教师汇报/用户验收仍单独跟踪。下一步先运行三事件例核对日志与已实现边界，再整理M1交付材料，不自动扩大到性能增强。
+## 3. 进入循环：`run`和`runWithSolver`
+
+公开声明：[simulation_controller.hpp](../../../packages_dvrp/application/dvrp/src/simulation/include/simulation_controller.hpp)；实现：[simulation_controller.cpp](../../../packages_dvrp/application/dvrp/src/simulation/src/simulation_controller.cpp)。
+
+`run`只负责给共用循环传入真实BP调用。`runWithSolver`持有自己的DynamicController和固定配置副本，拒绝已经接收过结果或推进过事件的控制器，不偷偷恢复旧仿真。
+
+测试可通过 `SimulationDetail::runWithSolver` 换掉“求一个阶段”的调用，制造特定失败；CLI没有这个选择。这里不复制第二套循环，也不把测试MIP链接到生产程序。
+
+## 4. 当前阶段：`buildStageProblem` → `BP.solve`
+
+循环读取当前阶段快照和下一披露时间，先打印STAGE与START，然后把当前StageProblem交给BP。BP看不到原输入中尚未披露的客户。
+
+例如时间5车辆正在去客户1，预计30完成服务，剩余容量90。传给BP的是“客户1位置、时间30、容量90”的外部起点，车辆实际仍在路上；不是把仿真时钟推进到30。
+
+BP返回 `BpResult`：状态、整数见证、上下界、统计和诊断。每次求阶段都新建树；下一阶段不会沿用上一阶段的列池、dual、节点编号历史或分支限制。阶段时限从本次solve重新开始，计算的现实秒数不推动动态时间。
+
+## 5. 接收前：身份、状态、路线、成本四层检查
+
+1. 循环核对BP的stageId、分支策略和定价后端，防止串阶段或串配置。
+2. `toStageSolution`沿用已有结果转换；`validateConversion`核对原BP状态与转换状态一致。没有证书的Optimal不能变成可执行方案。
+3. 在临时DynamicController副本上调用 `acceptSolution`，由原动态模块检查客户覆盖、外部起点、容量、时间窗和返场期限，并重算时间表。
+4. 如果是Optimal，再比较动态记录与BP见证的路线成本、加固定成本后的计划成本；不是只比较一个最终数字。
+
+为什么临时复制？假如路线校验成功，但随后发现BP报告成本错了，就应整阶段拒绝，而不能把车辆后续计划已经改了一半。全部检查及本步骤日志输出成功，才移动提交副本。
+
+`StageBpSummary.accepted`和日志executed仅表示该阶段计划已接收；未来距离并未因此发生。真正行驶要等advanceTo/finish结算。
+
+## 6. 非最优或异常：停止，不继续循环
+
+有效的Infeasible、TimeLimit及其他未完成状态会经原 `acceptSolution` 停止通道保存。即使BP有整数路线，只要超时或预算耗尽，也不派车、不推进、不沿用旧方案覆盖新请求。
+
+错误stageId、错误成本、非法路线、转换失败或输出失败则由外层捕获：返回StoppedError，保存最后成功提交的状态、尝试求解的快照及已有BP诊断。不能把这种错误解释成模型不可行。
+
+因此需区分两种字段：运行结果的status说明“这次运行是否完成”；finalState是“截至哪里可信”。例如日志失败时，运行停止，但finalState可以仍显示Running；调用者不能据此自行接着执行。
+
+所有中途停止都不调用后续 `advanceTo/finish`；若仅最终摘要输出失败，车辆结算可能已经完成，但CLI仍返回错误，不能报告一次成功交付。
+
+## 7. 时间推进：`advanceTo`或`finish`
+
+有下一披露事件时，在临时副本上调用 `advanceTo(next)`。它沿已接受的轨迹结算到事件时刻，再完成服务判定、释放请求，准备下一阶段。新循环没有重写这些业务规则。
+
+无下一事件时调用 `finish()`：执行完所有剩余服务和返场，检查全部完成。返回Completed后，才可生成完成摘要；最后一次BP成功本身还不够。
+
+推进得到的时间和距离必须有限且不倒退；ADVANCE日志写出该区间增量。输出及检查失败则丢弃临时副本，保留之前的结算点。记录不是断点恢复文件，断流也不保证文本事务完整。
+
+## 8. 三事件例，数据是怎样变的
+
+读取 `test/simulation/fixtures/three_events.txt`，Q=100。客户1在x=10、服务20，客户2/3在x=12/14、服务0；披露时刻分别0/5/15。
+
+| 调用阶段 | 给BP的客户和起点 | 推进后的实际结果 |
+| --- | --- | --- |
+| 时间0求解 | 客户1，原始起点 | advanceTo(5)：车辆1已走5，正在去客户1 |
+| 时间5求解 | 客户2；外部1位于客户1，时间30、容量90 | advanceTo(15)：车辆到客户1并服务，累计实际10 |
+| 时间15求解 | 客户2、3；相同外部1、时间30、容量90 | finish：继续客户2/3后返场，时间48、累计实际28 |
+
+本例三个区间距离分别5、5、18。阶段5的固定剩余行驶5只用于该次规划成本核对；车辆随后走完这段时才实际计费。不会把固定成本再加到累计距离里，也不会把三次完整计划成本相加。
+
+四组合在这个手算例均为28；一般动态实例可有等成本但不同顺序的阶段方案，它们可能导致不同的未来状态，不能强制全程总值一致。
+
+## 9. 返回结果和测试入口
+
+`summarize`只提取BP摘要，成功后不携带整棵树；失败时stoppedBp保留详细诊断。`summaryLog`输出最终状态与实际距离，`simulationExitCode`把业务结果映射为CLI退出码；只有0表示完成或帮助。
+
+测试：[simulation_test.cpp](../../../packages_dvrp/application/dvrp/test/simulation/simulation_test.cpp)中events等用真实BP驱动；oracle对实际出现的同一快照使用独立MIP核对；stops/malformed/io是确定性故障注入；deepStop核对真实树预算中断且有见证仍停止。它们不能互相替代。

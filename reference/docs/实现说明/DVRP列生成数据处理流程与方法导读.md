@@ -2,9 +2,9 @@
 
 > 状态：已完成（对应当前已验证代码）
 >
-> 最后更新：2026-11-16
+> 最后更新：2026-12-19
 
-能力和测试入口见[模块说明](DVRP列生成数据处理优化模块.md)。本文解释“数据什么时候创建、什么时候复用、什么时候必须清掉”，不需要先学 C++ 内存管理。
+以下按数据创建、复用、失效的顺序说明。列清理与模型继承见 [A10](DVRP模型基继承与列池清理模块与方法导读.md)。
 
 ## 1. 先区分三份数据
 
@@ -93,3 +93,15 @@ CG 清空旧快照和模型列→RouteId地图，销毁旧RMP；新RMP重新过�
 没有。BP 仍接收同样意义的 `RootCgResult`，选择分支或恢复整数路线；最终方案仍独立检查后才交给动态执行。
 
 新增测试直接检查：实际 solver 矩阵、父列/重复列登记、快照独立所有权、加列后中断、ng重建中断/重试，以及内存分配失败。性能计数用来确认确实只处理新增列，而不是只换了一种写法。
+
+## 诊断字段怎么读
+
+`RmpLpResult.dataStatistics` 的 `optimizeSeconds/readSeconds/verificationSeconds` 分别是 solver 优化、取值、数值复核；均属于原 `solveSeconds`，不能再与总量相加。
+
+`preparedColumns/preparedRowEntries` 是当前模型累计构造的列结构/行条目数，不能逐轮相加。`verifiedColumns` 是本次实际验证列数，包括 lambda 为0的列。
+
+`RootCgIteration` 另记录登记/快照耗时及 `registeredColumns/copiedSnapshotColumns`。初始登记计入首轮；ng 重建登记计入触发轮；若没有进入 LP 轮次，不补造记录。
+
+缓存额外占用每列一个行索引向量，以及按出现次数保存的整数行号。它不是免费内存，也不缓存 pricing、dual 或最优性证明。
+
+[验证与性能记录](../结果/DVRP列生成数据处理验证与速度结果.md)

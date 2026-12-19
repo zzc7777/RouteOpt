@@ -129,7 +129,7 @@ python packages_dvrp/application/dvrp/test/benchmark/test_run_routeopt_baseline.
 python packages_dvrp/application/dvrp/test/benchmark/run_routeopt_baseline.py --output build/ro-baseline-smoke-20261127 --cases c101,rc201 --repeats 1 --seconds 30
 ```
 
-以提交 `210365a` 冻结2478份源码/必要资源并成功构建Release；短批证据见 [summary.md](../../../build/ro-baseline-smoke-20261127/summary.md)。
+以提交 `210365a` 冻结2478份源码/必要资源并成功构建Release。当时的短批报告保存在本机 `build/ro-baseline-smoke-20261127/summary.md`，不随仓库分发。
 
 | 短测 | 实际结果 |
 | --- | --- |
