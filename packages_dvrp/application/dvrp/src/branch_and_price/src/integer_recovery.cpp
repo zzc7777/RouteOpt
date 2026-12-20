@@ -40,13 +40,21 @@ void validateConverged(const StageProblem& s,const RootCgResult& r) {
         &&near(b.gap,b.rmpObjective-b.lowerBound),"inconsistent node bound");
 }
 }
-IntegerRecoveryResult recoverIntegerRoutes(const StageProblem& s,const RootCgResult& r,const BranchSelection& selection) {
+static IntegerRecoveryResult recoverImpl(const StageProblem& s,const RootCgResult& r,
+                                         const BranchSelection& selection,bool external) {
     IntegerRecoveryResult out;
     try {
-        BpDetail::validateStage(s); BpDetail::validateConverged(s,r);
-        const auto& snap=*r.snapshot; const auto& lp=snap.lp;
-        auto checked=selectCandidate(s,r.context,lp,snap.columns);
-        require(sameSelection(checked,selection),"stale or altered candidate selection");
+        // Only the BP loop owns a freshly validated, unmodified node result.
+        // Public callers can pass edited snapshots or proposals: recompute there.
+        if(external) {
+            BpDetail::validateStage(s);BpDetail::validateConverged(s,r);
+            require(sameSelection(selectCandidate(s,r.context,r.snapshot->lp,r.snapshot->columns),selection),
+                    "stale or altered candidate selection");
+        }
+        const auto& snap=*r.snapshot;const auto& lp=snap.lp;
+        const auto& checked=selection;
+        require(checked.stageId==lp.stageId && checked.modelRevision==lp.modelRevision &&
+                checked.context==lp.context && checked.stamp==lp.stamp,"candidate identity mismatch");
         if(checked.status==BranchSelectionStatus::NumericalUnresolved) {
             out.status=IntegerRecoveryStatus::NumericalUnresolved; out.message=checked.message; return out;
         }
@@ -103,6 +111,12 @@ IntegerRecoveryResult recoverIntegerRoutes(const StageProblem& s,const RootCgRes
     } catch(const std::bad_alloc&) { throw; }
     catch(const std::exception& e) { out.status=IntegerRecoveryStatus::Error; out.witness.reset(); out.message=e.what(); }
     return out;
+}
+IntegerRecoveryResult recoverIntegerRoutes(const StageProblem& s,const RootCgResult& r,const BranchSelection& selection) {
+    return recoverImpl(s,r,selection,true);
+}
+IntegerRecoveryResult DVRP_BpController::recoverCurrent(const StageProblem& s,const RootCgResult& r,const BranchSelection& selection) {
+    return recoverImpl(s,r,selection,false);
 }
 const char* bpStatusName(BpStatus s) {
     switch(s) {

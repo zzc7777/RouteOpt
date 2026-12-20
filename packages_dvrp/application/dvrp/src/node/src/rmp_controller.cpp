@@ -599,12 +599,13 @@ namespace RouteOpt::Application::DVRP {
             std::make_unique<Impl>(p,p.context,p.options,Impl::CloneTag{})));
     }
 
-    std::size_t DVRP_RmpController::updateDomain(std::shared_ptr<const NgState> ng,std::shared_ptr<const CutState> cuts) {
+    std::size_t DVRP_RmpController::updateDomain(std::shared_ptr<const NgState> ng,std::shared_ptr<const CutState> cuts,bool rowsOnly) {
         auto& p=*impl_;p.requireUsable();
         if(ng)validateNgState(*ng,*p.data);
         if(cuts)validateCutState(*cuts,*p.data);
         input(!cuts || p.context.strategy!=BranchStrategy::RyanFoster,"RF + cuts is not supported");
         input(bool(ng)==bool(p.options.ng),"ng enable/disable changes the equality layout; cold-build required");
+        input(!rowsOnly || ng==p.options.ng,"cut-only update cannot change the ng domain");
         if(ng==p.options.ng && cuts==p.options.cuts)return 0;
         if(cuts && p.options.cuts)for(const auto& c:cuts->definitions)
             for(const auto& old:p.options.cuts->definitions)if(c.id==old.id)
@@ -612,7 +613,10 @@ namespace RouteOpt::Application::DVRP {
                     c.numerator==old.numerator && c.denominator==old.denominator && c.multipliers==old.multipliers,
                     "CutId cannot change its base inequality");
         std::vector<std::size_t> deleted;
-        for(const auto& c:p.columns)if(!(ng?ngRouteAllowed(c.route,*ng,p.context):routeAllowed(c.route,p.context)))deleted.push_back(c.id);
+        // Changing a coefficient or adding/removing a cut row cannot change
+        // route admissibility. Branch history is fixed for this RMP.
+        if(ng!=p.options.ng)
+            for(const auto& c:p.columns)if(!(ng?ngRouteAllowed(c.route,*ng,p.context):routeAllowed(c.route,p.context)))deleted.push_back(c.id);
         // Clear row-owned perturbations BEFORE rows move. Real columns and the
         // solver basis are retained; this is not a new model or a new LP proof.
         clearSoftBox();
@@ -809,10 +813,11 @@ namespace RouteOpt::Application::DVRP {
         return ids;
     }
 
-    std::vector<std::size_t> DVRP_RmpController::addInitialRoutes() {
+    std::vector<std::size_t> DVRP_RmpController::addInitialRoutes(bool missingOnly) {
         auto& p = *impl_; p.requireUsable();
         std::vector<StageRoute> routes;
         auto tryRoute = [&](StageRoute route) {
+            if(missingOnly && p.columnIds.contains(Impl::RouteKey{route.startKey,route.customerSequence}))return;
             if (p.evaluate(route) && (p.options.ng?ngRouteAllowed(route,*p.options.ng,p.context):routeAllowed(route,p.context))) routes.push_back(std::move(route));
         };
         for (const auto& start : p.stage.externalStarts) tryRoute({start.startKey,{}});

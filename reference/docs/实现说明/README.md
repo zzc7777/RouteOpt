@@ -1,6 +1,6 @@
 # DVRP 实现说明
 
-> 状态：已确认 · 最后更新：2026-12-19
+> 状态：已确认 · 最后更新：2026-12-20
 
 [文档地图](../README.md) · [研究计划](../计划/README.md) · [实验结果](../结果/README.md) · [RouteOpt 组件差距](../计划/RouteOpt组件补全计划.md)
 
@@ -24,6 +24,7 @@
 - 独立核对：[小实例完整 LP/MIP](DVRP小实例集合划分对照求解器.md) · [单路线定价 MIP](DVRP定价MIP独立对照测试.md)。模型或定价正确不等于整树速度改善。
 - 研究对照：[混合 SRC 固定列池批测](DVRP混合SRC较大阶段批测说明.md)。这是研究工具，不是生产求解器开关。
 - 静态复测：[固定原版](RouteOpt固定性能基线测试工具.md) · [配对](DVRP静态瓶颈配对测试工具.md) · [夜间筛查](DVRP夜间静态瓶颈批测工具.md) · [C203 / R211 隔离诊断](C203隔离日志对比工具.md)。
+- 第一阶段去冗余：[改动边界及 A/B 命令](../计划/RouteOpt组件补全计划.md) · [隔离对照脚本](../../../packages_dvrp/application/dvrp/test/benchmark/run_phase1_compare.py)（待用户运行）。
 - 原版修复记录：[双向标签扩容](RouteOpt双向标签扩容修复与速度复现.md) · [CPLEX 最终 MIP 状态](RouteOpt原版CPLEX最终MIP状态处理.md)。
 
 专项测试由 [CMakeLists.txt](../../../packages_dvrp/application/dvrp/CMakeLists.txt) 控制。动态求解构建见[命令行](DVRP动态BP闭环与命令行模块.md)，下面给出 CPLEX 的阶段回归示例。请先按本机安装路径设置 `CPLEX_ROOT`；初次运行使用独立构建目录。

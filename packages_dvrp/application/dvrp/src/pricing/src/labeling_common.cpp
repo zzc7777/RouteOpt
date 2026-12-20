@@ -6,7 +6,6 @@
 #include "pricing_internal.hpp"
 #include "safe_arc_filter.hpp"
 #include "cut_controller.hpp"
-#include "rcc_controller.hpp"
 #include "lm_src_controller.hpp"
 #include <iterator>
 #include <algorithm>
@@ -175,18 +174,20 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         }
         customers.resize(p.n()+1);
         for(int j=1;j<=p.n();++j){b.check();customers[j]=d.customers.at(p.stage.customers[j-1].id);}
-        bool hasRcc=false;
-        if(p.cuts)for(const auto& c:p.cuts->definitions)if(c.family==Cuts::CutFamily::Rcc)hasRcc=true;
-        if(hasRcc)rcc.assign(std::size_t(stride)*stride,0.);
-        // Preserve the old per-arc definition order, including tiny nonzero duals.
-        if(hasRcc)for(int from=1;from<=p.n();++from)for(int to=1;to<=p.n();++to) {
-            b.check();double sum=0;
-            for(const auto& c:p.cuts->definitions)
-                if(c.family==Cuts::CutFamily::Rcc && RCCs::internalConnection(c,from,to))sum+=d.cutDuals.at(c.id);
-            // Nonfinite arithmetic is rejected on USE, as before; unreachable arcs
-            // must not introduce a new failure merely because they were prepared.
-            rcc[std::size_t(from)*stride+to]=sum;
+        // Validated sets contain unique local customer indices. Scatter S x S
+        // in definition order: each arc sees precisely its original additions,
+        // including tiny duals. As before, reject nonfinite totals only on use.
+        if(p.cuts)for(const auto& c:p.cuts->definitions)if(c.family==Cuts::CutFamily::Rcc) {
+            b.check();
+            if(rcc.empty())rcc.assign(std::size_t(stride)*stride,0.);
+            const double dual=d.cutDuals.at(c.id);
+            for(int from:c.customers) {
+                b.check();
+                const auto base=std::size_t(from)*stride;
+                for(int to:c.customers)rcc[base+to]+=dual;
+            }
         }
+        const bool hasRcc=!rcc.empty();
         if(b.options.routeoptSupply && !b.options.safeArcs.enabled) {
             const double weight=d.phase==RmpPhase::Cost?1.:0.;
             arcPrices.resize(std::size_t(stride)*stride);
@@ -256,13 +257,15 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         if(data.ng && !duals.branches.empty()) {
             const auto stride=costs.stride;
             branchContributions.assign(std::size_t(stride)*stride,0.);
-            auto ep=[&](int i){return i==0?ArcEndpoint{ArcEndpointKind::Source,0}:
-                i==data.n()+1?ArcEndpoint{ArcEndpointKind::Return,0}:
-                ArcEndpoint{ArcEndpointKind::Customer,data.stage.customers[i-1].id};};
-            for(int from=0;from<=data.n();++from)for(int to=1;to<=data.n()+1;++to) {
+            // Invert projectArc on validated ng rows. Aggregated non-source
+            // rows apply at every start; only customer pairs can be reversed.
+            for(const auto& [arc,dual]:duals.branches) {
                 budget.check();
-                const auto it=duals.branches.find(projectArc(start.startKey,ep(from),ep(to),data.context.strategy));
-                if(it!=duals.branches.end())branchContributions[std::size_t(from)*stride+to]=it->second;
+                if(arc.startKey!=-1 && arc.startKey!=start.startKey)continue;
+                const int from=endpoint(arc.from),to=endpoint(arc.to);
+                branchContributions[std::size_t(from)*stride+to]=dual;
+                if(isUndirectedStrategy(data.context.strategy) && from>0 && to<=data.n())
+                    branchContributions[std::size_t(to)*stride+from]=dual;
             }
         }
         Label source;source.time=k.startTime;
@@ -413,7 +416,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         // updateLabel applies the split only on the next extension.
         if(crossesCapacity || (budget.options.routeoptSupply?(parent!=0 && begin>forwardLimit):time>forwardLimit)) {
             if(budget.options.frontierJoins) {
-                if(budget.options.routeoptSupply)crossingsByArc[{previous.vertex,j}].push_back(parent);
+                if(budget.options.routeoptSupply)crossingsByArc[{previous.vertex,j}].push_back({parent,time});
                 else frontier.push_back({parent,j});
                 ++stats.frontierConnections;
             }

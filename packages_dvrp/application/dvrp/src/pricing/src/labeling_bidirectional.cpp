@@ -163,19 +163,23 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                     return checked(w.costs.arcPrices.empty()?w.weight*distance-w.branchDual(i,j)-w.cutDual(i,j):
                                    w.arcPrice(i,j,distance));
                 };
-                auto connection=[&](std::size_t f,int j,double arcLength=-1.,double edgePrice=0.) {
+                auto connection=[&](std::size_t f,int j,double distance=-1.,double bridge=0.,double earliest=0.) {
                     if(f==0 && directSuffix)return;
                     if(!w.labels[f].active)return;
                     const auto& front=w.labels[f];
-                        w.budget.checkHotLoop();
+                    w.budget.checkHotLoop();
+                    // Only aligned crossings carry a validated extension from this Work.
+                    // The prefix may since have been dominated; recheck activity above.
+                    if(distance<0.) {
                         if((front.pendingNext!=-1 && front.pendingNext!=j) || !w.arcAllowed(front.vertex,j))return;
                         const auto departure=w.filteredDeparture(front.vertex,j,front.time);
                         if(!departure)return;
                         const auto& customer=w.data.stage.customers[j-1];
-                        const double distance=arcLength<0?w.arc(front.vertex,j):arcLength;
-                        const double earliest=checked(std::max(checked(*departure+distance),customer.readyTime)+customer.serviceTime);
+                        distance=w.arc(front.vertex,j);
+                        earliest=checked(std::max(checked(*departure+distance),customer.readyTime)+customer.serviceTime);
                         if(earliest>w.data.stage.returnDepot.deadline+TOLERANCE)return;
-                        const double bridge=arcLength<0?price(front.vertex,j,distance):edgePrice;
+                        bridge=price(front.vertex,j,distance);
+                    }
                         const auto first=graph?graph->firstJoinBin(j,earliest,front.load):0;
                         auto scan=[&](std::size_t bin) {
                             const auto index=bin*w.data.n()+j-1;
@@ -225,10 +229,10 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                 };
                 if((w.budget.options.frontierJoins && std::isfinite(w.forwardLimit)) || w.collectCapacityCrossings()) {
                     if(w.budget.options.routeoptSupply) {
-                        for(const auto& [edge,ids]:w.crossingsByArc) {
+                        for(const auto& [edge,crossings]:w.crossingsByArc) {
                             const auto [i,j]=edge;
                             const double d=w.arc(i,j),bridge=price(i,j,d);
-                            for(auto id:ids)connection(id,j,d,bridge);
+                            for(const auto& c:crossings)connection(c.parent,j,d,bridge,c.earliest);
                         }
                     } else for(const auto& crossing:w.frontier)connection(crossing.parent,crossing.next);
                 } else {

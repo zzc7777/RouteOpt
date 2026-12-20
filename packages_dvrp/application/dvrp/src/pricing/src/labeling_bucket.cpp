@@ -47,8 +47,8 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         }
         Timer timer(w.stats.searchSeconds);w.budget.checkSearch();
         w.complete(0);w.labels[0].extended=true;++w.stats.extendedLabels;
-        auto insert=[&](Label next) {
-            const auto b=graph.forwardBin(next,w.labels);const int j=next.vertex;
+        auto insert=[&](Label next,std::size_t b) {
+            const int j=next.vertex;
             auto& bucket=w.bucket(j,b);
             if(auto id=w.insert(bucket.labels,std::move(next))) {
                 bucket.pending.push_back(*id);
@@ -59,7 +59,10 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             }
         };
         // Source seeded once for this context; external empty route was checked above.
-        for(int j=1;j<=w.data.n();++j)if(auto next=w.extend(0,j))insert(std::move(*next));
+        for(int j=1;j<=w.data.n();++j)if(auto next=w.extend(0,j)) {
+            const auto target=graph.forwardBin(*next,w.labels);
+            insert(std::move(*next),target);
+        }
         for(std::size_t b=0;b<graph.lower.size();++b) {
             for(int k=0;k<static_cast<int>(graph.order[b].size());++k) {
                 const auto& comp=graph.order[b][k];
@@ -86,7 +89,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                                 if(target<b || (target==b && graph.componentRank[b][j]<k))
                                     throw std::runtime_error("bucket extension entered a finished bin/SCC");
                                 if(target>b)++w.stats.crossBinExtensions;
-                                insert(std::move(*next));
+                                insert(std::move(*next),target);
                             }
                         }
                     }

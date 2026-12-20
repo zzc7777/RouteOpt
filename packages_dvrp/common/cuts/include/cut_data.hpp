@@ -61,6 +61,16 @@ struct SeparationWork {
         if(used>=budget.maxWork)throw SeparationStop{SeparationStatus::SoftLimit};
         ++used;
     }
+    // Reused input still consumes the same logical work budget. No per-column
+    // clock reads are needed for a block of operations that were eliminated.
+    void charge(std::size_t count) {
+        if(!count)return;
+        if(std::chrono::steady_clock::now()>=budget.deadline)throw SeparationStop{SeparationStatus::TimeLimit};
+        if(used>=budget.maxWork || count>budget.maxWork-used) {
+            used=budget.maxWork;throw SeparationStop{SeparationStatus::SoftLimit};
+        }
+        used+=count;
+    }
 };
 struct RccSeparationOptions {
     std::size_t maxCandidates{32}, maxNewCuts{8}, maxActiveCuts{32};

@@ -4,6 +4,7 @@
 #define ROUTEOPT_DVRP_ROOT_CG_CONTROLLER_HPP
 
 #include "pricing_controller.hpp"
+#include "branching.hpp"
 #include "rmp_controller.hpp"
 #include "node_state.hpp"
 #include "integer_witness.hpp"
@@ -157,6 +158,9 @@ namespace RouteOpt::Application::DVRP {
         RmpLpResult lp;
         std::vector<RmpColumn> columns; // lambda[id] belongs to THIS snapshot, not a newer pool.
         std::optional<RootCgBound> bound;
+        // Owned by this solve only. updateSnapshot replaces the whole snapshot
+        // on every reoptimize, even when the model revision did not change.
+        std::optional<BranchSelection> branchSelection{};
     };
     // Why the current pricing pass began. The action at its end can start
     // a different pass; it does not describe the columns just generated.

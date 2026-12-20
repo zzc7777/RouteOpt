@@ -458,8 +458,10 @@ void routeoptFrontier() {
                 check(second && second->visited.count()==1 && second->visited.test(2),
                       "ordinary ng extension retained stale memory");
             } else {
-                check(!second && ng.crossingsByArc.at({1,2})==std::vector<std::size_t>{first},
-                      "frontier extension lost its source prefix");
+                const auto& crossings=ng.crossingsByArc.at({1,2});
+                check(!second && crossings.size()==1 && crossings.front().parent==first
+                      && crossings.front().earliest==start+20.,
+                      "frontier extension lost its source prefix or waiting/service time");
             }
         }
         auto later=sample();later.customers=stage.customers;

@@ -113,12 +113,15 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         auto& buckets=memory.buckets;buckets.resize(graph->buckets.size());
         for(auto& b:buckets){w.budget.check();b.labels.clear();b.pending.clear();b.cursor=0;b.minimumRc=b.prefixMinimumRc=INF;}
         auto at=[&](int i,std::size_t b)->Bucket& {return buckets.at(b*w.data.n()+i-1);};
-        auto put=[&](Label next) {
-            auto& bucket=at(next.vertex,graph->backwardBin(next));
+        auto put=[&](Label next,std::size_t b) {
+            auto& bucket=at(next.vertex,b);
             if(auto id=insert(bucket.labels,std::move(next)))bucket.pending.push_back(*id);
         };
         labels[0].extended=true;++w.stats.extendedLabels;
-        for(int j=1;j<=w.data.n();++j)if(auto next=extend(0,j))put(std::move(*next));
+        for(int j=1;j<=w.data.n();++j)if(auto next=extend(0,j)) {
+            const auto target=graph->backwardBin(*next);
+            put(std::move(*next),target);
+        }
         for(std::size_t b=graph->lower.size();b>0;) {
             --b;
             for(int c=0;c<int(graph->order[b].size());++c) {
@@ -151,7 +154,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                                 if(target>b || (target==b && graph->componentRank[b][j]<c))
                                     throw std::runtime_error("backward extension entered finished bin/SCC");
                                 if(target<b)++w.stats.crossBinExtensions;
-                                put(std::move(*next));
+                                put(std::move(*next),target);
                             }
                         }
                     }

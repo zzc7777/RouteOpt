@@ -236,6 +236,9 @@ namespace {
         bad([](auto& p){*p.starts.front().minimumReducedCost+=1e-7;});
         bad([](auto& p){p.starts.front().bestRoute->cost+=1;});bad([](auto& p){p.candidates.clear();});
         bad([](auto& p){p.candidates.push_back(p.candidates.front());});
+        bad([](auto& p){p.candidates.front().cost+=1;});
+        auto altered=x.price;altered.candidates.front().cost+=1;
+        rejects([&]{RootCgDetail::computeBound(s,x.lp,altered);},"standalone bound trusted a changed candidate");
         bad([](auto& p){p.candidates.front().route.customerSequence.push_back(999);});
     }
     void duplicate() {

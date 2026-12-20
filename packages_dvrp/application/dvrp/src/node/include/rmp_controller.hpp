@@ -48,7 +48,8 @@ namespace RouteOpt::Application::DVRP {
         DVRP_RmpController(const DVRP_RmpController&) = delete;
         DVRP_RmpController& operator=(const DVRP_RmpController&) = delete;
 
-        std::vector<std::size_t> addInitialRoutes();
+        // missingOnly is used after a row-only change; return just the replenished IDs.
+        std::vector<std::size_t> addInitialRoutes(bool missingOnly=false);
         std::vector<std::size_t> addRoutes(const std::vector<StageRoute>& routes);
         RmpLpResult solveLp();
         RmpLpResult solveLp(double timeLimitSeconds, RmpLpMethod method=RmpLpMethod::Configured);
@@ -59,7 +60,7 @@ namespace RouteOpt::Application::DVRP {
         void clearSoftBox(); // Remove perturbations; next LP is the original RMP.
         // Same node/domain transaction. No dual or closure receipt survives.
         // API failure poisons this model; caller must cold-build before continuing.
-        std::size_t updateDomain(std::shared_ptr<const NgState>,std::shared_ptr<const CutState>);
+        std::size_t updateDomain(std::shared_ptr<const NgState>,std::shared_ptr<const CutState>,bool rowsOnly=false);
         // Bounded same-node cut-round rollback, not parent-node inheritance.
         std::unique_ptr<DVRP_RmpController> checkpoint() const;
         RmpModelSnapshot inspectModel() const; // Actual solver data, not cached coefficients.

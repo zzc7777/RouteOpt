@@ -124,6 +124,8 @@ const char* bpStatusName(BpStatus);
 class DVRP_BpController {
 public:
     BpResult solve(const StageProblem&, const BpOptions&) const;
+private:
+    static IntegerRecoveryResult recoverCurrent(const StageProblem&,const RootCgResult&,const BranchSelection&);
 };
 // Shared value checks, not a solver injection interface.
 namespace BpDetail {

@@ -328,7 +328,8 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         std::vector<Crossing> frontier;
         // Like concatenate_labels_in_forward_cg, local to this actual start.
         // Store stable prefix IDs, not movable vector elements or raw pointers.
-        std::unordered_map<std::pair<int,int>,std::vector<std::size_t>,PairHasher> crossingsByArc;
+        struct TimedCrossing {std::size_t parent;double earliest;}; // Completion at j, including waiting and service.
+        std::unordered_map<std::pair<int,int>,std::vector<TimedCrossing>,PairHasher> crossingsByArc;
         std::size_t completedNegativeRoutes{}; // This start/call only; no exact-search stopping rule.
         // Compiled per-start rules. RF external truth is constant (-1=true,-2=false).
         struct RfRule { int first, second; bool together; };

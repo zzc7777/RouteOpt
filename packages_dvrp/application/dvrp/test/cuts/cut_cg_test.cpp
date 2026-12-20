@@ -319,6 +319,24 @@ void automatic() {
         auto& snap=*before.snapshot;
         auto batch=separateRccCuts(session.data(),snap.lp,snap.columns);
         check(batch.status==Cuts::SeparationStatus::Complete && !batch.candidates.empty(),batch.message);
+        const auto round=std::make_shared<const CutRoundInput>(session.data(),snap.lp,snap.columns);
+        auto same=separateRccCuts(session.data(),round->lp,round->columns,{},{},round);
+        check(same.statistics.work==batch.statistics.work && same.status==batch.status &&
+              same.candidates.size()==batch.candidates.size() && same.sourceColumns.empty(),"shared RCC input mismatch");
+        auto wrong=separateRccCuts(session.data(),snap.lp,snap.columns,{},{},round);
+        check(wrong.status==Cuts::SeparationStatus::Error,"foreign LP accepted by cut cache");
+        auto plainLm=separateLmSrcCuts(session.data(),snap.lp,snap.columns);
+        auto sharedLm=separateLmSrcCuts(session.data(),round->lp,round->columns,{},{},round);
+        check(sharedLm.statistics.work==plainLm.statistics.work && sharedLm.status==plainLm.status &&
+              sharedLm.candidates.size()==plainLm.candidates.size(),"shared lm input mismatch");
+        bool refused=false;
+        try{session.withSeparatedRccCuts(same,snap.lp,snap.columns);}catch(const std::invalid_argument&){refused=true;}
+        check(refused,"foreign commit accepted by cut cache");
+        auto sharedCuts=session.withSeparatedRccCuts(same,round->lp,round->columns);
+        check(sharedCuts && sharedCuts->definitions.size()==batch.candidates.size(),"shared RCC commit mismatch");
+        Cuts::SeparationBudget limited;limited.maxWork=batch.statistics.work-1;
+        check(separateRccCuts(session.data(),round->lp,round->columns,{},limited,round).status==
+            Cuts::SeparationStatus::SoftLimit,"cached separation bypassed logical work limit");
         auto cuts=session.withSeparatedRccCuts(batch,snap.lp,snap.columns);
         check(!node.cuts && cuts->revision==1,"batch mutated parent state");
         node.cuts=cuts;node.ng=before.ng;node.seedRoutes=before.inheritableRoutes;

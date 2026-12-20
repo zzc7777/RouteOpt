@@ -130,6 +130,11 @@ Cuts::RccSeparationResult separateRcc(std::span<const double> demands,double cap
                 CutDefinition cut{0,CutFamily::Rcc,set,internalRhs(q,capacity)};
                 long double lhs=0;
                 for(const auto& col:columns) {
+                    // projectFlows has already validated every vertex and weight.
+                    if(col.weight==0) {
+                        if(!col.customers.empty())work.charge(col.customers.size()-1);
+                        continue;
+                    }
                     int count=0;for(std::size_t j=1;j<col.customers.size();++j){work.check();if(internalConnection(cut,col.customers[j-1],col.customers[j]))++count;}
                     lhs+=static_cast<long double>(col.weight)*count;
                 }

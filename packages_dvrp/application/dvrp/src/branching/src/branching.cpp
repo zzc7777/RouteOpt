@@ -152,15 +152,15 @@ namespace RouteOpt::Application::DVRP {
                 for (int id:r.customerSequence) {
                     RfElement e{RfElementKind::Customer,id};
                     require(coverage.contains(e),"unknown route customer");
-                    const bool unique=elements.insert(e).second;
-                    require(lp.ng || unique,"repeated route customer");
-                    if(lp.ng)coverage.at(e)+=value;
+                    if(!lp.ng)require(elements.insert(e).second,"repeated route customer");
+                    if(lp.ng && value!=0)coverage.at(e)+=value;
                 }
                 if (r.startKey) {
                     RfElement e{RfElementKind::ExternalStart,r.startKey};
                     require(coverage.contains(e),"unknown column start"); elements.insert(e);
                 }
                 require(lp.ng?ngRouteAllowed(r,*lp.ng,out.context):routeAllowed(r,out.context),"column violates branch history");
+                if(value==0)continue; // Still validate zero columns; keep even tiny signed residuals.
                 for (auto e:elements)if(!lp.ng || e.kind==RfElementKind::ExternalStart)coverage.at(e)+=value;
                 cost+=value*col.cost;
                 if (out.context.strategy==BranchStrategy::RyanFoster) {

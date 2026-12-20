@@ -301,7 +301,10 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
             }
             if(cg.status!=RootCgStatus::LpConverged)throw Stop{cgStop(cg.status),cg.message};
             BpDetail::validateConverged(s,cg);
-            auto selection=selectCandidate(s,cg.context,cg.snapshot->lp,cg.snapshot->columns);
+            auto selection=cg.snapshot->branchSelection
+                ?std::move(*cg.snapshot->branchSelection)
+                :selectCandidate(s,cg.context,cg.snapshot->lp,cg.snapshot->columns);
+            cg.snapshot->branchSelection.reset();
             if(selection.status==BranchSelectionStatus::NumericalUnresolved)throw Stop{BpStatus::NumericalUnresolved,selection.message};
             require(selection.status!=BranchSelectionStatus::Error,selection.message.c_str());
             const double lpObjective=*cg.snapshot->lp.objective;
@@ -317,7 +320,7 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
             tree->updateActiveBound(cg.snapshot->bound->lowerBound);
             const double bound=tree->active()->lowerBound;
             log.nodeLowerBound=bound; log.lpObjective=lpObjective;
-            auto recovered=recoverIntegerRoutes(s,cg,selection);
+            auto recovered=recoverCurrent(s,cg,selection);
             if(recovered.status==IntegerRecoveryStatus::Error)throw Stop{BpStatus::Error,recovered.message};
             if(recovered.status==IntegerRecoveryStatus::NumericalUnresolved)throw Stop{BpStatus::NumericalUnresolved,recovered.message};
             if(recovered.witness) {

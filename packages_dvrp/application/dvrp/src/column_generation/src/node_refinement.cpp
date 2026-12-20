@@ -210,7 +210,8 @@ namespace RouteOpt::Application::DVRP {
         log.ngPositiveRepeatedColumns=repeated.size();
         bool mandatory=false;
         if(node && result.context.strategy!=BranchStrategy::None) {
-            const auto selection=selectCandidate(s,result.context,lp,columns);
+            require(result.snapshot.has_value(),"missing branch LP snapshot");
+            const auto& selection=selectionForSnapshot(s,*result.snapshot);
             mandatory=selection.status==BranchSelectionStatus::NeedsNgRefinement ||
                 (selection.status==BranchSelectionStatus::NoFractionalCandidate && !repeated.empty());
             require(selection.status!=BranchSelectionStatus::Error && selection.status!=BranchSelectionStatus::NumericalUnresolved,selection.message.c_str());
@@ -521,6 +522,7 @@ namespace RouteOpt::Application::DVRP {
             stats.stopReason=CutStopReason::None;
             auto budget=[&] {Cuts::SeparationBudget b;b.deadline=deadline;
                 b.maxWork=std::numeric_limits<std::size_t>::max()/8;b.maxLibraryBytes=o.maxLibraryBytes;return b;};
+            std::shared_ptr<const CutRoundInput> round;
             // Pure RCC first at the root. A natural empty round enters the
             // Rank-1 phase immediately, as SET_TAIL_OFF -> CUTTING does upstream.
             for(;;) {
@@ -553,17 +555,18 @@ namespace RouteOpt::Application::DVRP {
                         }
                     };
                     try {
+                        if(!round)round=std::make_shared<const CutRoundInput>(session.data(),lp,columns);
                         if(family==Cuts::CutFamily::Rcc) {
-                            auto batch=separateRccCuts(session.data(),lp,columns,o.rcc,budget());
-                            accept(std::move(batch),[&](const auto& b,std::size_t* used){return session.withSeparatedRccCuts(b,lp,columns,budget(),used);});
+                            auto batch=separateRccCuts(session.data(),round->lp,round->columns,o.rcc,budget(),round);
+                            accept(std::move(batch),[&](const auto& b,std::size_t* used){return session.withSeparatedRccCuts(b,round->lp,round->columns,budget(),used);});
                         } else {
                             record.averageRouteLength=session.averageRouteLength();
                             if(state.startModes.empty())record.separationMemory=o.lm.memoryMode;
                             else record.separationByStart=state.startModes;
                             if(history && (result.rootNode || !state.startModes.empty()) && !state.arcMemory)
                                 rememberRank1Support(*history,lp,columns);
-                            auto batch=separateLmSrcCuts(session.data(),lp,columns,o.lm,budget());
-                            accept(std::move(batch),[&](const auto& b,std::size_t* used){return session.withSeparatedLmSrcCuts(b,lp,columns,budget(),used);});
+                            auto batch=separateLmSrcCuts(session.data(),round->lp,round->columns,o.lm,budget(),round);
+                            accept(std::move(batch),[&](const auto& b,std::size_t* used){return session.withSeparatedLmSrcCuts(b,round->lp,round->columns,budget(),used);});
                         }
                     } catch(const Cuts::SeparationStop& e) {record.status=e.status;record.message="cut transaction interrupted";}
                       catch(const std::bad_alloc&){record.status=Cuts::SeparationStatus::ResourceLimit;record.message="cut transaction allocation failed";}
@@ -645,6 +648,7 @@ namespace RouteOpt::Application::DVRP {
             // Alternate the first family after a successful batch; no stale mixed-batch commit.
             if(families.size()==2 && !result.cutRounds.empty() && result.cutRounds.back().updates &&
                 result.cutRounds.back().family==Cuts::CutFamily::Rcc)std::reverse(families.begin(),families.end());
+            std::shared_ptr<const CutRoundInput> round;
             for(std::size_t attempt=0;attempt<families.size();++attempt) {
                 const auto family=families[attempt];
                 if(stats.work>=o.maxWorkPerNode)break;
@@ -674,11 +678,12 @@ namespace RouteOpt::Application::DVRP {
                     record.commitWork=used;stats.work+=used;record.updates=batch.candidates.size();
                 };
                 try {
+                    if(!round)round=std::make_shared<const CutRoundInput>(session.data(),lp,columns);
                     if(family==Cuts::CutFamily::Rcc) {
                         record.commitReserve=allowance/8;record.discoveryLimit=allowance-record.commitReserve;
                         auto options=o.rcc;options.maxNewCuts=std::min(options.maxNewCuts,o.maxUpdatesPerRound);
-                        auto batch=separateRccCuts(session.data(),lp,columns,options,budget(record.discoveryLimit));
-                        process(batch,[&](const auto& b,const auto& limit,std::size_t* used){return session.withSeparatedRccCuts(b,lp,columns,limit,used);});
+                        auto batch=separateRccCuts(session.data(),round->lp,round->columns,options,budget(record.discoveryLimit),round);
+                        process(batch,[&](const auto& b,const auto& limit,std::size_t* used){return session.withSeparatedRccCuts(b,round->lp,round->columns,limit,used);});
                     } else {
                         auto options=o.lm;options.maxUpdates=std::min(options.maxUpdates,o.maxUpdatesPerRound);
                         Cuts::SeparationWork planning{budget(allowance)};
@@ -704,8 +709,8 @@ namespace RouteOpt::Application::DVRP {
                         }
                         const auto left=familyEnd-stats.work;
                         record.discoveryLimit=left>record.commitReserve?left-record.commitReserve:0;
-                        auto batch=separateLmSrcCuts(session.data(),lp,columns,options,budget(record.discoveryLimit));
-                        process(batch,[&](const auto& b,const auto& limit,std::size_t* used){return session.withSeparatedLmSrcCuts(b,lp,columns,limit,used);});
+                        auto batch=separateLmSrcCuts(session.data(),round->lp,round->columns,options,budget(record.discoveryLimit),round);
+                        process(batch,[&](const auto& b,const auto& limit,std::size_t* used){return session.withSeparatedLmSrcCuts(b,round->lp,round->columns,limit,used);});
                     }
                 } catch(const Cuts::SeparationStop& e) {record.status=e.status;record.message="cut commit interrupted; batch discarded";}
                   catch(const std::bad_alloc&) {record.status=Cuts::SeparationStatus::ResourceLimit;record.message="cut commit allocation failed";}

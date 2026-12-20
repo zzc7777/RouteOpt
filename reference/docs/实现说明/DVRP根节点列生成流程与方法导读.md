@@ -2,7 +2,7 @@
 
 > 状态：已完成（对应当前根CG源码）
 >
-> 最后更新：2026-12-19
+> 最后更新：2026-12-20
 >
 > 本页说明节点内的两阶段 RMP 和定价证明。上层见[共同 BP 搜索树](DVRP共同BP搜索树与整数恢复流程与方法导读.md)。
 
@@ -92,6 +92,8 @@ Phase-I的目标是人工变量总量，不是距离。
 ## 7. 没候选：`computeBound()` 和 `classifyBound()`
 
 没有候选只代表没有达到加列阈值的路线，不代表所有rc严格非负。
+
+在一次循环内，求解后先检查 LP，EXACT 返回后由 `validateExactOnCurrentLp` 核对后端、版本、所有起点和见证。若候选和已验的最小值见证具有同起点、同序列、相同成本和检验数，不再重复沿途计算。随后直接调用 `boundFromValidatedPricing`。单独调用 `computeBound` 仍完整检查；启发式的搜索价格与原对偶不同，仍要重新计价。
 
 `computeBound()` 用全部起点最小rc、对偶和及Phase-I人工rc计算保守数值下界，记录修正与舍入余量。令 `D` 为含分支、容量和活动割右端项的对偶目标，`m` 为客户、外部车辆及显式分支行数之和，`δ` 取 0、各起点最小 rc 和适用人工列 rc 的最小值。非空模型的连续界按 `D + m × (δ − rcGuard) − sumGuard` 再向负无穷舍入。两项误差保护和软盒排除条件见 [computeBound](../../../packages_dvrp/application/dvrp/src/column_generation/src/root_cg_controller.cpp)，并非有理数精确证书。
 

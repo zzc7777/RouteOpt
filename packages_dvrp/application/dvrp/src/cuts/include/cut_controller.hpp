@@ -4,6 +4,7 @@
 #include "optimization_data.hpp"
 #include <deque>
 #include <optional>
+#include <mutex>
 namespace RouteOpt::Application::DVRP {
 // The caller owns a monotonically increasing session counter; IDs may be skipped on failure.
 // Input customer IDs are ORIGINAL IDs. The published immutable state uses dense indices.
@@ -38,14 +39,39 @@ std::shared_ptr<const CutState> reduceLmSrcMemory(const std::shared_ptr<const St
     const RmpLpResult&,std::span<const RmpColumn>,const Cuts::SeparationBudget& = {},
     std::size_t* workUsed = nullptr);
 void validateCutDuals(const std::shared_ptr<const CutState>&,const RmpDuals&);
+
+// One immutable LP per cutting round, shared by the two families and their
+// commits. Public calls without a round still own/check their source batches.
+class CutRoundInput {
+public:
+    struct Prepared {
+        std::vector<std::vector<int>> local;
+        std::vector<std::size_t> nonzero;
+        std::size_t zeroConnections{};
+    };
+    const RmpLpResult lp;
+    const std::vector<RmpColumn> columns;
+    CutRoundInput(const std::shared_ptr<const StageData>& stage,const RmpLpResult& source,
+                  std::span<const RmpColumn> routes)
+        :lp(source),columns(routes.begin(),routes.end()),stage_(stage) {}
+    const Prepared& verified(const StageData&,const RmpLpResult&,std::span<const RmpColumn>,
+                             Cuts::SeparationWork&) const;
+private:
+    const std::shared_ptr<const StageData> stage_;
+    mutable std::once_flag once_;
+    mutable Prepared input_;
+    mutable std::size_t preparationWork_{};
+};
 struct RccCutBatch : Cuts::RccSeparationResult {
     std::shared_ptr<const StageData> data;
     RmpLpResult sourceLp;
     std::vector<RmpColumn> sourceColumns; // Owned snapshot, never borrows the current model.
     Cuts::RccSeparationOptions options;
+    std::shared_ptr<const CutRoundInput> round;
 };
 RccCutBatch separateRccCuts(std::shared_ptr<const StageData>,const RmpLpResult&,
-    std::span<const RmpColumn>,const Cuts::RccSeparationOptions& = {},const Cuts::SeparationBudget& = {});
+    std::span<const RmpColumn>,const Cuts::RccSeparationOptions& = {},const Cuts::SeparationBudget& = {},
+    std::shared_ptr<const CutRoundInput> round = {});
 std::shared_ptr<const CutState> commitRccBatch(const std::shared_ptr<const StageData>&,
     const RccCutBatch&,const RmpLpResult&,std::span<const RmpColumn>,Cuts::CutId& nextId,
     const Cuts::SeparationBudget& = {},std::size_t* workUsed = nullptr);
@@ -54,6 +80,7 @@ struct LmSrcCutBatch : Cuts::LmSrcSeparationResult {
     RmpLpResult sourceLp;
     std::vector<RmpColumn> sourceColumns;
     Cuts::LmSrcSeparationOptions options;
+    std::shared_ptr<const CutRoundInput> round;
 };
 // Upper bound on commit work.check() calls, not validation or a proof of feasibility.
 // The estimate itself is charged to planningWork and saturates on size overflow.
@@ -64,7 +91,8 @@ std::size_t estimateLmCommitWork(const RmpLpResult&,std::span<const RmpColumn>,
     std::size_t* discoveryPreparation = nullptr,std::size_t stateQuotaCustomerCount = 0,
     std::size_t startCount = 1);
 LmSrcCutBatch separateLmSrcCuts(std::shared_ptr<const StageData>,const RmpLpResult&,
-    std::span<const RmpColumn>,const Cuts::LmSrcSeparationOptions& = {},const Cuts::SeparationBudget& = {});
+    std::span<const RmpColumn>,const Cuts::LmSrcSeparationOptions& = {},const Cuts::SeparationBudget& = {},
+    std::shared_ptr<const CutRoundInput> round = {});
 std::shared_ptr<const CutState> commitLmSrcBatch(const std::shared_ptr<const StageData>&,
     const LmSrcCutBatch&,const RmpLpResult&,std::span<const RmpColumn>,Cuts::CutId& nextId,
     const Cuts::SeparationBudget& = {},std::size_t* workUsed = nullptr);

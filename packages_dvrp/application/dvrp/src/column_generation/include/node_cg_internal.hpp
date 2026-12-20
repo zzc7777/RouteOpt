@@ -9,6 +9,11 @@
 namespace RouteOpt::Application::DVRP::NodeCgDetail {
     using Clock = std::chrono::steady_clock;
     struct Stop { RootCgStatus status; std::string message; };
+    inline const BranchSelection& selectionForSnapshot(const StageProblem& s,RootCgSnapshot& snapshot) {
+        if(!snapshot.branchSelection)
+            snapshot.branchSelection.emplace(selectCandidate(s,snapshot.lp.context,snapshot.lp,snapshot.columns));
+        return *snapshot.branchSelection;
+    }
     // One stabilization cycle: no information here is a valid pruning bound.
     struct SoftBox {
         double previousNodeLp{}, entryPrice{1e9};

@@ -136,6 +136,12 @@ namespace {
         for(auto c:{rf(),arc()}) {
             auto [lp,cols]=fractional(s,c);auto picked=selectCandidate(s,c,lp,cols);
             check(picked.status==BranchSelectionStatus::CandidateFound,picked.message);close(picked.selected->flow,.5,"flow");
+            cols.push_back({3,{0,{3,8,5}},30,6});lp.lambda.push_back(0);
+            const auto extra=selectCandidate(s,c,lp,cols);
+            check(extra.selected && extra.selected->decision==picked.selected->decision &&
+                extra.candidates.size()==picked.candidates.size(),"zero column changed branching");
+            cols.back().route.customerSequence.back()=999;
+            check(selectCandidate(s,c,lp,cols).status==BranchSelectionStatus::Error,"invalid zero column accepted");
             auto [left,right]=makeChildren(s,c,picked,8,9);
             check(left.nodeId==8&&right.nodeId==9&&left.decisions.size()==1,"children identity");
             rejects([&]{makeChildren(s,c,picked,8,8);});
