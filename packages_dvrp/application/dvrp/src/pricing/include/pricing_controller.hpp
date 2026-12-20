@@ -54,6 +54,9 @@ namespace RouteOpt::Application::DVRP {
         // Alternative to cutDirectionSeconds for independent memory trials.
         // Missing starts have no directional trial cap, never a renewed hard deadline.
         std::map<int,double> cutDirectionByStart;
+        // Optional, invocation-local physical suffix cache. Never a label quota.
+        static constexpr std::size_t backwardCacheLimit=8u*1024*1024;
+        std::size_t backwardCacheBytes{};
         std::optional<double> startDirectionLimit(int key) const {
             const auto it=cutDirectionByStart.find(key);
             return it==cutDirectionByStart.end()?std::nullopt:std::optional<double>(it->second);
@@ -92,6 +95,7 @@ namespace RouteOpt::Application::DVRP {
         std::size_t safeArcBuilds{}, safeArcWork{}, safeArcsRemoved{}, safeArcJumps{};
         std::size_t safeArcFallbacks{}, safeArcCertificates{}, safeArcSoftStops{};
         double safeArcSeconds{};
+        std::size_t backwardCacheHits{}, backwardCacheSkippedArcs{}, backwardCacheFallbacks{};
     };
     void accumulatePricingStatistics(PricingStatistics&,const PricingStatistics&);
     struct PricingResult {

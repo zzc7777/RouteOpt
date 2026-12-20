@@ -68,6 +68,15 @@ void baseline() {
           solverOptionsId(separate.profile.options)!=solverOptionsId(aligned.options) &&
           solverOptionFields(separate.profile.options).find("lm_scope=per-start")!=std::string::npos,
           "independent lm scope must be reproducible");
+    check(!separate.profile.options.nodeCg.pricing.backwardCacheBytes,"per-start must not enable the physical cache by default");
+    const auto cached=parse({"file.txt","--profile","aligned","--lm-scope","per-start","--backward-cache","on"});
+    check(cached.profile.options.nodeCg.pricing.backwardCacheBytes>0 &&
+          solverOptionsId(cached.profile.options)!=solverOptionsId(separate.profile.options) &&
+          solverOptionFields(cached.profile.options).find("backward_cache_bytes=8388608")!=std::string::npos,
+          "backward cache must be visible in configuration");
+    rejects({"file.txt","--profile","aligned","--backward-cache","on"},"requires --lm-scope per-start");
+    rejects({"file.txt","--profile","aligned","--lm-scope","per-start","--share-backward","off","--backward-cache","on"},"requires --share-backward");
+    rejects({"file.txt","--profile","aligned","--lm-scope","per-start","--resource-mode","full","--safe-arcs","on","--backward-cache","on"},"requires --safe-arcs off");
     const auto dual=parse({"file.txt","--profile","aligned","--lm-scope","per-start","--lm-retirement","dual"});
     const auto united=parse({"file.txt","--lm-retirement","union","--profile","aligned","--lm-scope","per-start"});
     check(!separate.profile.options.nodeCg.cuts.management.recheckLmUnion &&

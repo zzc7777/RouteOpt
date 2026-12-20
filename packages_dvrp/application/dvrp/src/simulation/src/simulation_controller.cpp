@@ -115,6 +115,8 @@ void solveLog(std::ostream* log, const BpResult& b, bool accepted) {
         << " pricing_direction=" << (b.direction==PricingDirection::Bidirectional?"bidirectional":"forward")
         << " forward_labels=" << p.forwardLabels << " backward_labels=" << p.backwardLabels
         << " backward_groups=" << p.backwardGroups << " backward_reuse_starts=" << p.backwardReuseStarts
+        << " backward_cache_hits=" << p.backwardCacheHits << " backward_cache_skipped_arcs=" << p.backwardCacheSkippedArcs
+        << " backward_cache_fallbacks=" << p.backwardCacheFallbacks
         << " join_checks=" << p.joinChecks << " feasible_joins=" << p.feasibleJoins
         << " join_duplicate_candidates=" << p.joinDuplicateCandidates
         << " heuristic_rc_duplicate_candidates=" << p.heuristicRcDuplicateCandidates

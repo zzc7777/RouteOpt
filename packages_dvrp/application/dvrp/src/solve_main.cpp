@@ -42,6 +42,7 @@ void help() {
                  "           --early-supply on|off --early-batch on|off --inherit-routes on|off\n"
                  "           --heuristic-restart on|off (resume quota-deferred supply after productive EXACT)\n"
                  "           --cache-buckets on|off --share-backward on|off\n"
+                 "           --backward-cache off|on (per-start physical extension reuse, default off)\n"
                  "           --join-bounds on|off --split-resource time|capacity (capacity requires full resources)\n"
                  "           --visit-dominance on|off (EXACT ng, only with a resource length certificate)\n"
                  "           --node-seconds N --lp-seconds N --pricing-seconds N\n"

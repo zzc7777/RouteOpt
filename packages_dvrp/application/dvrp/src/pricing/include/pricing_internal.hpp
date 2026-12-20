@@ -155,6 +155,8 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
     };
     struct Label {
         int vertex{};
+        // Physical suffix ID within one backward pricing call. Not a dominance resource.
+        std::uint32_t physicalSuffix{};
         std::size_t visits{};
         int pendingNext{-1}; // Unsatisfied undirected adjacency; -1 means none.
         double time{}, load{}, rc{}, cost{};

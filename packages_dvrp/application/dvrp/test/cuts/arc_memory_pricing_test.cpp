@@ -2,6 +2,7 @@
 // backward transform or join is used to compute the expected route coefficients.
 #include "cut_test_support.hpp"
 #include "bidirectional_internal.hpp"
+#include <algorithm>
 #include <iostream>
 #include <numeric>
 #include <tuple>
@@ -221,6 +222,70 @@ void multiwordMemory() {
     check(w.labels[full].rc==7.+1e-10 && joined==w.labels[full].rc,"multiword arc or tiny dual lost");
 }
 void transformsCase(){transformAudit(false);transformAudit(true);multiwordMemory();check(transforms>1000&&joins>1000&&dominanceChecks>100,"transform coverage did not execute");}
+void compareBackward(const PricingResult& a,const PricingResult& b) {
+    auto same=[](const PricedRoute& x,const PricedRoute& y) {
+        return x.route.startKey==y.route.startKey && x.route.customerSequence==y.route.customerSequence &&
+               x.cost==y.cost && x.reducedCost==y.reducedCost;
+    };
+    check(a.status==b.status && a.cutTimedOutStart==b.cutTimedOutStart && a.starts.size()==b.starts.size() &&
+          std::equal(a.candidates.begin(),a.candidates.end(),b.candidates.begin(),b.candidates.end(),same),
+          "backward cache changed status or ordered candidates");
+    for(std::size_t i=0;i<a.starts.size();++i) {
+        const auto& x=a.starts[i];const auto& y=b.starts[i];
+        check(x.startKey==y.startKey && x.hasFeasibleRoute==y.hasFeasibleRoute && x.minimumReducedCost==y.minimumReducedCost &&
+              bool(x.bestRoute)==bool(y.bestRoute) && (!x.bestRoute || same(*x.bestRoute,*y.bestRoute)),
+              "backward cache changed minimum or witness");
+    }
+    auto work=[](const PricingStatistics& s) {
+        return std::tie(s.forwardLabels,s.backwardLabels,s.backwardGroups,s.backwardReuseStarts,s.extendedLabels,
+                        s.dominanceChecks,s.joinChecks,s.feasibleJoins,s.meetingPoint,s.heuristicBackwardSoftStops,
+                        s.heuristicForwardSoftStops,s.heuristicJoinSoftStops);
+    };
+    check(work(a.statistics)==work(b.statistics),"backward cache changed logical work");
+}
+void backwardCache(const std::shared_ptr<const StageData>& data,RmpDuals d,const Expected& expected) {
+    constexpr auto bytes=PricingOptions::backwardCacheLimit;
+    PricingOptions o;o.backend=PricingBackend::BucketGraph;o.direction=PricingDirection::Bidirectional;
+    o.bidirectionalHeuristics=o.routeoptSupply=o.frontierJoins=o.bidirectionalBucketBounds=true;
+    o.meetingFraction=.025;o.balanceBidirectional=false;o.maxNegativeRoutesPerStart=16;o.heuristicTimeLimitSeconds=30;
+    auto price=[&](std::size_t capacity) {
+        // Identical cold start: no opposing seeds or inherited traversal from the other arm.
+        DVRP_PricingController p(data);p.bindCuts(d.cuts);p.bindNg(d.ng);
+        o.backwardCacheBytes=capacity;return p.price(d,o);
+    };
+    for(auto level:{PricingLevel::Light,PricingLevel::Heavy,PricingLevel::Exact}) {
+        o.level=level;
+        const auto base=price(0),cached=price(bytes),small=price(1);
+        compareBackward(base,cached);compareBackward(base,small);
+        if(level==PricingLevel::Exact)verify(cached,expected);
+        else check(cached.status==PricingStatus::HeuristicFinished && cached.starts.empty(),"heuristic proof leak");
+        check(!base.statistics.backwardCacheHits && !base.statistics.backwardCacheFallbacks &&
+              cached.statistics.backwardCacheHits && cached.statistics.backwardCacheSkippedArcs &&
+              !cached.statistics.backwardCacheFallbacks && small.statistics.backwardCacheFallbacks &&
+              !small.statistics.backwardCacheHits,"backward cache hit or memory fallback not exercised");
+    }
+    o.level=PricingLevel::Heavy;o.heuristicMaxLabels=6;
+    const auto soft=price(bytes);compareBackward(price(0),soft);
+    check(soft.status==PricingStatus::HeuristicLimit && soft.starts.empty() &&
+          soft.statistics.heuristicBackwardSoftStops,"backward soft quota bypassed");
+    o.level=PricingLevel::Exact;o.cutDirectionByStart={{42,0.}};
+    const auto stopped=price(bytes);
+    check(stopped.status==PricingStatus::TimeLimit && stopped.cutTimedOutStart==42 &&
+          stopped.starts.empty() && stopped.candidates.empty(),"cached directional timeout leaked evidence");
+    o.timeLimitSeconds=0.;
+    const auto hard=price(bytes);
+    check(hard.status==PricingStatus::TimeLimit && !hard.cutTimedOutStart &&
+          hard.starts.empty() && hard.candidates.empty(),"cached hard deadline charged to a start");
+    // Distinct capacity prices change physical edge prices even with identical travel data.
+    o.timeLimitSeconds=60.;o.cutDirectionByStart.clear();d.relaxCapacity=true;d.capacityDuals={{3,-1.},{42,-2.}};
+    const auto isolated=price(bytes);compareBackward(price(0),isolated);
+    check(isolated.status==PricingStatus::Complete && isolated.statistics.backwardGroups==3 &&
+          !isolated.statistics.backwardCacheHits,"reused backward edge prices across different capacity duals");
+    d.capacityDuals.at(42)=-1.;
+    const auto compatible=price(bytes);compareBackward(price(0),compatible);
+    check(compatible.status==PricingStatus::Complete && compatible.statistics.backwardCacheHits,
+          "compatible external prices did not reuse physical edges");
+}
 void perStartPricing() {
     // Same locations, different keys (3 is also a customer ID). The same
     // route 3->11->5 must cost one carry more at O than at 42.
@@ -267,6 +332,7 @@ void perStartPricing() {
             close(e.routes.at({0,{3,11,5}}).second,-36.);
             close(e.routes.at({42,{3,11,5}}).second,-48.);
             if(relaxed)close(e.routes.at({42,{3,11,3}}).second,-50.);
+            backwardCache(data,d,e);
             PricingOptions o;o.backend=PricingBackend::BucketGraph;o.maxNegativeRoutesPerStart=16;
             verify(engine.price(d,o),e);
             o.direction=PricingDirection::Bidirectional;o.balanceBidirectional=false;o.bidirectionalBucketBounds=true;
@@ -294,8 +360,40 @@ void perStartPricing() {
         }
     }
 }
+void backwardCacheCapacity() {
+    // Identical geometry; different strict capacities must not share a row.
+    // The last two plans have enough work to exhaust one page mid-search.
+    auto s=sample();
+    for(int i=11;i<=17;++i)s.customers.push_back({i,{0,0},1,0,90,1});
+    for(auto& c:s.customers){c.location={0,0};c.serviceTime=1;}
+    s.originStart.remainingCapacity=10;
+    s.externalStarts[0].remainingCapacity=8;s.externalStarts[1].remainingCapacity=9;
+    for(bool compatible:{false,true}) {
+        if(compatible)s.externalStarts[0].remainingCapacity=9;
+        const auto data=std::make_shared<const StageData>(s);
+        Cuts::LmSrcSpec spec;spec.customers={3,5,8};
+        spec.byStart[0]={Cuts::LmMemoryMode::Node,{3,5,8},{}};
+        spec.byStart[3]={Cuts::LmMemoryMode::Node,{3,5,8,11},{}};
+        spec.byStart[42]={Cuts::LmMemoryMode::Node,{3,5,8,12},{}};
+        Cuts::CutId next=1;const auto cuts=appendLmSrcCuts(data,{},{spec},next);
+        auto d=duals(s,{},nullptr,cuts,1);
+        for(auto& [id,v]:d.customers)v=20.;
+        auto price=[&](std::size_t bytes) {
+            DVRP_PricingController p(data);p.bindCuts(cuts);
+            PricingOptions o;o.backend=PricingBackend::BucketGraph;o.direction=PricingDirection::Bidirectional;
+            o.routeoptSupply=o.frontierJoins=true;o.backwardCacheBytes=bytes;
+            return p.price(d,o);
+        };
+        const auto original=price(0),limited=price(BackwardCache::pageBytes),cached=price(PricingOptions::backwardCacheLimit);
+        check(original.status==PricingStatus::Complete && original.statistics.backwardGroups==3,"strict group fixture");
+        compareBackward(original,limited);compareBackward(original,cached);
+        check(limited.statistics.backwardCacheFallbacks==std::size_t(compatible) &&
+              bool(cached.statistics.backwardCacheHits)==compatible,"strict capacity isolation / mid-row budget fallback");
+    }
+}
 void isolation() {
     perStartPricing();
+    backwardCacheCapacity();
     const auto s=five();auto data=std::make_shared<const StageData>(s);const auto first=memoryCuts(data,1),second=memoryCuts(data,0),third=memoryCuts(data,3);
     DVRP_PricingController p(data);PricingOptions o;o.backend=PricingBackend::BucketGraph;o.direction=PricingDirection::Bidirectional;o.balanceBidirectional=false;
     std::size_t hit=0;

@@ -66,7 +66,7 @@ bool allowed(std::string_view key) {
         "cut-rounds","cut-work","cut-updates","lm-quota","cut-management","cut-schedule","domain-updates",
         "stabilization","softbox","resource-mode","column-lifecycle","pool-mip","safe-arcs","branch-testing","lp-reuse","enumeration","ng-adaptive","bidirectional-heuristics",
         "lm-scope","lm-retirement","lm-memory","shrink-memory","early-supply","early-batch","heuristic-pricing","heuristic-restart",
-        "inherit-routes","cache-buckets","share-backward","join-bounds","visit-dominance","split-resource","node-seconds","lp-seconds","pricing-seconds","search-cutoff","root-cuts",
+        "inherit-routes","cache-buckets","share-backward","backward-cache","join-bounds","visit-dominance","split-resource","node-seconds","lp-seconds","pricing-seconds","search-cutoff","root-cuts",
         "root-cut-rounds","root-cut-updates","root-cut-work","root-lm-quota","root-lm-states","root-repricing-seconds"};
     return std::find(std::begin(keys),std::end(keys),key)!=std::end(keys);
 }
@@ -264,6 +264,7 @@ void applySolverOption(SolverProfile& profile,std::string_view key,std::string_v
     else if(key=="inherit-routes")o.inheritParentRoutes=flag(key,value);
     else if(key=="cache-buckets")p.cacheBucketGraph=flag(key,value);
     else if(key=="share-backward")p.shareBackwardLabels=flag(key,value);
+    else if(key=="backward-cache")p.backwardCacheBytes=flag(key,value)?PricingOptions::backwardCacheLimit:0;
     else if(key=="join-bounds")p.bidirectionalBucketBounds=flag(key,value);
     else if(key=="visit-dominance")p.resourceCertifiedVisitDominance=flag(key,value);
     else if(key=="split-resource") {
@@ -283,6 +284,13 @@ void validateSolverProfile(const SolverProfile& profile) {
     if(cg.cuts.lm.perStart && (!cg.routeoptSchedule || !cg.cuts.routeoptSchedule ||
        p.direction!=PricingDirection::Bidirectional || p.backend!=PricingBackend::BucketGraph))
         invalid("lm-scope","per-start requires aligned, RouteOpt cut scheduling and bidirectional bucket pricing");
+    if(p.backwardCacheBytes) {
+        if(!cg.cuts.lm.perStart)invalid("backward-cache","requires --lm-scope per-start");
+        if(!p.shareBackwardLabels)invalid("backward-cache","requires --share-backward on");
+        if(p.splitResource!=BidirectionalSplitResource::Time)invalid("backward-cache","requires time split");
+        if(p.safeArcs.enabled)invalid("backward-cache","requires --safe-arcs off");
+        if(cg.cuts.mode!=CutMode::LmSrc && cg.cuts.mode!=CutMode::Both)invalid("backward-cache","requires --cuts lm or both");
+    }
     if(cg.cuts.management.recheckLmUnion) {
         if(!cg.cuts.lm.perStart)invalid("lm-retirement","union requires --lm-scope per-start");
         if(!cg.cuts.management.enabled)invalid("lm-retirement","union requires --cut-management on");
@@ -445,6 +453,7 @@ std::string solverOptionFields(const BpOptions& o) {
         << " lm_base_size=" << c.cuts.lm.maxBaseSize << " lm_optimize_memory=" << truth(c.cuts.lm.optimizeMemory)
         << " lm_states_per_customer=" << c.cuts.lm.maxStatesPerCustomer
         << " lm_balanced=" << truth(c.cuts.lm.balancedSelection) << " lm_memory=" << static_cast<int>(c.cuts.lm.memoryMode)
+        << (p.backwardCacheBytes?" backward_cache_bytes="+std::to_string(p.backwardCacheBytes):"")
         << (c.cuts.lm.perStart?" lm_scope=per-start":"") // Keep the frozen shared options ID.
         << (c.cuts.management.recheckLmUnion?" lm_retirement=union":"") // Dual-only profiles retain their IDs.
         << " lm_arc_memory_limit=" << c.cuts.lm.maxArcMemory << " lm_shrink=" << truth(c.cuts.lm.shrinkMemory)
@@ -724,6 +733,9 @@ void writeSolverMetrics(std::ostream& out,const BpResult& result) {
         <<" join_bucket_bound_skips="<<result.pricingStatistics.joinBucketBoundSkips
         <<" join_suffix_bound_skips="<<result.pricingStatistics.joinSuffixBoundSkips
         <<" backward_index_reuses="<<result.pricingStatistics.backwardIndexReuses
+        <<" backward_cache_hits="<<result.pricingStatistics.backwardCacheHits
+        <<" backward_cache_skipped_arcs="<<result.pricingStatistics.backwardCacheSkippedArcs
+        <<" backward_cache_fallbacks="<<result.pricingStatistics.backwardCacheFallbacks
         <<" capacity_split_starts="<<result.pricingStatistics.capacitySplitStarts
         <<" capacity_frontier_stops="<<result.pricingStatistics.capacityFrontierStops
         <<" certified_visit_starts="<<result.pricingStatistics.certifiedVisitStarts

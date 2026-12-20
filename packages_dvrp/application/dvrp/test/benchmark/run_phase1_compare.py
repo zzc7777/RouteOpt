@@ -20,6 +20,7 @@ DYNAMIC = 'rc103_r01'
 COUNTERS = ('nodes cg_iterations added_columns light_calls heavy_calls exact_calls '
             'labels dominance_checks join_checks backward_groups backward_labels '
             'backward_reuse_starts backward_index_reuses graph_builds cache_hits '
+            'backward_cache_hits backward_cache_skipped_arcs backward_cache_fallbacks '
             'lp_cold_builds lp_domain_updates lp_domain_fallbacks lp_simplex_iterations '
             'nodes_split pricing_calls cut_calls cut_lm cut_rcc cut_work cut_retired_lm '
             'ng_rollbacks cut_round_rollbacks enumeration_calls').split()

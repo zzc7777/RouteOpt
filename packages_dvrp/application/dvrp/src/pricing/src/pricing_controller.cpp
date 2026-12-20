@@ -55,6 +55,7 @@ namespace RouteOpt::Application::DVRP {
         DVRP_ADD_PRICING(heuristicRcDuplicateCandidates);
         DVRP_ADD_PRICING(joinBucketBoundChecks);DVRP_ADD_PRICING(joinBucketBoundSkips);
         DVRP_ADD_PRICING(joinSuffixBoundSkips);DVRP_ADD_PRICING(backwardIndexReuses);
+        DVRP_ADD_PRICING(backwardCacheHits);DVRP_ADD_PRICING(backwardCacheSkippedArcs);DVRP_ADD_PRICING(backwardCacheFallbacks);
         DVRP_ADD_PRICING(capacitySplitStarts);DVRP_ADD_PRICING(capacityFrontierStops);
         DVRP_ADD_PRICING(certifiedVisitStarts);DVRP_ADD_PRICING(certifiedVisitBackwardGroups);
         DVRP_ADD_PRICING(visitComparisonsSkipped);DVRP_ADD_PRICING(forwardReverseVisitDominations);

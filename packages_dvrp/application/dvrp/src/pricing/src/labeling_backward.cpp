@@ -23,7 +23,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         sink.time=finite(w.data.stage.returnDepot.deadline+TOLERANCE);
         retain(sink);
     }
-    std::optional<Label> BackwardSearch::extend(std::size_t child,int j,const CompletionGate* gate) {
+    std::optional<Label> BackwardSearch::extend(std::size_t child,int j,const CompletionGate* gate,BackwardCache* recording) {
         w.budget.checkHotLoop();const auto& previous=labels.at(child);
         if(previous.visited.test(j) || (w.data.ng && previous.visits>=std::size_t(w.data.n())))return {};
         if(previous.pendingNext!=-1 && previous.pendingNext!=j)return {};
@@ -48,18 +48,32 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         if(gate && !gate->accepts(false,memory,previous,j,time))return {};
         Label next;next.vertex=j;next.visits=previous.visits+1;next.pendingNext=pending;
         next.time=time;next.load=load;next.cost=finite(previous.cost+length);
-        if(!w.costs.arcPrices.empty())next.rc=finite(previous.rc+w.arcPrice(j,previous.vertex,length));
-        else {
-            next.rc=finite(finite(previous.rc+w.weight*length)-w.customerDual(j)-w.branchDual(j,previous.vertex));
-            if(w.data.cuts)next.rc=finite(next.rc-w.cutDual(j,previous.vertex));
-        }
         next.visited=previous.visited;
         if(w.data.ng)next.visited &= w.data.ng->neighborhoods.at(j);
         next.visited.set(j);next.predecessor=child;
-        // Rank-1 memory uses undirected edges. The same transition therefore
-        // computes the head residue of the suffix, preserving previous carries.
-        if(!w.lm.rules.empty())w.lm.extend(memory,previous,next);
+        double rc;
+        if(!w.costs.arcPrices.empty()) {
+            const double price=w.arcPrice(j,previous.vertex,length);
+            if(recording) {
+                next.physicalSuffix=recording->next++;
+                auto& e=(*recording)[next.physicalSuffix];
+                e.time=time;e.load=load;e.cost=next.cost;e.price=price;
+                e.visited=next.visited;e.customer=j;e.pending=pending;
+            }
+            rc=previous.rc+price;
+        } else {
+            assert(!recording);
+            rc=finite(finite(previous.rc+w.weight*length)-w.customerDual(j)-w.branchDual(j,previous.vertex));
+            if(w.data.cuts)rc-=w.cutDual(j,previous.vertex);
+        }
+        finish(next,previous,rc);
         return next;
+    }
+    // A hit shares physical resources only. Charge this group's own carries
+    // before insertion and dominance, exactly as on a cold extension.
+    void BackwardSearch::finish(Label& next,const Label& previous,double rc) {
+        next.rc=finite(rc);
+        if(!w.lm.rules.empty())w.lm.extend(memory,previous,next);
     }
     bool BackwardSearch::dominates(const Label& a,const Label& b) {
         if(a.vertex==b.vertex && a.rc<=w.budget.dominanceLimit(b.rc))return dominanceCore(a,b);
@@ -97,7 +111,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
     std::optional<std::size_t> BackwardSearch::insert(std::vector<std::size_t>& list,Label next) {
         return insertUndominated(*this,memory,w.budget,list,std::move(next));
     }
-    void BackwardSearch::run(const BucketGraph* graph) {
+    void BackwardSearch::run(const BucketGraph* graph,BackwardCache* cache) {
         Timer all(w.stats.searchSeconds),direction(w.stats.backwardSeconds);
         if(!graph) {
             memory.pending.push_back(0);
@@ -111,17 +125,62 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
             return;
         }
         auto& buckets=memory.buckets;buckets.resize(graph->buckets.size());
-        for(auto& b:buckets){w.budget.check();b.labels.clear();b.pending.clear();b.cursor=0;b.minimumRc=b.prefixMinimumRc=INF;}
+        // Same bounded polling as the forward reset. Every direction and bin
+        // retains its own final time check, even when multiple starts share it.
+        w.budget.check();
+        for(auto& b:buckets){w.budget.checkHotLoop();b.labels.clear();b.pending.clear();b.cursor=0;b.minimumRc=b.prefixMinimumRc=INF;}
         auto at=[&](int i,std::size_t b)->Bucket& {return buckets.at(b*w.data.n()+i-1);};
         auto put=[&](Label next,std::size_t b) {
             auto& bucket=at(next.vertex,b);
             if(auto id=insert(bucket.labels,std::move(next)))bucket.pending.push_back(*id);
         };
+        // On a miss compute and consume in the original order. On a hit
+        // restore only source-independent resources, never a prior group's
+        // reduced cost, predecessor index, rank-1 state or dominance decision.
+        auto expand=[&](std::size_t id,const std::vector<int>* arcs,std::size_t bin,int rank) {
+            auto consume=[&](Label next) {
+                const auto target=graph->backwardBin(next);
+                if(target>bin || (target==bin && graph->componentRank[bin][next.vertex]<rank))
+                    throw std::runtime_error("backward extension entered finished bin/SCC");
+                if(id && target<bin)++w.stats.crossBinExtensions;
+                put(std::move(next),target);
+            };
+            const auto count=arcs?arcs->size():std::size_t(w.data.n());
+            auto customer=[&](std::size_t j){return arcs?(*arcs)[j]:int(j+1);};
+            if(cache) {
+                auto& tree=*cache;
+                auto& parent=tree[labels[id].physicalSuffix];
+                if(parent.first) {
+                    ++w.stats.backwardCacheHits;
+                    w.stats.backwardCacheSkippedArcs+=count;
+                    for(auto pos=parent.first;pos<parent.end;++pos) {
+                        w.budget.checkHotLoop();
+                        const auto& e=tree[pos];
+                        const auto& prev=labels[id];
+                        Label next;next.vertex=e.customer;next.predecessor=id;next.physicalSuffix=pos;
+                        next.visits=prev.visits+1;next.visited=e.visited;next.pendingNext=e.pending;
+                        next.time=e.time;next.load=e.load;next.cost=e.cost;
+                        finish(next,prev,prev.rc+e.price);
+                        consume(std::move(next));
+                    }
+                    return;
+                }
+                if(!tree.room(count)) {
+                    tree.disabled=true;cache=nullptr;
+                    ++w.stats.backwardCacheFallbacks;
+                }
+            }
+            const auto begin=cache?cache->next:0;
+            for(std::size_t i=0;i<count;++i)
+                if(auto next=extend(id,customer(i),nullptr,cache))consume(std::move(*next));
+            // A quota exception must never publish a partial row.
+            if(cache) {
+                auto& parent=(*cache)[labels[id].physicalSuffix];
+                parent.first=begin;parent.end=cache->next;
+            }
+        };
         labels[0].extended=true;++w.stats.extendedLabels;
-        for(int j=1;j<=w.data.n();++j)if(auto next=extend(0,j)) {
-            const auto target=graph->backwardBin(*next);
-            put(std::move(*next),target);
-        }
+        expand(0,nullptr,graph->lower.size(),-1);
         for(std::size_t b=graph->lower.size();b>0;) {
             --b;
             for(int c=0;c<int(graph->order[b].size());++c) {
@@ -149,13 +208,7 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                                 ++w.stats.crossBinDominated;continue;
                             }
                             labels[id].extended=true;++w.stats.extendedLabels;
-                            for(int j:graph->at(i,b).bucketArcs)if(auto next=extend(id,j)) {
-                                const auto target=graph->backwardBin(*next);
-                                if(target>b || (target==b && graph->componentRank[b][j]<c))
-                                    throw std::runtime_error("backward extension entered finished bin/SCC");
-                                if(target<b)++w.stats.crossBinExtensions;
-                                put(std::move(*next),target);
-                            }
+                            expand(id,&graph->at(i,b).bucketArcs,b,c);
                         }
                     }
                 }while(more);

@@ -11,22 +11,38 @@
 
 namespace RouteOpt::Application::DVRP::PricingDetail {
     namespace {
-        struct RuleKey {
+        struct PhysicalKey {
             routeOptLong banned;
             std::vector<int> next,previous;
             std::vector<std::pair<int,int>> forbidden;
             std::vector<std::vector<int>> neighbors;
             std::vector<double> arcDuals;
             double capacityDual{};
-            const LmPlan* lm{}; // Plan identity is interned by RoundCosts for this call only.
             std::optional<double> directionLimit;
-            bool operator==(const RuleKey&) const = default;
-            explicit RuleKey(const Work& w):banned(w.bannedCustomers),next(w.forcedNext),previous(w.forcedPrevious),
+            bool operator==(const PhysicalKey&) const = default;
+            // Without branch decisions there are no start-specific bans or
+            // adjacency rules to compile. Never omit capacity, cut plan or limit.
+            PhysicalKey(const RmpDuals& d,const Budget& b,int k)
+                :capacityDual(d.capacityDuals.contains(k)?d.capacityDuals.at(k):0.),
+                 directionLimit(b.options.startDirectionLimit(k)) {}
+            explicit PhysicalKey(const Work& w):banned(w.bannedCustomers),next(w.forcedNext),previous(w.forcedPrevious),
                 forbidden(w.forbiddenArcs),neighbors(w.requiredNeighbors),arcDuals(w.branchContributions),
                 capacityDual(w.duals.capacityDuals.contains(w.start.startKey)?w.duals.capacityDuals.at(w.start.startKey):0.),
-                lm(&w.lm),directionLimit(w.budget.options.startDirectionLimit(w.start.startKey)) {}
+                directionLimit(w.budget.options.startDirectionLimit(w.start.startKey)) {}
         };
-        struct Group {RuleKey key;std::vector<std::size_t> starts;double capacity{},earliestStart{};};
+        struct RuleKey:PhysicalKey {
+            const LmPlan* lm; // Interned by RoundCosts within this call only.
+            RuleKey(const RoundCosts& c,const RmpDuals& d,const Budget& b,int k)
+                :PhysicalKey(d,b,k),lm(&c.planFor(k)) {}
+            explicit RuleKey(const Work& w):PhysicalKey(w),lm(&w.lm) {}
+            bool operator==(const RuleKey&) const = default;
+        };
+        struct Group {
+            RuleKey key;
+            std::vector<std::size_t> starts;
+            double capacity{},earliestStart{};
+            std::uint32_t root{};
+        };
         struct Joined {std::size_t forward{NO_LABEL},backward{NO_LABEL};double cost{},rc{INF};};
         bool less(const Joined& a,const Joined& b) {
             return std::tie(a.rc,a.forward,a.backward)<std::tie(b.rc,b.forward,b.backward);
@@ -295,8 +311,9 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         std::vector<Group> groups;
         for(std::size_t i=0;i<starts.size();++i) {
             budget.check();PricingStatistics ignored;
-            Work compiled(data,*starts[i],duals,budget,ignored,nullptr,&costs,false);
-            RuleKey key(compiled);
+            RuleKey key(data.context.decisions.empty() && duals.branches.empty()
+                ?RuleKey(costs,duals,budget,starts[i]->startKey)
+                :RuleKey(Work(data,*starts[i],duals,budget,ignored,nullptr,&costs,false)));
             auto group=groups.end();
             if(budget.options.shareBackwardLabels)
                 group=std::find_if(groups.begin(),groups.end(),[&](const auto& g){return g.key==key;});
@@ -309,6 +326,33 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         std::vector<StartPricingResult> answers(starts.size());
         std::vector<std::vector<PricedRoute>> candidates(starts.size());
         const bool capacitySplit=budget.options.splitResource==BidirectionalSplitResource::Capacity;
+        // Keep the original groups and processing order. Only groups split
+        // solely by lm transitions can share a physical expansion trie.
+        std::optional<BackwardCache> cache;
+        if(budget.options.backwardCacheBytes && budget.options.shareBackwardLabels &&
+           backwardGraph && !filters && !capacitySplit && !costs.arcPrices.empty() && !costs.otherPlans.empty()) {
+            for(std::size_t i=1;i<groups.size();++i) {
+                auto& g=groups[i];
+                for(std::size_t j=0;j<i;++j) {
+                    budget.checkHotLoop();
+                    auto& other=groups[j];
+                    if(!duals.relaxCapacity && g.capacity!=other.capacity)continue;
+                    if(!(static_cast<const PhysicalKey&>(g.key)==other.key))continue;
+                    if(!cache)cache.emplace(budget.options.backwardCacheBytes);
+                    if(!other.root) {
+                        if(!cache->room(1)) {
+                            ++result.statistics.backwardCacheFallbacks;
+                            cache->disabled=true;
+                            break;
+                        }
+                        other.root=cache->next++;
+                    }
+                    g.root=other.root;
+                    break;
+                }
+                if(cache && cache->disabled)break;
+            }
+        }
         const bool heuristic=budget.options.level!=PricingLevel::Exact;
         // RouteOpt starts the first forward pass before initialising its
         // opposite depot seeds. In DVRP suffixes run first and are shared;
@@ -361,7 +405,9 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                 // A shared suffix trial belongs to the representative only. A
                 // retry changing its memory must regroup before any labels run.
                 if(trial)backwardBudget.beginCutDirection(elapsed(),result.statistics.backwardSeconds,rules.start.startKey);
-                backwardStorage->run(backwardGraph);
+                auto* table=cache && !cache->disabled && group.root?&*cache:nullptr;
+                if(table)backwardStorage->labels.front().physicalSuffix=group.root;
+                backwardStorage->run(backwardGraph,table);
                 backwardFinished=true;
                 if(budget.options.routeoptSupply)memory.opposingSeedsReady=true;
             }catch(const HeuristicQuotaReached&) {

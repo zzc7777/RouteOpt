@@ -34,38 +34,14 @@ void add(std::size_t& a,std::size_t b) {
     if(b>std::numeric_limits<std::size_t>::max()-a)throw Stop{BpStatus::ResourceLimit,"statistics counter overflow"}; a+=b;
 }
 void accumulate(PricingStatistics& a,const PricingStatistics& b) {
-    add(a.generatedLabels,b.generatedLabels); add(a.extendedLabels,b.extendedLabels);
-    add(a.dominanceChecks,b.dominanceChecks); add(a.boundSkips,b.boundSkips);
-    a.peakRetainedLabels=std::max(a.peakRetainedLabels,b.peakRetainedLabels);
-    add(a.bucketNodes,b.bucketNodes); add(a.bucketArcs,b.bucketArcs); add(a.dependencyArcs,b.dependencyArcs);
-    add(a.sccPasses,b.sccPasses); add(a.crossBinExtensions,b.crossBinExtensions); add(a.crossBinDominated,b.crossBinDominated);
-    add(a.graphBuilds,b.graphBuilds);add(a.graphCacheHits,b.graphCacheHits);
-    add(a.heuristicBatchStops,b.heuristicBatchStops);
-    add(a.heuristicBackwardSoftStops,b.heuristicBackwardSoftStops);
-    add(a.heuristicForwardSoftStops,b.heuristicForwardSoftStops);
-    add(a.heuristicJoinSoftStops,b.heuristicJoinSoftStops);
-    add(a.heuristicPartialBackwardGroups,b.heuristicPartialBackwardGroups);
-    add(a.heuristicJoinedNegativeCandidates,b.heuristicJoinedNegativeCandidates);
-    add(a.forwardLabels,b.forwardLabels);add(a.backwardLabels,b.backwardLabels);
-    add(a.backwardGroups,b.backwardGroups);add(a.backwardReuseStarts,b.backwardReuseStarts);
-    add(a.joinChecks,b.joinChecks);add(a.feasibleJoins,b.feasibleJoins);
-    add(a.frontierConnections,b.frontierConnections);add(a.candidateThresholdQueries,b.candidateThresholdQueries);add(a.candidateTupleUpdates,b.candidateTupleUpdates);
-    add(a.joinDuplicateCandidates,b.joinDuplicateCandidates);
-    add(a.heuristicRcDuplicateCandidates,b.heuristicRcDuplicateCandidates);
-    add(a.joinBucketBoundChecks,b.joinBucketBoundChecks);add(a.joinBucketBoundSkips,b.joinBucketBoundSkips);
-    add(a.joinSuffixBoundSkips,b.joinSuffixBoundSkips);add(a.backwardIndexReuses,b.backwardIndexReuses);
-    add(a.capacitySplitStarts,b.capacitySplitStarts);add(a.capacityFrontierStops,b.capacityFrontierStops);
-    add(a.certifiedVisitStarts,b.certifiedVisitStarts);add(a.certifiedVisitBackwardGroups,b.certifiedVisitBackwardGroups);
-    add(a.visitComparisonsSkipped,b.visitComparisonsSkipped);
-    add(a.forwardReverseVisitDominations,b.forwardReverseVisitDominations);
-    add(a.backwardReverseVisitDominations,b.backwardReverseVisitDominations);
-    add(a.safeArcBuilds,b.safeArcBuilds);add(a.safeArcWork,b.safeArcWork);add(a.safeArcsRemoved,b.safeArcsRemoved);
-    add(a.safeArcJumps,b.safeArcJumps);add(a.safeArcFallbacks,b.safeArcFallbacks);
-    add(a.safeArcCertificates,b.safeArcCertificates);add(a.safeArcSoftStops,b.safeArcSoftStops);
-    a.safeArcSeconds=finite(a.safeArcSeconds+b.safeArcSeconds);
-    a.forwardSeconds=finite(a.forwardSeconds+b.forwardSeconds);a.backwardSeconds=finite(a.backwardSeconds+b.backwardSeconds);
-    a.joinSeconds=finite(a.joinSeconds+b.joinSeconds);a.meetingPoint=b.meetingPoint;
-    a.graphBuildSeconds=finite(a.graphBuildSeconds+b.graphBuildSeconds); a.searchSeconds=finite(a.searchSeconds+b.searchSeconds);
+    try {
+        accumulatePricingStatistics(a,b);
+    } catch(const std::overflow_error&) {
+        throw Stop{BpStatus::ResourceLimit,"statistics counter overflow"};
+    }
+    // BP also rejects nonfinite timing totals before reporting a node.
+    finite(a.safeArcSeconds);finite(a.forwardSeconds);finite(a.backwardSeconds);
+    finite(a.joinSeconds);finite(a.graphBuildSeconds);finite(a.searchSeconds);
 }
 bool sameVariable(BranchDecision a,BranchDecision b) {
     auto zero=[](auto& d){if constexpr(requires{d.together;})d.together=false;else d.use=false;};
