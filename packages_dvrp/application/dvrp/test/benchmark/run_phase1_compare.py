@@ -124,7 +124,7 @@ def read_stage(block):
 
 def read_dynamic(row, log, fixture, scope, seconds):
     cfg = a.one_fields(log, 'CONFIG')
-    require(cfg['profile'] == '"aligned"' and cfg['profile_revision'] == '10' and cfg['solver'] == '"CPLEX"'
+    require(cfg['profile'] == '"aligned"' and cfg['profile_revision'] == {'A': '10', 'B': '11'}[row['side']] and cfg['solver'] == '"CPLEX"'
             and cfg['lm_scope'] == scope and cfg['lm_retirement'] == 'dual'
             and a.numeric(cfg['stage_seconds']) == seconds and cfg['search_cutoff'] == 'NA',
             'Unexpected dynamic configuration')
@@ -193,6 +193,8 @@ def run(out, side, exe, case, scope, fixture, stage, ref, args):
     cfg = dict(seconds=args.seconds, routeoptPolicy=True)
     command = ([str(exe), str(fixture), '--profile', 'aligned', '--stage-seconds', str(args.seconds),
                 '--lm-scope', scope, '--lm-retirement', 'dual'] if scope else night.command_for(exe, fixture, task, cfg))
+    if not scope:
+        command.extend(['--lp-reuse', 'off'])  # Preserve the phase-1 option identity on both sides.
     name = case + ('-' + scope if scope else '')
     print(f'{name} {side} ...', flush=True)
     execution, log = execute(command, out / f'{name}-{side}', args.dynamic_seconds if scope else args.seconds)
@@ -206,7 +208,7 @@ def run(out, side, exe, case, scope, fixture, stage, ref, args):
         if scope:
             read_dynamic(row, log, fixture, scope, args.seconds)
         elif not stop:
-            result = night.evaluate(log, execution, stage, ref, task, cfg, [])
+            result = night.evaluate(log, execution, stage, ref, task, cfg, [], phase1_side=side)
             row.update(status=result['status'], complete=result['optimal'], value=result['ub'],
                        reference=ref, validated=result['validated'], errors=result['errors'])
             row['options'] = result['profile']['options_id']

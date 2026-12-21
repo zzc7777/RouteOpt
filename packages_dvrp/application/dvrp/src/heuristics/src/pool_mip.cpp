@@ -97,6 +97,90 @@ struct ModelOwner {
         check(solver.setModelSense(SOLVER_MIN_SENSE),"objective sense");
     }
 };
+
+// RouteOpt cg.cpp::solveLPByInspection. The whole enumerated matrix is
+// already available. A temporary zero upper bound denotes a dormant column;
+// release every such column before MIP unless independently certified fixed.
+void inspectPool(Solver& solver,const PoolInspection& request,PoolMipResult& result,
+                 const std::vector<double>& costs,const std::vector<int>& begins,
+                 const std::vector<int>& indices,const std::vector<double>& values,
+                 const std::vector<char>& senses,const std::vector<double>& rhs,
+                 std::vector<double>& upper,Clock::time_point begin,double limit) {
+    constexpr std::size_t batch=50; // MaxNumRoutesInExactInspection
+    const int n=static_cast<int>(costs.size());
+    std::vector<double> dual(rhs.size()),rc(n);
+    std::vector<std::pair<double,int>> entering;
+    auto remaining=[&] {
+        const double left=limit-elapsed(begin);
+        if(left<=0)throw TimeExpired{};
+        return left;
+    };
+    auto setUpper=[&](int j,double value) {
+        if(upper[j]==value)return;
+        check(solver.setColUpper(j,value),"inspection column bound");
+        upper[j]=value;
+    };
+    auto releaseAll=[&] {
+        for(int j=0;j<n;++j)if(!upper[j]) {remaining();setUpper(j,1.);}
+    };
+    const auto down=[](double x){return std::nextafter(x,-std::numeric_limits<double>::infinity());};
+    for(;;) {
+        check(solver.updateModel(),"update inspection LP");
+        check(solver.setEnvTimeLimit(remaining()),"inspection deadline");
+        const int method=result.inspectionRounds?SOLVER_PRIMAL_SIMPLEX:SOLVER_BARRIER;
+        check(solver.reoptimize(method),"inspection LP");
+        ++result.inspectionRounds;
+        SolverStatusInfo info;
+        check(solver.getStatusInfo(false,&info),"inspection LP status");
+        remaining();
+        if(info.termination!=SolverTermination::Optimal) {
+            // A feasible LP seed is not guaranteed after representative
+            // compression. Its infeasibility must never close this node.
+            releaseAll();
+            return;
+        }
+        check(solver.getDual(0,static_cast<int>(rhs.size()),dual.data()),"inspection dual");
+        // A valid Lagrangian lower bound for ALL binary columns, even for
+        // nonzero upper-bound duals and temporarily inactive columns.
+        double bound=0.;
+        for(std::size_t i=0;i<dual.size();++i) {
+            if(!std::isfinite(dual[i])) {releaseAll();return;}
+            if(senses[i]==SOLVER_LESS_EQUAL)dual[i]=std::min(dual[i],0.);
+            if(senses[i]==SOLVER_GREATER_EQUAL)dual[i]=std::max(dual[i],0.);
+            bound=down(bound+down(dual[i]*rhs[i]));
+        }
+        entering.clear();
+        for(int j=0;j<n;++j) {
+            if(j%256==0)remaining();
+            const int end=j+1<n?begins[j+1]:static_cast<int>(indices.size());
+            double reduced=costs[j];
+            for(int k=begins[j];k<end;++k)
+                reduced=down(reduced+down(-dual[indices[k]]*values[k]));
+            if(!std::isfinite(reduced)) {releaseAll();return;}
+            rc[j]=reduced;
+            bound=down(bound+std::min(0.,reduced));
+            if(!upper[j] && reduced<RC_TOLERANCE)entering.emplace_back(reduced,j);
+        }
+        if(entering.empty()) {
+            // If x_j=1 its contribution becomes rc_j rather than min(0,rc_j).
+            // Preserve ties and the stage cost summation tolerance.
+            const double cutoff=request.upper+TOLERANCE*std::max(1.,request.upper);
+            for(int j=0;j<n;++j) {
+                if(j%256==0)remaining();
+                const bool fix=std::isfinite(bound) && down(bound+std::max(0.,rc[j]))>cutoff;
+                setUpper(j,fix?0.:1.);
+                result.fixedColumns+=fix;
+            }
+            return;
+        }
+        if(entering.size()>batch) {
+            std::nth_element(entering.begin(),entering.begin()+batch,entering.end());
+            entering.resize(batch);
+        }
+        for(const auto& candidate:entering)setUpper(candidate.second,1.);
+        result.inspectionAdded+=entering.size();
+    }
+}
 }
 
 void validatePoolMipOptions(const PoolMipOptions& options) {
@@ -109,7 +193,7 @@ void validatePoolMipOptions(const PoolMipOptions& options) {
 
 PoolMipResult solvePoolMip(const StageProblem& stage,const BranchContext& context,
     std::span<const RmpColumn> columns,const PoolMipOptions& options,double timeLimitSeconds,
-    const CutState* finalCuts) {
+    const CutState* finalCuts,std::optional<PoolInspection> inspection) {
     PoolMipResult result;result.inputColumns=columns.size();
     const auto begin=Clock::now();bool cleanupFailed=false;
     try {
@@ -219,6 +303,18 @@ PoolMipResult solvePoolMip(const StageProblem& stage,const BranchContext& contex
                 std::vector<int> rowBegins(rowCount,0);
                 std::vector<char> senses(rowCount,'E'),types(routes.size(),SOLVER_BINARY);
                 std::vector<double> rhs(rowCount,1),lower(routes.size(),0),upper(routes.size(),1);
+                if(inspection) {
+                    require(std::isfinite(inspection->upper)&&inspection->upper>=0,"invalid inspection threshold");
+                    if(!inspection->seeds.empty()) {
+                        seen.clear();
+                        for(const auto& seed:inspection->seeds) {
+                            checkpoint();
+                            seen.emplace(seed.route.startKey,seed.route.customerSequence);
+                        }
+                        for(int j=0;j<cols;++j)
+                            upper[j]=seen.contains({routes[j].startKey,routes[j].customerSequence})?1.:0.;
+                    }
+                }
                 for(const auto& row:restored) {
                     senses[row.id]=row.denominator?SOLVER_LESS_EQUAL:SOLVER_GREATER_EQUAL;
                     rhs[row.id]=row.rhs;
@@ -226,6 +322,11 @@ PoolMipResult solvePoolMip(const StageProblem& stage,const BranchContext& contex
                 check(owner.solver.addConstraints(rows,0,rowBegins.data(),nullptr,nullptr,senses.data(),rhs.data(),nullptr),"add rows");
                 check(owner.solver.addVars(cols,static_cast<int>(indices.size()),begins.data(),indices.data(),values.data(),
                     costs.data(),lower.data(),upper.data(),nullptr,nullptr),"add columns");
+                if(inspection) {
+                    inspectPool(owner.solver,*inspection,result,costs,begins,indices,values,senses,rhs,upper,begin,limit);
+                    check(owner.solver.updateModel(),"final inspected pool");
+                    checkpoint();
+                }
                 // The CPLEX addVars wrapper does not apply vtype: explicitly set it.
                 check(owner.solver.setVTypeArray(0,cols,types.data()),"binary types");
                 std::vector<char> actualTypes(routes.size());
@@ -245,7 +346,10 @@ PoolMipResult solvePoolMip(const StageProblem& stage,const BranchContext& contex
                 if(permitsBestBound(statusInfo.termination,raw)) {
                     double bound{};
                     check(owner.solver.getMipBestBound(&bound),"restricted pool lower bound");
-                    if(std::isfinite(bound))result.poolLowerBound=std::nextafter(bound,-std::numeric_limits<double>::infinity());
+                    if(std::isfinite(bound)) {
+                        if(result.fixedColumns)bound=std::min(bound,inspection->upper);
+                        result.poolLowerBound=std::nextafter(bound,-std::numeric_limits<double>::infinity());
+                    }
                 }
                 require(result.status!=PoolMipStatus::Feasible||classification.permitsPrimal,"feasible MIP status without a stored primal");
                 if(classification.permitsPrimal) {

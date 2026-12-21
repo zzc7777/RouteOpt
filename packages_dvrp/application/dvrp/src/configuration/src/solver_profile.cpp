@@ -355,6 +355,10 @@ SolverArguments parseSolverArguments(std::span<const std::string_view> arguments
        (values.at("branch-testing")=="fixed"||values.at("branch-testing")=="bkf")) {
         // Non-learning RouteOpt: the first BKF request uses N, subsequent
         // estimates use M. One winner, no separate exact playoff.
+        if(!values.contains("lp-reuse")) {
+            o.nodeCg.lpReuse.enabled=true;
+            o.nodeCg.lpReuse.dualSimplex=o.nodeCg.rmp.dualSimplex;
+        }
         auto& t=o.branchTesting;
         t.lpCandidates=t.useBkf?60:30;t.heuristicCandidates=3;t.exactCandidates=1;
         if(t.useBkf) {t.lpPopulation=100;t.heuristicPopulation=4;}
@@ -491,7 +495,7 @@ void writeSolverRunLog(std::ostream& out,const BpOptions& options) {
 }
 void writeEffectiveSolverProfile(std::ostream& out,const SolverProfile& profile,std::string_view backend) {
     auto text=stream();
-    text<<"CONFIG schema=1 profile="<<std::quoted(profile.name)<<" profile_revision="<<(profile.name=="aligned"?10:1)
+    text<<"CONFIG schema=1 profile="<<std::quoted(profile.name)<<" profile_revision="<<(profile.name=="aligned"?11:1)
         <<" profile_status="<<(profile.name=="aligned"?"candidate":"frozen-defaults")
         <<" solver="<<std::quoted(std::string(backend))<<" options_id="<<solverOptionsId(profile.options)
         << (profile.options.nodeCg.cuts.lm.perStart?"":" lm_scope=shared")
@@ -532,6 +536,7 @@ const char* enumerationResultName(EnumerationStatus status) {
 void writeTrialProgress(std::ostream& out,const BranchProbeReport& report) {
     out<<" probe_seconds="<<report.seconds<<" probe_cg="<<report.pricingCalls;
     out<<" seed_before="<<report.seedColumns<<" seed_after="<<report.keptSeedColumns;
+    out<<" probe_matrix_clones="<<report.cgMatrixClones<<" probe_matrix_fallbacks="<<report.cgMatrixFallbacks;
     constexpr const char* names[]={"lp","heur","exact"};
     double sideSeconds[3]{};
     for(std::size_t k=0;k<report.choices.size();++k) {
@@ -668,6 +673,8 @@ void writeProgress(std::ostream& out,const BpResult& result) {
                <<" support_reused="<<node.reusedLabels
                <<" support_checks="<<node.completionChecks<<" support_prunes="<<node.completionPrunes
                <<" support_step="<<node.enumerationStep
+               <<" enum_inspections="<<node.inspectionRounds<<" enum_inspection_added="<<node.inspectionAdded
+               <<" enum_fixed_columns="<<node.inspectionFixed
                <<" enum_search_seconds="<<node.routeEnumerationSeconds<<" enum_final_seconds="<<node.finalMipSeconds
                <<" enum_solver_seconds="<<node.finalSolverSeconds<<" enum_recovered_rows="<<node.recoveredRows;
         out<<" action="<<std::quoted(node.action)<<'\n';
@@ -724,6 +731,8 @@ void writeSolverMetrics(std::ostream& out,const BpResult& result) {
         <<" catalog_peak_routes="<<result.peakCatalogRoutes<<" catalog_retired_routes="<<result.retiredCatalogRoutes
         <<" lp_cleanup_calls="<<result.lpReuse.cleanupCalls<<" lp_columns_removed="<<result.lpReuse.removedColumns
         <<" lp_domain_updates="<<result.lpReuse.domainUpdates<<" lp_domain_fallbacks="<<result.lpReuse.domainFallbacks
+        <<" lp_clones="<<result.lpReuse.clonedModels<<" lp_clone_fallbacks="<<result.lpReuse.cloneFallbacks
+        <<" branch_bkf_f="<<result.branchTesting.f
         <<" lp_cold_builds="<<result.lpReuse.coldBuilds
         <<" nodes="<<result.nodesSolved<<" labels="<<result.pricingStatistics.generatedLabels
         <<" search_cutoff="<<optionalNumber(result.searchCutoff)<<" cutoff_pruned_nodes="<<result.cutoffPrunedNodes

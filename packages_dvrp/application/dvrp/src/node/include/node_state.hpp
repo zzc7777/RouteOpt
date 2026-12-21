@@ -57,9 +57,11 @@ public:
     // A private trial inherits only traversal and stabilization statistics.
     void seedBranchProbePricing(const StageSolveSession& parent);
     std::unique_ptr<DVRP_RmpController> makeRmp(const BranchContext&,RmpOptions);
-    std::unique_ptr<DVRP_RmpController> cloneCached(std::size_t,const BranchContext&,RmpOptions,bool*,bool useBasis);
+    std::unique_ptr<DVRP_RmpController> cloneCached(std::size_t,const BranchContext&,RmpOptions,
+        std::span<const RouteId> seeds,bool*,bool useBasis);
     std::optional<std::size_t> cacheModel(std::unique_ptr<DVRP_RmpController>,std::size_t maxColumns);
     void limitCachedModel(std::size_t maxColumns);
+    bool hasCachedModel(std::size_t token) const noexcept {return cachedToken_==token;}
     std::vector<RouteId> remember(const std::vector<RmpColumn>&);
     std::vector<RouteId> remember(std::span<const RmpColumn>); // Borrowed for this call only.
     // Caller supplies ALL active/queued references. Never called implicitly by

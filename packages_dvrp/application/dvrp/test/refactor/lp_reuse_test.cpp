@@ -4,6 +4,7 @@
 #include "../cuts/cut_test_support.hpp"
 #include "../cuts/cut_dynamic_audit.hpp"
 #include "solver.hpp"
+#include <algorithm>
 #include <array>
 #include <iostream>
 #include <sstream>
@@ -207,6 +208,24 @@ void cloneBasis() {
         auto child=inherit(parent,4);child.context.decisions.push_back(RfDecision{{RfElementKind::Customer,3},{RfElementKind::Customer,10},true});
         const auto branched=DVRP_NodeSolver{}.solve(session,child,o);auditNode(session,branched);
         close(*branched.snapshot->lp.objective,40);check(branched.lpReuse.basisRejected>0,"branch removed basic route but basis accepted");
+
+        // A filtered export, not the cached parent matrix, defines the child pool.
+        // Dropping all but one route must force fresh Phase-I work even on a cache hit.
+        StageSolveSession aligned(odd());
+        o.routeoptSchedule=true;o.routeoptColumnLifecycle=true;o.addInitialRoutes=false;
+        root.context={0,BranchStrategy::AggregatedUndirectedEdge,{}};
+        root.seedRoutes=seedAll(aligned);
+        const auto full=DVRP_NodeSolver{}.solve(aligned,root,o);auditNode(aligned,full);
+        check(full.modelToken && full.inheritableRoutes.size()>1,"missing aligned matrix fixture");
+        auto filtered=inherit(full,1);filtered.seedRoutes.resize(1);
+        const auto seeded=DVRP_NodeSolver{}.solve(aligned,filtered,o);auditNode(aligned,seeded);
+        check(seeded.lpReuse.clonedModels==1 && seeded.inheritedColumns==1 &&
+            seeded.iterations.front().columnsBefore==1 && seeded.iterations.front().artificialSum.value_or(0)>0,
+            "clone resurrected excluded parent columns or inherited feasibility");
+        const auto cost=std::find_if(seeded.iterations.begin(),seeded.iterations.end(),
+            [](const auto& it){return it.phase==RmpPhase::Cost;});
+        check(cost!=seeded.iterations.end() && cost->requestedLpMethod==RmpLpMethod::Barrier,
+            "LP reuse disabled aligned LP scheduling");
     }
 }
 void cleanup() {

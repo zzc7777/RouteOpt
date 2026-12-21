@@ -72,7 +72,7 @@ class ConfigurationTests(unittest.TestCase):
             self.assertTrue(row['errors'])
             for field, limit in [('branch_lp_population', '100'), ('branch_heuristic_population', '4'),
                                  ('branch_lp_candidates', '60'), ('branch_heuristic_candidates', '3'),
-                                 ('branch_exact_candidates', '1')]:
+                                 ('branch_exact_candidates', '1'), ('lp_reuse', '1')]:
                 self.assertEqual(echo[field], limit)
                 wrong = dict(profile=dict(echo, branch_bkf='true'), errors=[])
                 wrong['profile'][field] = '0'
@@ -211,7 +211,7 @@ class AuditTests(unittest.TestCase):
 
     def log(self):
         # Independent one-client feasible route: 0 -> (10,0) -> 0, cost 20.
-        profile = ('CONFIG schema=1 profile="aligned" profile_revision=10 rank1_search=adaptive solver="CPLEX" branching=arc pricing=bucket '
+        profile = ('CONFIG schema=1 profile="aligned" profile_revision=11 rank1_search=adaptive solver="CPLEX" branching=arc pricing=bucket '
                    'pricing_direction=bidirectional ng=true ng_initial_size=8 max_labels_per_start=4000000 '
                    'cut_mode=3 root_cuts=false cut_schedule=routeopt domain_updates=true search_cutoff=NA effective_exact_batch=1000 '
                    'routeopt_schedule=true softbox=true resource_mode=single column_lifecycle=true '

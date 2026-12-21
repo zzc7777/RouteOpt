@@ -17,6 +17,12 @@ struct PoolMipUsage {
     std::size_t calls{};
     double seconds{}; // Whole calls, including preparation, audit and destruction.
 };
+// Only for a complete improvement pool. Seeds select the starting LP;
+// the verified stage UB is a threshold, not a feasible child witness.
+struct PoolInspection {
+    double upper;
+    std::span<const RmpColumn> seeds;
+};
 enum class PoolMipStatus { Skipped, Feasible, PoolInfeasible, TimeLimit, ResourceLimit, Error };
 struct PoolMipResult {
     PoolMipStatus status{PoolMipStatus::Skipped};
@@ -29,6 +35,7 @@ struct PoolMipResult {
     std::size_t inputColumns{}, eligibleColumns{}, rejectedColumns{}, duplicateColumns{}, nonzeros{};
     double seconds{}, mipSeconds{};
     std::size_t recoveredRows{};
+    std::size_t inspectionRounds{}, inspectionAdded{}, fixedColumns{};
     std::size_t modelsCreated{}, modelsDestroyed{}, environmentsCreated{}, environmentsDestroyed{};
     std::string message;
 };
@@ -38,6 +45,7 @@ void validatePoolMipOptions(const PoolMipOptions&);
 // Time cap is min(options.timeLimitSeconds, timeLimitSeconds), including preparation.
 // PoolInfeasible is ONLY a diagnosis of these filtered columns, never the full node.
 PoolMipResult solvePoolMip(const StageProblem&, const BranchContext&, std::span<const RmpColumn>,
-                          const PoolMipOptions&, double timeLimitSeconds,const CutState* finalCuts=nullptr);
+                          const PoolMipOptions&, double timeLimitSeconds,const CutState* finalCuts=nullptr,
+                          std::optional<PoolInspection> inspection=std::nullopt);
 }
 #endif

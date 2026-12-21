@@ -519,14 +519,16 @@ namespace RouteOpt::Application::DVRP {
             ro.dualSimplex=o.lpReuse.enabled?o.lpReuse.dualSimplex:o.rmp.dualSimplex;
             std::unique_ptr<DVRP_RmpController> model;
             bool cloned=false;
+            const bool trialTemplate=mode==DVRP_NodeSolver::Mode::HeuristicProbe && o.routeoptSchedule && !o.lpReuse.enabled;
             {
                 Meter meter{result.lpReuse.modelSeconds};
                 if(o.lpReuse.enabled)shared->limitCachedModel(o.lpReuse.maxCachedColumns);
-                if(o.lpReuse.enabled && o.lpReuse.cloneParentModel && node && node->modelToken) {
+                if(node && node->modelToken && (trialTemplate || (o.lpReuse.enabled && o.lpReuse.cloneParentModel))) {
                     ++result.lpReuse.cloneAttempts;bool restored=false;
-                    model=shared->cloneCached(*node->modelToken,result.context,ro,&restored,o.lpReuse.inheritBasis);
+                    const bool useBasis=!trialTemplate && o.lpReuse.inheritBasis;
+                    model=shared->cloneCached(*node->modelToken,result.context,ro,node->seedRoutes,&restored,useBasis);
                     if(model){cloned=true;++result.lpReuse.clonedModels;
-                        if(o.lpReuse.inheritBasis){++result.lpReuse.basisAttempts;
+                        if(useBasis){++result.lpReuse.basisAttempts;
                             if(restored)++result.lpReuse.basisRestored;else ++result.lpReuse.basisRejected;}}
                     else ++result.lpReuse.cloneFallbacks;
                 }
@@ -536,8 +538,14 @@ namespace RouteOpt::Application::DVRP {
             auto& pricing=shared->pricing();pricing.bindContext(result.context);pricing.bindNg(result.ng);pricing.bindCuts(result.cuts);remaining();
             {
                 Meter meter{result.lpReuse.addColumnsSeconds};
-                if(node){auto seed=*node;seed.ng=result.ng;model->addRoutes(shared->seeds(seed));result.inheritedColumns=model->columns().size();remaining();}
-                if (o.addInitialRoutes) { model->addInitialRoutes(); remaining(); }
+                if(node){
+                    if(!cloned) {
+                        if(node->ng==result.ng)model->addRoutes(shared->seeds(*node));
+                        else {auto seed=*node;seed.ng=result.ng;model->addRoutes(shared->seeds(seed));}
+                    }
+                    result.inheritedColumns=model->columns().size();remaining();
+                }
+                if (o.addInitialRoutes) { model->addInitialRoutes(true); remaining(); }
             }
             if(!cloned && o.lpReuse.enabled && o.lpReuse.inheritBasis && node && node->basis) {
                 Meter meter{result.lpReuse.basisSeconds};++result.lpReuse.basisAttempts;
@@ -815,8 +823,10 @@ namespace RouteOpt::Application::DVRP {
                 if(ngProgress.saved)log.lpTimeLimit=std::min(log.lpTimeLimit,std::max(0.,ngProgress.trialDeadline-elapsed()));
                 // validateCuts solves the augmented LP with dual simplex before
                 // cg.cpp starts its first pricing level with barrier.
-                const bool validateRows=o.routeoptSchedule && !o.lpReuse.enabled && cutAwaitingValidation;
-                const auto requested=o.routeoptSchedule && !o.lpReuse.enabled
+                // Matrix inheritance affects initialization only, not the
+                // RouteOpt validation, level changes or reoptimization methods.
+                const bool validateRows=o.routeoptSchedule && cutAwaitingValidation;
+                const auto requested=o.routeoptSchedule
                     ?(validateRows?RmpLpMethod::Dual:costMethod):RmpLpMethod::Configured;
                 const bool refreshing=std::exchange(refreshForCleanup,false) && requested==RmpLpMethod::Primal;
                 const auto lp=rmp.solveLp(log.lpTimeLimit,requested);
@@ -892,7 +902,7 @@ namespace RouteOpt::Application::DVRP {
                     log.action="begin EXACT after unperturbed reoptimization";
                     log.elapsedSeconds=elapsed();continue;
                 }
-                const bool alignedCleanup=o.routeoptSchedule && !o.lpReuse.enabled;
+                const bool alignedCleanup=o.routeoptSchedule;
                 const bool initializingBox=alignedCleanup && o.softBox && o.useHeuristicPricing && !box.initialized;
                 if(lp.phase==RmpPhase::Cost && o.routeoptColumnLifecycle && !validateRows && !initializingBox) {
                     // cg.cpp starts each level against the last node value, not
@@ -1340,7 +1350,7 @@ namespace RouteOpt::Application::DVRP {
                         remaining();
                         // No allocating operations between invalidating evidence and publication.
                         if(o.routeoptSchedule && o.cuts.routeoptSchedule && mode==DVRP_NodeSolver::Mode::Full &&
-                           !result.cutLoop.stopped && !o.cuts.lm.shrinkMemory && o.inPlaceDomainUpdates && !o.lpReuse.enabled)
+                           !result.cutLoop.stopped && !o.cuts.lm.shrinkMemory && o.inPlaceDomainUpdates)
                             retirement=NodeCgDetail::RetirementReference{bound.lowerBound,lp.cuts->revision,retired};
                         result.snapshot.reset();result.status=RootCgStatus::Error;
                         result.cuts=retired;ro.cuts=retired;

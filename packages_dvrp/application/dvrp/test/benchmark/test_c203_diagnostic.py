@@ -42,7 +42,7 @@ class DiagnosticTests(unittest.TestCase):
         self.assertIn('1795.0',cmd)
         self.assertIn('--exact-batch-size',cmd)
         self.assertEqual(cmd[cmd.index('--pool-mip')+1],'off')
-        self.assertEqual(d.night.expected_echo('current')['profile_revision'],'10')
+        self.assertEqual(d.night.expected_echo('current')['profile_revision'],'11')
         self.assertEqual(d.night.expected_echo('current')['rank1_search'],'adaptive')
 
     def test_research_not_in_copy_scope(self):

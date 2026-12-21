@@ -71,8 +71,11 @@ namespace RouteOpt::Application::DVRP {
 
         std::shared_ptr<const RmpBasisSnapshot> captureBasis() const;
         bool restoreBasis(const RmpBasisSnapshot&); // Incompatible/missing basic columns: false, unchanged.
+        // A supplied seed list uses ordered model-local RmpColumn ids;
+        // a null pointer requests all admissible columns, not an empty pool.
         std::unique_ptr<DVRP_RmpController> cloneFor(const BranchContext&,RmpOptions,
-                                                   bool* basisRestored=nullptr,bool useBasis=true) const;
+                                                   bool* basisRestored=nullptr,bool useBasis=true,
+                                                   const std::vector<std::size_t>* seeds=nullptr) const;
         // Removes only current zero-valued, nonbasic-at-lower, positive-RC real columns.
         // Real IDs/solver indices compact; stage RouteIds are owned elsewhere and do not change.
         std::size_t cleanColumns(const RmpLpResult&,double minReducedCost,std::size_t maxRemove);

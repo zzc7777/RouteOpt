@@ -53,6 +53,31 @@ void allModes(const StageProblem& s,bool mustBranch=false) {
 void fractional(){
     const auto s=sample();allModes(s,true);
     const auto all=enumerateStage(s);const auto mip=solveFullMip(all);
+    // Root LP 30, complete improvement pool proves IP 40. BKF learns the
+    // pre-MIP gap, never the constant cost or the promoted node bound.
+    for(bool bkf:{false,true}) {
+        BpOptions o(BranchStrategy::AggregatedUndirectedEdge,PricingBackend::BucketGraph);
+        o.nodeCg.routeoptSchedule=true;
+        o.nodeCg.poolMip.enabled=true;o.nodeCg.poolMip.maxCallsPerNode=1;
+        o.enumeration.enabled=true;o.enumeration.maxRelativeGap=1;
+        o.branchTesting.enabled=true;o.branchTesting.useBkf=bkf;
+        const auto r=DVRP_BpController{}.solve(s,o);
+        check(r.status==BpStatus::Optimal && r.enumerationClosedNodes==1 && r.nodesSplit==0,
+              "BKF fixture did not close by enumeration");
+        close(*r.upperBound,40,"wrong BP cost after inspection");
+        close(r.branchTesting.f,bkf?10.:0.,"terminal LP gap did not reach BKF");
+    }
+    {
+        BpOptions o(BranchStrategy::AggregatedUndirectedEdge,PricingBackend::BucketGraph);
+        auto& cg=o.nodeCg;cg.routeoptSchedule=true;cg.routeoptColumnLifecycle=true;
+        cg.ng.enabled=true;cg.ng.initialSize=3;cg.lpReuse.enabled=true;
+        const auto r=DVRP_BpController{}.solve(s,o);
+        check(r.status==BpStatus::Optimal && r.nodes.size()>=3,"missing aggregate children");
+        check(r.nodes[1].incomingSide==true && r.nodes[1].lpReuse.coldBuilds &&
+              r.nodes[2].incomingSide==false && r.nodes[2].lpReuse.clonedModels,
+              "new equality child evicted its sibling's compatible parent matrix");
+        close(*r.upperBound,40,"parent reuse changed the optimum");
+    }
     for(auto backend:backends)for(const bool aligned:{false,true})
         for(auto strategy:{BranchStrategy::AggregatedUndirectedEdge,BranchStrategy::StartDirectedArc}) {
             const auto r=compare(s,strategy,backend,all,mip,aligned);

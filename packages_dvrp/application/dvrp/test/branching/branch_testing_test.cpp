@@ -147,6 +147,16 @@ namespace {
             check(fewer.count==18,"calibration cannot exceed the actual candidate pool");
             close(fewer.alpha,.6,"changing availability changed the calibration ratio");
         }
+        {
+            BranchTestingState s(1,BranchStrategy::AggregatedUndirectedEdge);
+            s.observeRouteOptTimes(10.,{8.,4.,2.},{8,2,2});
+            s.observeRouteOptTimes(8.,{6.,0.,0.},{4,0,0});
+            const auto& stats=s.statistics();
+            close(stats.sideTime[0],1.25,"BKF must average per-node side costs");
+            close(stats.sideTime[1],2.,"skipped layer lost its previous time");
+            close(stats.nodeTime[0],10.5,"LP layer must charge half the other layers");
+            close(stats.nodeTime[1],13.,"heuristic layer used its own cost twice");
+        }
         const auto level=ProbeLevel::Lp;std::size_t cases=0;
         for(std::size_t cap:{8u,16u,24u})for(bool fullPool:{false,true})for(double omega:{1.,8.,64.})for(double beta:{.25,2.,6.,12.}){
             BranchTestingState state(1,BranchStrategy::StartDirectedArc);

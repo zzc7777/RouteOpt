@@ -244,11 +244,18 @@ struct NgCompletion final : CompletionGate {
         if(byServiceStart) {
             reindex(backStorage,backGraph);
             reindex(prefix.workspace,frontGraph);
-            // Reverse last-half only reads the complete initial prefix.
-            refresh<true>(prefix.workspace);
+            // The cold suffix.run already seals the initial backward bins.
+            refresh<false>(backStorage);
         }
-        // During reverse expansion retain() reserves one prefix source.
-        // Account for the rest of that pool without counting it twice.
+        // Match runLabelingForArcElimination: complete forward against
+        // the initial suffix, then reverse against the refreshed prefix.
+        // Work::retain already charges the initial suffix records.
+        prefix.forwardLimit=INF;
+        out.enumerationStep="last_forward";
+        lastHalf<true>(prefix,prefix.workspace,frontGraph);
+        refresh<true>(prefix.workspace);
+        // BackwardSearch::retain reserves one prefix source. Charge
+        // the rest of the now complete prefix without counting it twice.
         const auto cap=pricing.maxLabels;
         pricing.maxLabels-=prefix.labels.size()-1;
         suffix.meeting=-INF;
@@ -256,11 +263,6 @@ struct NgCompletion final : CompletionGate {
         lastHalf<false>(suffix,backStorage,backGraph);
         refresh<false>(backStorage);
         pricing.maxLabels=cap;
-        prefix.forwardLimit=INF;
-        out.enumerationStep="last_forward";
-        prefix.otherRetainedLabels=suffix.labels.size();
-        lastHalf<true>(prefix,prefix.workspace,frontGraph);
-        refresh<true>(prefix.workspace);
     }
     void reindex(SearchWorkspace& memory,const BucketGraph& graph) const {
         memory.buckets.clear();memory.buckets.resize(graph.buckets.size());
@@ -395,6 +397,26 @@ void enumerateStart(Work& w,EnumerationResult& out,const EnumerationOptions& opt
         pricing.resourceCertifiedVisitDominance=true;
         table.emplace(out,w,*ng,completionStats,pricing,meeting,supportDuals,price);
         pricing.resourceCertifiedVisitDominance=false;
+        // Arc elimination in this start's improvement domain only. After both
+        // last halves, a qualifying elementary route has an ng prefix at i
+        // and suffix at j (or cheaper dominators). Minimize each independently
+        // over all time bins; ignoring incompatible pairs and nonnegative
+        // carry costs can only weaken this lower bound. Never export this
+        // mask to full-domain pricing, or across start keys.
+        const auto last=(table->splitBins.lower.size()-1)*n;
+        for(int i=1;i<=n;++i) {
+            w.budget.check();
+            const double left=table->prefix.workspace.buckets[last+i-1].prefixMinimumRc;
+            if(!std::isfinite(left))continue;
+            for(int j=1;j<=n;++j)if(i!=j && bounds.allowed[i][j]) {
+                const double right=table->backStorage.buckets[j-1].prefixMinimumRc;
+                if(!std::isfinite(right))continue;
+                const double bridge=down(down(w.arc(i,j)-w.branchDual(i,j))-w.cutDual(i,j));
+                if(down(down(left+bridge)+right)>threshold+TOLERANCE) {
+                    bounds.allowed[i][j]=false;++out.fixedArcs;
+                }
+            }
+        }
         const auto retained=table->prefix.labels.size()+table->suffix.labels.size();
         pricing.maxLabels=options.maxLabels-retained;
     }
@@ -454,9 +476,20 @@ void enumerateStart(Work& w,EnumerationResult& out,const EnumerationOptions& opt
     }
     pricing.frontierJoins=false;
     out.enumerationStep="joins";
-    std::vector<std::vector<std::size_t>> suffixes(n+1);
-    for(std::size_t id=1;id<back.labels.size();++id)if(back.labels[id].active)suffixes[back.labels[id].vertex].push_back(id);
-    for(auto& ids:suffixes)std::sort(ids.begin(),ids.end(),[&](auto a,auto b){return back.labels[a].rc<back.labels[b].rc;});
+    // As in concatenateRoutesPriorForwardInEnumeration, rebuild the bounds
+    // from the elementary tails, not the ng labels used during expansion.
+    const auto bins=table?table->splitBins.lower.size():1;
+    backMemory.buckets.resize(bins*n);
+    for(std::size_t id=1;id<back.labels.size();++id) {
+        w.budget.checkHotLoop();
+        const auto& tail=back.labels[id];
+        if(!tail.active)continue;
+        const auto b=table?table->splitBins.timeBin(tail.vertex,tail.time):0;
+        backMemory.buckets[b*n+tail.vertex-1].labels.push_back(id);
+    }
+    if(table)table->refresh<false>(backMemory);
+    else for(auto& bucket:backMemory.buckets)
+        std::sort(bucket.labels.begin(),bucket.labels.end(),[&](auto a,auto b){return back.labels[a].rc<back.labels[b].rc;});
     const auto join=[&](std::size_t id,int j) {
         const auto& front=w.labels[id];
         w.budget.checkHotLoop();if(!bounds.allowed[front.vertex][j]||!w.arcAllowed(front.vertex,j)
@@ -464,13 +497,23 @@ void enumerateStart(Work& w,EnumerationResult& out,const EnumerationOptions& opt
         const auto& c=w.data.stage.customers[j-1];const double distance=w.arc(front.vertex,j);
         const double earliest=finite(std::max(front.time+distance,c.readyTime)+c.serviceTime);
         const double bridge=finite(distance-w.branchDual(front.vertex,j)-w.cutDual(front.vertex,j));
-        for(auto tail:suffixes[j]) {
-            w.budget.checkDominance();++out.joinChecks;const auto& b=back.labels[tail];
-            double rc=finite(front.rc+bridge+b.rc);if(rc>threshold)break;
-            if(earliest>b.time||front.load+b.load>w.start.remainingCapacity+TOLERANCE
-                ||(front.visited&b.visited).any()||(b.pendingNext!=-1&&b.pendingNext!=front.vertex))continue;
-            w.lm.concatenate(rc,INF,w.workspace,front,back.memory,b);
-            collector.add(id,tail,finite(front.cost+distance+b.cost),rc);
+        const auto first=table?table->splitBins.timeBin(j,earliest):0;
+        for(auto k=first;k<bins;++k) {
+            const auto& bin=backMemory.buckets[k*n+j-1];
+            if(table) {
+                // Same sum as the pair test; keep ties. The remaining lm
+                // carry is nonnegative, including per-start memories.
+                if(bin.prefixMinimumRc==INF || finite(front.rc+bridge+bin.prefixMinimumRc)>threshold)break;
+                if(bin.minimumRc==INF || finite(front.rc+bridge+bin.minimumRc)>threshold)continue;
+            }
+            for(auto tail:bin.labels) {
+                w.budget.checkDominance();++out.joinChecks;const auto& b=back.labels[tail];
+                double rc=finite(front.rc+bridge+b.rc);if(rc>threshold)break;
+                if(earliest>b.time||front.load+b.load>w.start.remainingCapacity+TOLERANCE
+                    ||(front.visited&b.visited).any()||(b.pendingNext!=-1&&b.pendingNext!=front.vertex))continue;
+                w.lm.concatenate(rc,INF,w.workspace,front,back.memory,b);
+                collector.add(id,tail,finite(front.cost+distance+b.cost),rc);
+            }
         }
     };
     if(table) {

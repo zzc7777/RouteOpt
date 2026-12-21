@@ -62,6 +62,7 @@ struct BpNodeRecord {
     const char* enumerationStep{"start"};
     double routeEnumerationSeconds{}, finalMipSeconds{}, finalSolverSeconds{};
     std::size_t recoveredRows{};
+    std::size_t inspectionRounds{},inspectionAdded{},inspectionFixed{};
     double enumerationThreshold{};
     double enumerationSeconds{};
     // Mature restricted pool after this node's CG closure. This is still an

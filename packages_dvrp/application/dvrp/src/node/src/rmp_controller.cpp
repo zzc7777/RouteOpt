@@ -164,6 +164,7 @@ namespace RouteOpt::Application::DVRP {
         std::size_t revision{};
         bool usable{true};
         bool recentOptimal{}; // Only the most recent successful solve may export a start.
+        bool trialRestored{}; // Trial row removed; coefficients only, never a basis or LP receipt.
         bool domainMayNeedPhaseI{};
         // Only a validated CURRENT Phase-I result authorizes the phase transition.
         // No LP vectors/duals are retained as an internal duplicate of the public result.
@@ -266,7 +267,7 @@ namespace RouteOpt::Application::DVRP {
         }
         void invalidateResult(bool trialRowOnly=false) {
             input(revision<std::numeric_limits<std::size_t>::max(),"model revision exhausted");
-            ++revision; feasibility.reset();recentOptimal=false;
+            ++revision; feasibility.reset();recentOptimal=false;trialRestored=false;
             if(!trialRowOnly)trialArcColumns.clear();
         }
         void removeColumns(const std::vector<std::size_t>& deleted) {
@@ -567,23 +568,35 @@ namespace RouteOpt::Application::DVRP {
     }
 
     std::unique_ptr<DVRP_RmpController> DVRP_RmpController::cloneFor(const BranchContext& context,RmpOptions options,
-                                                                  bool* basisRestored,bool useBasis) const {
+                                                                  bool* basisRestored,bool useBasis,
+                                                                  const std::vector<std::size_t>* seeds) const {
         if(basisRestored)*basisRestored=false;
         const auto& p=*impl_;p.requireUsable();
         finite(options.timeLimitSeconds,"timeLimitSeconds");input(options.timeLimitSeconds>=0,"negative LP time limit");
         const auto child=normalizeBranches(p.stage,context);
-        if(!p.recentOptimal || !p.softColumns.empty() || options.relaxCapacity!=p.options.relaxCapacity || p.phase!=RmpPhase::Cost || options.ng!=p.options.ng || options.cuts!=p.options.cuts ||
+        // testNgArcPair has restored the original matrix, not an LP solution.
+        // A complete parent basis still requires a verified optimal LP.
+        const bool trialTemplate=seeds && !useBasis && p.trialRestored;
+        if((!p.recentOptimal && !trialTemplate) || !p.softColumns.empty() || options.relaxCapacity!=p.options.relaxCapacity ||
+            p.phase!=RmpPhase::Cost || options.ng!=p.options.ng || options.cuts!=p.options.cuts ||
             !extends(child,p.context))return {};
         // In ng, a new 1-side adds an equality AND its artificial column. That is
         // not a same-layout clone and deliberately follows the normal cold path.
         if(p.options.ng && ngBranchRows(child)!=ngBranchRows(p.context))return {};
-        const auto basis=useBasis?captureBasis():nullptr;
-        auto copy=std::make_unique<Impl>(p,child,std::move(options),Impl::CloneTag{});
+        // Apply the branch once to the screened, ordered parent export.
         std::vector<std::size_t> deleted;
-        for(const auto& col:copy->columns) {
-            const bool allowed=copy->options.ng?ngRouteAllowed(col.route,*copy->options.ng,child):routeAllowed(col.route,child);
+        std::size_t next=0;
+        for(const auto& col:p.columns) {
+            if(seeds && (next==seeds->size() || col.id!=(*seeds)[next])) {
+                deleted.push_back(col.id);continue;
+            }
+            ++next;
+            const bool allowed=options.ng?ngRouteAllowed(col.route,*options.ng,child):routeAllowed(col.route,child);
             if(!allowed)deleted.push_back(col.id);
         }
+        if(seeds && next!=seeds->size())return {};
+        const auto basis=useBasis?captureBasis():nullptr;
+        auto copy=std::make_unique<Impl>(p,child,std::move(options),Impl::CloneTag{});
         copy->removeColumns(deleted);copy->restartFeasibility();
         auto result=std::unique_ptr<DVRP_RmpController>(new DVRP_RmpController(std::move(copy)));
         const bool restored=basis && result->restoreBasis(*basis);
@@ -837,7 +850,7 @@ namespace RouteOpt::Application::DVRP {
             throw std::invalid_argument("LP time limit must be finite and nonnegative");
         auto& p = *impl_;
         const auto begin = std::chrono::steady_clock::now();
-        auto result = p.resultHeader(); p.feasibility.reset();p.recentOptimal=false;
+        auto result = p.resultHeader(); p.feasibility.reset();p.recentOptimal=false;p.trialRestored=false;
         try {
             p.requireUsable();
             checked(p.owner.solver.setEnvTimeLimit(timeLimitSeconds),"LP time limit");
@@ -1027,6 +1040,7 @@ namespace RouteOpt::Application::DVRP {
             checked(solver.delConstraints(1,&row),"delete trial arc row");
             checked(solver.updateModel(),"restore trial matrix");
             checked(solver.setEnvCrossOver(SOLVER_CROSSOVER_DEFAULT),"restore trial LP crossover");
+            p.trialRestored=true;
         } catch(...) {
             p.usable=false;
             solver.setEnvCrossOver(SOLVER_CROSSOVER_DEFAULT);

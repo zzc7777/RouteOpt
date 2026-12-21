@@ -269,6 +269,42 @@ void resources() {
 }
 
 void restrictions() {
+    // (3,5) must occur in this order for the cheap two-stop route. At the
+    // other location, 8 and 10 have simultaneous appointments and cannot
+    // share a route. The walk DP can collect both duals; timed labels cannot.
+    {
+        auto s=sample();s.externalStarts.clear();s.originStart.remainingCapacity=2;
+        s.customers={{3,{10,0},1,10,10,1},{5,{10,0},1,20,20,1},
+                     {8,{-10,0},1,15,15,1},{10,{-10,0},1,15,15,1}};
+        const BranchContext ctx{0,BranchStrategy::AggregatedUndirectedEdge,{}};
+        const auto all=enumerateStage(s);const CoverOracle oracle(all,ctx);
+        const auto node=closeNode(s,ctx,PricingBackend::BucketGraph,true);
+        const auto upper=oracle.minimum[oracle.full];
+        auto opts=enumerationOptions();
+        const auto plain=enumerateImprovingRoutes(node.data,node.cg,upper,opts,30);
+        opts.ngCompletion=true;
+        const auto priced=enumerateImprovingRoutes(node.data,node.cg,upper,opts,30);
+        auditEnumeration(all,ctx,node,upper,plain);auditEnumeration(all,ctx,node,upper,priced);
+        check(priced.fixedArcs>plain.fixedArcs,"timed ng bounds excluded no extra arcs");
+        check(priced.columns.size()==plain.columns.size(),"timed arc filter lost a representative");
+    }
+    // At the 50 split, suffixes (5) and (5,8) end service at 5 no later
+    // than 80 and 54 respectively. The depot can reach both, but prefix
+    // (3) reaches 5 at 59: skip the early bin, not the later one.
+    {
+        auto s=sample();s.externalStarts.clear();
+        s.customers={{3,{1,0},1,49,49,0},{5,{11,0},1,51,80,0},{8,{12,0},1,55,55,0}};
+        const BranchContext ctx{0,BranchStrategy::AggregatedUndirectedEdge,{}};
+        const auto all=enumerateStage(s);const CoverOracle oracle(all,ctx);
+        const auto node=closeNode(s,ctx,PricingBackend::BucketGraph,true);
+        auto opts=enumerationOptions();opts.ngCompletion=true;
+        const auto upper=oracle.maximum[oracle.full];
+        const auto result=enumerateImprovingRoutes(node.data,node.cg,upper,opts,30);
+        auditEnumeration(all,ctx,node,upper,result);
+        // Four depot joins (5), (8), (5,8), (8,5), plus (3) -> (5).
+        check(result.joinChecks==5 && result.columns.size()==5,
+              "enumeration did not skip the expired suffix bin or lost a feasible join");
+    }
     {
         auto s=sample();s.externalStarts.clear();
         s.customers={{3,{3,0},1,1,81,4},{5,{5,0},1,6,90,0},{8,{1,0},1,0,19,0},
@@ -465,6 +501,7 @@ void restrictions() {
                 // costs indexed by the full integer-model signature instead.
                 const auto plain=enumerateImprovingRoutes(priced.data,priced.cg,sample->upperBound,enumerationOptions(),30);
                 check(plain.status==EnumerationStatus::Complete,"reference enumeration incomplete");
+                check(sample->fixedArcs>=plain.fixedArcs,"lost baseline arc filter");
                 auto grouped=[&](const EnumerationResult& routes) {
                     std::map<std::pair<RouteKey,std::vector<int>>,double> costs;
                     for(const auto& col:routes.columns) {
@@ -585,6 +622,11 @@ void finalMip() {
               "invalid enumeration rows or missing independent exact cover");
         close(full.witness->routeCost,oracle.minimum[oracle.full],"recovered rows changed best cost");
         close(old.witness->routeCost,oracle.minimum[oracle.full],"ordinary pool changed best cost");
+        const auto inspected=solvePoolMip(stage,context,cols,opts,30,cuts.get(),
+            PoolInspection{oracle.minimum[oracle.full],{}});
+        check(inspected.witness && inspected.inspectionRounds && inspected.recoveredRows==2,
+              "inspection ignored the final model's inequality rows");
+        close(inspected.witness->routeCost,oracle.minimum[oracle.full],"inspection changed optimal integer cost");
         const auto foreign=solvePoolMip(s,context,cols,opts,30,cuts.get());
         check(foreign.status==PoolMipStatus::Error && !foreign.poolLowerBound,"foreign cuts accepted");
         opts.maxNonzeros=full.nonzeros-1;

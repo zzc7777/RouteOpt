@@ -14,6 +14,7 @@ struct BranchProbeReport {
     SolverResourceStatistics resources;
     std::size_t cgIterations{}, pricingCalls{}, generatedLabels{}, completedSides{}, incompleteSides{};
     std::size_t seedColumns{}, keptSeedColumns{};
+    std::size_t cgMatrixClones{}, cgMatrixFallbacks{};
     double seconds{};
     std::string message;
 };

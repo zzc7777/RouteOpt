@@ -69,10 +69,23 @@ std::unique_ptr<DVRP_RmpController> StageSolveSession::makeRmp(const BranchConte
     return std::make_unique<DVRP_RmpController>(data_,c,o,environment_);
 }
 std::unique_ptr<DVRP_RmpController> StageSolveSession::cloneCached(std::size_t token,const BranchContext& c,
-    RmpOptions o,bool* restored,bool useBasis) {
+    RmpOptions o,std::span<const RouteId> seeds,bool* restored,bool useBasis) {
     if(restored)*restored=false;
     if(!cachedToken_ || token!=*cachedToken_ || !cachedModel_)return {};
-    return cachedModel_->cloneFor(c,std::move(o),restored,useBasis);
+    // The closed parent can hold more columns than its screened export.
+    // Match catalog identities before cloning, without copying route vectors.
+    const auto& columns=cachedModel_->columns();
+    if(seeds.size()>columns.size())return {};
+    std::vector<std::size_t> selected;selected.reserve(seeds.size());
+    std::size_t next=0;
+    for(auto id:seeds) {
+        const auto& route=routes_.at(id);
+        while(next<columns.size() && (columns[next].route.startKey!=route.startKey ||
+            columns[next].route.customerSequence!=route.customerSequence))++next;
+        if(next==columns.size())return {}; // Additional or reordered seeds: cold-build verbatim.
+        selected.push_back(next++);
+    }
+    return cachedModel_->cloneFor(c,std::move(o),restored,useBasis,&selected);
 }
 std::optional<std::size_t> StageSolveSession::cacheModel(std::unique_ptr<DVRP_RmpController> model,std::size_t limit) {
     if(model && !model->belongsTo(data_.get(),environment_.get()))throw std::invalid_argument("foreign stage/session model cannot enter session cache");

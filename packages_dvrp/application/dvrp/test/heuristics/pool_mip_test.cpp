@@ -53,6 +53,22 @@ void fractionalCase(){
     const auto s=fractional();const auto all=enumerateStage(s);const auto full=columns(all);
     close(*solveFullLp(all).routeCost,30);close(*solveFullMip(all).routeCost,40);
     auto r=solveAudit(s,{},full);close(r.witness->routeCost,40);check(r.modelsCreated==1&&r.environmentsCreated==1,"pool must own separate model/environment");
+    check(!r.inspectionRounds&&!r.fixedColumns,"heuristic pool unexpectedly ran enumeration inspection");
+    auto singles=full;std::erase_if(singles,[](const auto& c){return c.route.customerSequence.size()!=1;});
+    auto inspected=solvePoolMip(s,{},full,enabled(),10,nullptr,PoolInspection{40,singles});
+    released(inspected);
+    check(inspected.witness && inspected.inspectionRounds>=2 && inspected.inspectionAdded>0,
+          "negative pair columns were not inspected");
+    close(inspected.witness->routeCost,40);audit(all,*inspected.witness);
+    check(!inspected.fixedColumns,"a tied optimal cover was removed");
+    auto spread=s;spread.customers.back().location={-10,0};
+    const auto separated=enumerateStage(spread);const auto ordered=columns(separated);
+    const auto opt=independentPoolIp(separated,{},ordered);check(opt.has_value(),"missing exact cover");
+    auto priced=solvePoolMip(spread,{},ordered,enabled(),10,nullptr,PoolInspection{*opt,{}});
+    released(priced);
+    check(priced.fixedColumns>0 && priced.witness && priced.poolLowerBound &&
+          *priced.poolLowerBound<=*opt,"failed to fix expensive routes safely");
+    audit(separated,*priced.witness);close(priced.witness->routeCost,*opt);
     auto pairs=full;std::erase_if(pairs,[](const auto& c){return c.route.customerSequence.size()!=2;});
     r=solveAudit(s,{},pairs);check(r.status==PoolMipStatus::PoolInfeasible,"pair-only pool has no integer cover");
     StageSolveSession session(s);NodeState node{{0,BranchStrategy::StartDirectedArc,{}},session.remember(pairs)};
@@ -66,6 +82,14 @@ void external(){
     auto s=sample();s.fixedCostAfterTau=7.25;s.externalStarts[0].remainingCapacity=0;s.externalStarts[1].remainingCapacity=1;s.externalStarts[1].startTime=20;
     const auto all=enumerateStage(s);auto pool=columns(all);auto r=solveAudit(s,{},pool);
     check(std::any_of(r.witness->routes.begin(),r.witness->routes.end(),[](const auto& x){return x.startKey==3&&x.customerSequence.empty();}),"zero-capacity external not returned");
+    const auto price=r.witness->routeCost;
+    const auto inspected=solvePoolMip(s,{},pool,enabled(),10,nullptr,PoolInspection{price,{}});
+    released(inspected);check(inspected.witness&&inspected.inspectionRounds,"missing inspected external cover");
+    close(inspected.witness->routeCost,price);audit(all,*inspected.witness);
+    // A restricted, infeasible seed LP is not an infeasibility certificate.
+    auto sparse=solvePoolMip(s,{},pool,enabled(),10,nullptr,PoolInspection{price,std::span(pool).first(1)});
+    released(sparse);check(sparse.witness && sparse.inspectionRounds,"seed LP failure pruned a valid external cover");
+    close(sparse.witness->routeCost,price);
     // Both source key 3/customer 3 and source key 42/late, smaller capacity are distinct.
     s.customers.clear();r=solveAudit(s,{},columns(enumerateStage(s)));check(r.witness->routes.size()==2,"external-only routes missing");
     s.externalStarts.clear();r=solveAudit(s,{},{});close(r.witness->routeCost,0);

@@ -235,9 +235,15 @@ void isolation() {
             check(pair[0].objective && pair[1].objective,"trial objectives lost");
             close(*pair[0].objective,12.);close(*pair[1].objective,value);
         };
-        checkPair(10.);checkPair(10.);
         auto absent=edge;absent.to.customerId=8;
         check(!trial.testNgArcPair(absent,30.,30.)[0].attempted,"absent edge became a trial");
+        std::vector<std::size_t> selected{0,1,2};
+        check(!trial.cloneFor(ctx,ro,nullptr,false,&selected),"index construction granted trial clone eligibility");
+        checkPair(10.);checkPair(10.);
+        check(!trial.cloneFor(ctx,ro,nullptr,true,&selected),"trial exported a basis");
+        auto copy=trial.cloneFor(ctx,ro,nullptr,false,&selected);
+        check(copy && copy->columns().size()==3 && copy->inspectModel().phase==RmpPhase::Feasibility,
+              "trial clone did not restart on the requested seed subset");
         trial.addRoutes({{0,{3,5,8}}});checkPair(6.);
         check(trial.updateDomain(makeNgState(data,3),{})==1,"ng did not remove the repeated route");
         checkPair(6.);
@@ -319,6 +325,13 @@ void isolation() {
             if(b.completed) {close(*a.objective,*b.objective);close(*expected,*b.objective);}
         }
         check(before==p.result.snapshot->lp.lambda,"private LP modified formal parent");
+        // The LP layer's restored matrix can seed the forbidden-edge CG trial.
+        // The other side introduces an ng equality and must still cold-build.
+        options.heuristicCandidates=2;
+        BranchTestingState warm(p.result.stageId,p.result.context.strategy);
+        const auto paired=probe(p,warm,options);
+        check(paired.cgMatrixClones==2 && paired.cgMatrixFallbacks==2,"unexpected private CG template reuse");
+        check(before==p.result.snapshot->lp.lambda,"private CG modified formal parent");
         auditParentPricing(p);
     }
     for(bool ng:{false,true})for(int cutMode:{1,2})for(std::size_t id:{1u,2u}) {

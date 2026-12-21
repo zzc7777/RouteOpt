@@ -113,6 +113,19 @@ namespace {
             }
             bool restored=false;auto same=source.cloneFor({9,strategy,{}},o,&restored);
             check(same && restored,"compatible complete basis not restored");close(*cost(*same).objective,30,"unfiltered clone optimum");
+            auto kept=all;kept.erase(kept.begin()+1);
+            std::vector<std::size_t> selected;
+            for(std::size_t i=0;i<all.size();++i)if(i!=1)selected.push_back(i);
+            auto filtered=source.cloneFor({10,strategy,{}},o,nullptr,false,&selected);
+            check(bool(filtered),"ordered child subset not cloned");
+            DVRP_RmpController cold(data,{10,strategy,{}},o,env);cold.addRoutes(kept);
+            sameMatrix(filtered->inspectModel(),cold.inspectModel());
+            std::reverse(selected.begin(),selected.end());
+            check(!source.cloneFor({10,strategy,{}},o,nullptr,false,&selected),"reordered seeds silently changed order");
+            selected.clear();
+            auto empty=source.cloneFor({10,strategy,{}},o,nullptr,false,&selected);
+            check(empty && empty->columns().empty(),"empty export restored all parent columns");
+            sameMatrix(before,source.inspectModel());
         }
         check(stats->modelsCreated==stats->modelsDestroyed,"clone models leaked");env.reset();
         check(stats->environmentsCreated==stats->environmentsDestroyed,"clone environment leaked");

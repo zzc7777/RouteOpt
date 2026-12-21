@@ -6,6 +6,7 @@
  * integer K with the original 100-panel Simpson objective instead of gamma/root
  * range reduction. These are scoring heuristics, NEVER pruning certificates. */
 #include "branch_testing.hpp"
+#include "route_opt_macro.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -200,11 +201,12 @@ namespace RouteOpt::Application::DVRP {
         // Bound this numerical policy independently of an arbitrarily large user
         // count; beyond this allowance the unchanged configured cap is returned.
         if(first || fixed<=1 || fixed>4096 || !upperBound || !std::isfinite(*upperBound) || !std::isfinite(lowerBound) ||
-            !std::isfinite(statistics_.f) || !std::isfinite(statistics_.rBest) || statistics_.rBest<=0 ||
-            !statistics_.nodeObservations || !statistics_.testingPairs[at])return finish();
-        const double testing=statistics_.testingSeconds[at]/statistics_.testingPairs[at];
-        const double node=statistics_.nodeSeconds/statistics_.nodeObservations;
-        if(!std::isfinite(testing) || testing<=0 || !finiteNonnegative(node))return finish();
+            !std::isfinite(statistics_.f) || !std::isfinite(statistics_.rBest) || statistics_.rBest<=0)return finish();
+        const bool aligned=statistics_.timedNodes && at<statistics_.sideTime.size();
+        if(!aligned && (!statistics_.nodeObservations || !statistics_.testingPairs[at]))return finish();
+        const double testing=aligned?statistics_.sideTime[at]:statistics_.testingSeconds[at]/statistics_.testingPairs[at];
+        const double node=aligned?statistics_.nodeTime[at]:statistics_.nodeSeconds/statistics_.nodeObservations;
+        if(!std::isfinite(testing) || testing<=0 || (aligned && testing<TOLERANCE) || !finiteNonnegative(node))return finish();
         const double gap=*upperBound-lowerBound-statistics_.f;
         if(!std::isfinite(gap))return finish();
         const double beta=std::max(gap/statistics_.rBest,0.);
@@ -246,6 +248,19 @@ namespace RouteOpt::Application::DVRP {
         if(!pairs || !finiteNonnegative(seconds) || !std::isfinite(statistics_.testingSeconds[at]+seconds) ||
             pairs>std::numeric_limits<std::size_t>::max()-statistics_.testingPairs[at])return;
         statistics_.testingSeconds[at]+=seconds;statistics_.testingPairs[at]+=pairs;
+    }
+    void BranchTestingState::observeRouteOptTimes(double cgSeconds,const std::array<double,3>& seconds,
+                                                  const std::array<std::size_t,3>& sides) {
+        // candidate_selector::updateBKFtime: each level estimates a ONE-side
+        // cost, and the node cost includes half of the other testing levels.
+        if(!finiteNonnegative(cgSeconds+seconds[0]+seconds[1]+seconds[2]) ||
+           !finiteNonnegative(cgSeconds) || !std::all_of(seconds.begin(),seconds.end(),finiteNonnegative))return;
+        auto& s=statistics_;
+        const double n=static_cast<double>(++s.timedNodes);
+        for(std::size_t i=0;i<2;++i) {
+            if(sides[i])s.sideTime[i]+=(seconds[i]/sides[i]-s.sideTime[i])/n;
+            s.nodeTime[i]+=(cgSeconds+(seconds[1-i]+seconds[2])*.5-s.nodeTime[i])/n;
+        }
     }
     void BranchTestingState::observeF(double gap){
         if(finiteNonnegative(gap))statistics_.f=std::max(statistics_.f,gap);

@@ -1,8 +1,8 @@
 # DVRP 强分支、历史评分与 BKF 模块与方法导读
 
-> 状态：已完成（rev8 配对试探、rev9 分支前路线筛选和 rev10 私有试探索引通过 CPLEX Release 回归；静态实测单列）
+> 当前：rev11。早期实验按其原始配置解读，不作为本轮测速。
 >
-> 最后更新：2026-12-14。本文合并本项已确认需求边界。
+> 最后更新：2026-12-21
 
 ## rev8 对齐配置怎样选边
 
@@ -11,7 +11,7 @@
 1. [parseSolverArguments](../../../packages_dvrp/application/dvrp/src/configuration/src/solver_profile.cpp) 将 LP 的常规数量 M 和首轮数量 N 设为 60、100，启发式则为 3、4。只有一条胜出边时结束筛选。固定额度配置为 30、3、1，不启用 BKF 校准。阶段剩余时间、RMP 和标签上限继续生效。可从 `CONFIG` 的 `branch_*_population` 和 `branch_*_candidates` 区分 N 与 M。
 2. [BranchTestingState::bestK](../../../packages_dvrp/application/dvrp/src/branching/src/branch_testing.cpp) 在有 N 的每个层级首次取 min(N, 可用数)，随后按历史估计 k。校准时分母用 N。根有 25 个 LP 候选就最多试 25 对，α 为 60 / 100，进入启发式后最多先试 4 对。候选数量与每个节点实际求完的对数分别记录。
 3. [试探控制器](../../../packages_dvrp/application/dvrp/src/branch_and_price/src/branch_probe.cpp) 在阶段内建立私有试探会话。使用 [testNgArcPair](../../../packages_dvrp/application/dvrp/src/node/src/rmp_controller.cpp) 时，固定一份通过 Phase-I 的父池矩阵，加临时行统计每条路线对这条无向边的使用次数。先试禁用侧 RHS=0，再试使用侧 RHS=1，删除临时行并恢复 crossover。两侧完整才参与当层配对评分。临时模型不可对正式节点发出下界或列生成证明。
-4. 启发式试探通过 `seedBranchProbePricing` 从同一个阶段复制分界、起点槽数、首轮状态及路线长度统计。父 LP 目标提供稳定化初值。阶段的已有整数方案重新校验后才能供稳定化使用。试探固定父行，单资源提案若超载则无法成为整数见证，正式求解仍修复容量。试探的临时列和标签不回写父会话。
+4. 启发式试探通过 `seedBranchProbePricing` 从同一个阶段复制分界、起点槽数、首轮状态及路线长度统计。父 LP 目标提供稳定化初值。阶段的已有整数方案重新校验后才能供稳定化使用。试探固定父行，单资源提案若超载则无法成为整数见证，正式求解仍修复容量。试探的临时列和标签不回写父会话。 LP 层完成后，仅把已撤销临时行的矩阵保存在私有会话内；启发式试探可复制行布局相容的子矩阵。仍从 Phase-I 重新验证，不复制试探基或下界。可查 `probe_matrix_clones` / `probe_matrix_fallbacks`。
 5. `rankRouteOpt` 在已完成的两侧中识别不平衡的提升。较大提升与较小提升之比超过同层比值几何均值三倍时，以平衡候选的最大提升限制其较大侧。调整后的数值只用于排序和历史，报告保留原样本。正式节点沿用 [BpController](../../../packages_dvrp/application/dvrp/src/branch_and_price/src/bp_controller.cpp) 的有效下界优先规则，对齐策略在同界时给使用侧较小编号。无向边只聚合现有定义允许的端点，外部车辆仍按各自身份约束。
 
 `BP_PROGRESS` 的 `probe_seconds` 含筛选、建模和评分。各层的 `probe_side_seconds` 仅含逐侧工作，三层计时不能再加到正式定价。候选试探遇到截止时，仅保留可验证的完整结果。实际搜索和超时状态见[同机结果](../结果/性能模式静态56例与RouteOpt同机对照.md)。
@@ -26,7 +26,7 @@
 
 ## rev9 试探和正式子节点分别从哪些列开始
 
-原版在割循环结束时还会调用一次清列。DVRP 的 [thinBranchSeeds](../../../packages_dvrp/application/dvrp/src/branch_and_price/src/branch_probe.cpp) 只处理从闭合父 LP 导出的路线编号，不修改父模型或删除阶段路线目录里的对象。适用条件是对齐调度、对齐列管理、聚合无向边，且没有启用 A10 的 LP 继承。
+原版在割循环结束时还会调用一次清列。DVRP 的 [thinBranchSeeds](../../../packages_dvrp/application/dvrp/src/branch_and_price/src/branch_probe.cpp) 只处理从闭合父 LP 导出的路线编号，不修改父模型或删除阶段路线目录里的对象。适用条件是对齐调度、对齐列管理、聚合无向边。rev11 打开 A10 时也筛选，按起点和客户序列匹配父模型列。
 
 - 输入是未扰动的有限 Cost LP、与其列顺序一致的路线编号。将全部检验数升序排列，取下标 `min(n−1, floor(0.67n))` 的值和容差中较大的作为门槛。只省去权重**恰为零**且检验数严格高于门槛的列。例：6 条路线的检验数为 0、0、1、2、3、7，门槛是 3。只有最后一条且其权重为 0 时才省去，微小非零权重仍保留。
 - 试探在私有会话里映射一次编号，再筛选；`seed_before/seed_after` 记录这一步，后续仍按分支可行性过滤、按需加入初始化路线。它们不是最终每一侧 LP 的列数。正式分支时 BP 独立对父节点的可继承编号筛选，两个孩子从这一份编号集合出发，分别执行各自限制。
@@ -71,9 +71,9 @@
 
 ### 2.2 三个测试层
 
-1. **固定池 LP**：每侧由同一父列快照重新建模，先 Phase-I，再 Cost Phase-II。不定价；只有零人工量、最优有限 Cost 目标才是完整样本。正人工量说明当前列池不足，不表示该子问题不可行。
+1. **固定池 LP**：通用路径每侧由同一父列快照重新建模，先 Phase-I，再 Cost Phase-II。rev11 聚合无向边的配对 LP 共用私有矩阵。不定价；只有零人工量、最优有限 Cost 目标才是完整样本。正人工量说明当前列池不足，不表示该子问题不可行。
 2. **启发式 CG**：运行 LIGHT／HEAVY 供列，在准备进入 EXACT 时返回 `HeuristicProbeFinished`。这个状态只表示试探按设计结束；还须检查 Cost 和人工量，才能用于排序。
-3. **限时精确 CG**：运行原 Full NodeSolver，只有 `LpConverged` 的有限 Cost 快照才能评分。即使私有求解产生了有效证明，本接口也不把它交给正式搜索树。
+3. **限时精确 CG**：对齐路径沿用父配置的启发式供列再转 EXACT（默认候选尾数 1 时不额外试探），只有 `LpConverged` 的有限 Cost 快照才能评分。即使私有求解产生了有效证明，本接口也不把它交给正式搜索树。
 
 两类 CG 试探均关闭新割分离、活动割退出、记忆缩减、列池 MIP、对偶平滑和安全消弧。它们继承父割与父 ng；精确试探可以在私有会话内加密 ng，但不回灌正式节点。
 
@@ -95,10 +95,10 @@ BKF 在候选数范围内选择使下式最小的整数 `k`：
 T(k)=(\omega+k)\int_0^1 kx^{k-1}2^{\beta/(\alpha x+1-\alpha)}\,dx.
 \]
 
-可以把 `omega` 理解为“一次真实节点求解相当于多少次候选对测试”，把 `beta` 理解为按观察到的分支提升估计还需处理的难度。它们不是概率保证，也不是 LP 对偶界。
+可以把 `omega` 理解为“一次真实节点求解相当于多少次试探”，把 `beta` 理解为按观察到的分支提升估计还需处理的难度。它们不是概率保证，也不是 LP 对偶界。
 
-- `alpha = min(0.8, cap / available)`，由本层候选池和配置上限给出；`omega = max(平均真实节点 CG 秒数 / 平均候选对测试秒数, 1)`。
-- `beta = max((UB - 父LP目标 - f) / rBest, 0)`。这里 UB 和 LP 目标均只含可选路线成本，不含阶段固定成本；生产接线中 `f` 固定为 0。
+- 对齐路径有配置数量 N 时，校准比 `alpha = min(0.8, M/N)`。按原版 `updateBKFtime`，各层每节点取单侧平均试探时间，节点耗时取 CG 加另两层试探总时间的一半，再按节点平均。未试探的层沿用原单侧均值。`omega` 是两者之比，至少为 1。通用策略仍按候选对计。
+- `beta = max((UB - 父LP目标 - f) / rBest, 0)`。这里 UB 和 LP 目标均只含可选路线成本，不含阶段固定成本；仅对有已核验 UB 且有闭合 Cost LP 的正式终止节点更新 `f=max(f,UB−LP目标)`。例如 LP 30 经枚举证优 40，记 10，而非使用提升后的节点界算 0。不可行、仅凭截止值剪枝、未闭合及私有试探不提供样本。`branch_bkf_f` 仅供排序诊断。
 - `rBest` 来自真实子节点提升，经 `lift / (1-alpha/(k+1))` 校正，在深度／方向上取几何平均，再乘 0.72。零提升按小正数参与，明显负提升不更新提升估计，但真实闭合节点的耗时仍记录。
 - 测试成本按实际**启动双侧尝试对**计数，包含未成功的尝试；未配对的单侧尾部耗时作为本层开销，不虚增对数。不是按配置候选上限，也不是只统计成功样本。
 - 积分用原版 100 段 Simpson。第一次调用、缺 UB／提升／计时、非有限值、`beta>16` 等情况回到固定额度；`beta=0` 取 1。扫描超过 4096 个候选时也回退，避免数值策略自身失控。
@@ -163,7 +163,7 @@ for parent in formal_tree:
 
 来源保留 GPL-3.0 声明。原版 `packages/branching/common/include/initial_screen.hpp` 提供历史初筛思路；`candidate_selector/include/candidate_testing.hpp` 提供 LP／启发式／精确三层测试；`bkf/src/helper_bkf.cpp::getRealTk`、`bkf_get_k.cpp`、`bkf_update.cpp` 提供积分、额度与提升估计。原调用方 `packages/application/cvrp/src/main/include/call_branching.hpp` 在父模型临时加删行和列；DVRP 改成私有模型，不照搬其可变状态访问方式。
 
-本版未接入原 ML／L2B。rev8 只在对齐分支路径修正极端不平衡提升。仍未用 Boost 求根／积分上下界缩小搜索区间，也未维护枚举前后两套计时。候选数量、计时和缺样本回退以本版预算为准。原 `bbt/include/workflow.hpp` 在终止节点以 `UB-nodeValue` 更新历史最大经验 `f`，本版不迁移该终端校准，固定 `f=0`；它从来不是阶段固定成本。
+本版未接入原 ML／L2B。rev8 只在对齐分支路径修正极端不平衡提升。仍未用 Boost 求根／积分上下界缩小搜索区间，也未维护枚举前后两套计时。候选数量、计时和缺样本回退以本版预算为准。
 
 不增加车辆数分支、枚举、路线修复、跨阶段历史、模型克隆或多线程；不扩大原 RF／弧、ng／双向的兼容范围。分支候选和动态 v4 业务语义不变。开启本模块会增加建模和求解成本，不能预设它普遍提速。
 

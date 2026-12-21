@@ -170,6 +170,12 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
             }
             if(result.nodesSolved>=o.maxNodes)throw Stop{BpStatus::NodeLimit,"maximum node CG calls reached"};
             auto options=o.nodeCg; options.timeLimitSeconds=std::min(options.timeLimitSeconds,remaining());
+            // The forced edge is visited first but adds an ng equality and
+            // artificial. Leave the one parent slot for its compatible sibling.
+            if(options.routeoptSchedule && options.lpReuse.enabled && node.payload.ng &&
+               o.strategy==BranchStrategy::AggregatedUndirectedEdge && node.payload.branchSide &&
+               node.payload.modelToken && session->hasCachedModel(*node.payload.modelToken))
+                options.lpReuse.cloneParentModel=false;
             // Reserve the LAST existing per-node A05 opportunity for a mature
             // closed pool. Do not spend an extra call or reset the stage budget.
             const bool reserveClosurePool=o.enumeration.enabled && options.poolMip.enabled;
@@ -284,13 +290,23 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
             if(selection.status==BranchSelectionStatus::NumericalUnresolved)throw Stop{BpStatus::NumericalUnresolved,selection.message};
             require(selection.status!=BranchSelectionStatus::Error,selection.message.c_str());
             const double lpObjective=*cg.snapshot->lp.objective;
+            // workflow.hpp: learn from a terminated node's LP, NOT the
+            // post-MIP bound. A cutoff, Phase I or stopped CG has no such sample.
+            auto closeSolved=[&] {
+                if(o.branchTesting.enabled && o.branchTesting.useBkf && result.upperBound)
+                    branchHistory.observeF(*result.upperBound-lpObjective);
+                tree->closeActive(false);++result.nodesPruned;
+            };
+            const bool alignedBkf=o.branchTesting.useBkf && options.routeoptSchedule &&
+                o.strategy==BranchStrategy::AggregatedUndirectedEdge;
+            const auto observeLift=[&] {
+                branchHistory.observeNode(lpObjective-origin->objective,
+                    node.depth,origin->side,origin->k,origin->alpha,cg.seconds);
+            };
             if(o.branchTesting.enabled && origin) {
                 branchHistory.record(BranchProbeSample{ProbeLevel::Exact,origin->candidate,origin->side,
                     lpObjective,cg.seconds,true,"formal child Cost CG closed"},origin->objective);
-                // Only empirical ranking information. A cut retirement may lower the LP;
-                // never manufacture a positive observed improvement in that case.
-                branchHistory.observeNode(lpObjective-origin->objective,
-                    node.depth,origin->side,origin->k,origin->alpha,cg.seconds);
+                if(!alignedBkf)observeLift();
             }
             require(cg.snapshot->bound->gap<=tolerance(lpObjective,o),"node reported convergence outside gap tolerance");
             tree->updateActiveBound(cg.snapshot->bound->lowerBound);
@@ -311,7 +327,7 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
             logTime(); remaining(); // Retain a fully verified witness even if verification used the last time slice.
             if(result.upperBound&&bound>=*result.upperBound-tolerance(*result.upperBound,o)) {
                 log.action="close node by validated incumbent and bound";
-                tree->closeActive(false); ++result.nodesPruned; logTime(); continue;
+                closeSolved(); logTime(); continue;
             }
             if(o.searchCutoff && bound>=*o.searchCutoff) {
                 log.action="close certified node at search cutoff (not infeasibility)";
@@ -356,7 +372,7 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
                 updateBounds();log.incumbentCost=result.upperBound;logTime();remaining();
                 if(result.upperBound && bound>=*result.upperBound-tolerance(*result.upperBound,o)) {
                     log.action="close node by mature-pool witness and certified CG bound";
-                    tree->closeActive(false);++result.nodesPruned;logTime();continue;
+                    closeSolved();logTime();continue;
                 }
             }
             if(o.enumeration.enabled && result.incumbent &&
@@ -391,7 +407,11 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
                     const auto rows=s.customers.size()+s.externalStarts.size()+cg.context.decisions.size();
                     mip.maxNonzeros=rows && mip.maxColumns>maxInt/rows?maxInt:rows*mip.maxColumns;
                     const auto* rowsForMip=o.nodeCg.routeoptSchedule?cg.snapshot->lp.cuts.get():nullptr;
-                    auto solved=solvePoolMip(session->data()->stage,cg.context,enumerated.columns,mip,remaining(),rowsForMip);
+                    std::optional<PoolInspection> inspect;
+                    if(o.nodeCg.routeoptSchedule)inspect=PoolInspection{certifiedUb,cg.snapshot->columns};
+                    auto solved=solvePoolMip(session->data()->stage,cg.context,enumerated.columns,mip,remaining(),rowsForMip,inspect);
+                    log.inspectionRounds=solved.inspectionRounds;log.inspectionAdded=solved.inspectionAdded;
+                    log.inspectionFixed=solved.fixedColumns;
                     log.finalMipSeconds=solved.seconds;log.finalSolverSeconds=solved.mipSeconds;
                     log.recoveredRows=solved.recoveredRows;
                     if(solved.rejectedColumns)
@@ -420,7 +440,7 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
                 logTime();remaining(); // Hard timeout still stops, even with an audited MIP solution.
                 if(result.upperBound && tree->active()->lowerBound>=*result.upperBound-tolerance(*result.upperBound,o)) {
                     log.action="close by complete improvement enumeration and final MIP bound";
-                    tree->closeActive(false);++result.nodesPruned;++result.enumerationClosedNodes;logTime();continue;
+                    closeSolved();++result.enumerationClosedNodes;logTime();continue;
                 }
             }
             if(selection.status==BranchSelectionStatus::NoFractionalCandidate)
@@ -428,6 +448,8 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
             require(selection.selected.has_value(),"missing selected branch");
             BranchKChoice chosenBudget;
             if(o.branchTesting.enabled) {
+                // As in workflow.hpp, only still-branchable children update r*.
+                if(alignedBkf && origin)observeLift();
                 const double probeStart=elapsed();
                 auto tested=testBranchCandidates(session->data(),cg,selection,o.nodeCg,o.branchTesting,branchHistory,
                     node.depth,remaining(),result.branchTestingSeconds,result.upperBound,o.maxCatalogRoutes,
@@ -450,7 +472,7 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
                 updateBounds();log.incumbentCost=result.upperBound;remaining();
                 if(result.upperBound && bound>=*result.upperBound-tolerance(*result.upperBound,o)) {
                     log.action="close node by independently verified probe incumbent and parent bound";
-                    tree->closeActive(false);++result.nodesPruned;logTime();continue;
+                    closeSolved();logTime();continue;
                 }
             }
             for(const auto& old:node.payload.context.decisions)
@@ -468,7 +490,7 @@ BpResult DVRP_BpController::solve(const StageProblem& s,const BpOptions& o) cons
             }
             log.candidate=selection.selected; remaining();
             if(o.inheritParentRoutes && o.nodeCg.routeoptSchedule && o.nodeCg.routeoptColumnLifecycle &&
-               !o.nodeCg.lpReuse.enabled && o.strategy==BranchStrategy::AggregatedUndirectedEdge)
+               o.strategy==BranchStrategy::AggregatedUndirectedEdge)
                 thinBranchSeeds(*cg.snapshot,cg.inheritableRoutes);
             tree->replaceActive(NodeState{std::move(children.first),o.inheritParentRoutes?cg.inheritableRoutes:std::vector<RouteId>{},cg.ng,cg.cuts,node.depth+1,cg.cutActivity,
                                           o.inheritParentRoutes?cg.basis:nullptr,o.inheritParentRoutes?cg.modelToken:std::nullopt,lpObjective,positiveFirst},

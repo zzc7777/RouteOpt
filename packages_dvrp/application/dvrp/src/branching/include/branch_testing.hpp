@@ -38,6 +38,8 @@ namespace RouteOpt::Application::DVRP {
         std::array<std::size_t,3> lastK{},testingPairs{};
         std::array<double,3> testingSeconds{};
         double nodeSeconds{},rBest{},f{};
+        std::size_t timedNodes{};
+        std::array<double,2> sideTime{},nodeTime{}; // BKF LP and heuristic means.
     };
     class BranchTestingState {
     public:
@@ -57,6 +59,8 @@ namespace RouteOpt::Application::DVRP {
         void observeNode(double lift,std::size_t depth,bool side,std::size_t selectedK,
             double alpha,double nodeSeconds);
         void observeTesting(ProbeLevel,double seconds,std::size_t pairs);
+        void observeRouteOptTimes(double cgSeconds,const std::array<double,3>& seconds,
+                                  const std::array<std::size_t,3>& sides);
         void observeF(double gap);
         const BranchTestingStatistics& statistics() const {return statistics_;}
         std::size_t stageId() const {return stageId_;}

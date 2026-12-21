@@ -105,6 +105,10 @@ void overrides() {
     check(testing.lpCandidates==60&&testing.heuristicCandidates==3&&testing.exactCandidates==1&&
           testing.lpPopulation==100&&testing.heuristicPopulation==4&&
           testing.nodeSeconds==9&&testing.stageSeconds==9&&testing.maxLabels==35000,"aligned non-learning BKF policy");
+    check(branch.profile.options.nodeCg.lpReuse.enabled,"aligned aggregate branch lost parent reuse");
+    check(!parse({"file.txt","--profile","aligned","--branching","arc-undirected-aggregate",
+                  "--branch-testing","bkf","--lp-reuse","off"}).profile.options.nodeCg.lpReuse.enabled,
+          "explicitly disabled parent reuse was re-enabled");
     std::ostringstream probeEcho;
     writeEffectiveSolverProfile(probeEcho,branch.profile,"CPLEX");
     check(probeEcho.str().find(" branch_lp_population=100 branch_heuristic_population=4 ")!=std::string::npos,
@@ -260,7 +264,7 @@ void echo() {
     auto run=std::ostringstream{};writeSolverRunLog(run,p.options);
     check(run.str().starts_with("RUN branching=arc pricing=bucket"),"legacy RUN prefix changed");
     out.str("");writeEffectiveSolverProfile(out,makeSolverProfile("aligned"),"GUROBI");
-    check(out.str().starts_with("CONFIG schema=1 profile=\"aligned\" profile_revision=10 "),
+    check(out.str().starts_with("CONFIG schema=1 profile=\"aligned\" profile_revision=11 "),
           "wrong aligned profile revision");
     check(out.str().find("profile_status=candidate")!=std::string::npos,"candidate misrepresented as tuned");
     auto enabled=makeSolverProfile("aligned").options;

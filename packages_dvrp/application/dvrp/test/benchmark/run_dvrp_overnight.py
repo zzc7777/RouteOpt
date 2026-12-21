@@ -27,7 +27,7 @@ import run_routeopt_baseline as b
 import run_static_gap as gap
 
 ROOT = h.ROOT
-SCHEMA = 5
+SCHEMA = 6
 REPRESENTATIVES = ('c101', 'c201', 'r101', 'r201', 'rc101', 'rc201')
 DEFAULT_CASES = [x for x in b.CASES if x != 'r208']
 RECENT = ['--exact-batch-size', '1000', '--bidirectional-heuristics', 'on',
@@ -92,7 +92,7 @@ def policy_fields(case):
     type1 = a.family(case) == 'type1'
     return dict(resource_mode='full' if type1 else 'single',
                 split_resource='capacity' if type1 else 'time',
-                branching='arc-undirected-aggregate', branch_testing='true', branch_bkf='true',
+                branching='arc-undirected-aggregate', lp_reuse='1', branch_testing='true', branch_bkf='true',
                 branch_lp_population='100', branch_heuristic_population='4',
                 branch_lp_candidates='60', branch_heuristic_candidates='3', branch_exact_candidates='1')
 
@@ -114,7 +114,7 @@ def internal_seconds(cfg):
 
 def expected_echo(variant):
     enhanced = variant != 'core'
-    return dict(solver='"CPLEX"', profile_revision='10', rank1_search='adaptive', branching='arc', pricing='plain' if variant == 'plain' else 'bucket',
+    return dict(solver='"CPLEX"', profile_revision='11', rank1_search='adaptive', branching='arc', pricing='plain' if variant == 'plain' else 'bucket',
                 pricing_direction='bidirectional', ng='true', ng_initial_size='8',
                 max_labels_per_start='4000000', cut_mode='3', root_cuts='false', search_cutoff='NA',
                 cut_schedule='routeopt', domain_updates='true',
@@ -125,10 +125,13 @@ def expected_echo(variant):
                 enumeration=str(enhanced).lower(), enumeration_ng_completion=str(enhanced).lower(), pool_mip='false')
 
 
-def check_echo(row, variant, cfg, case=None):
+def check_echo(row, variant, cfg, case=None, *, phase1_side=None):
     expected = expected_echo(variant)
     if cfg.get('routeoptPolicy'):
         expected.update(policy_fields(case))
+    # The historical A/B driver freezes both LP policies, not the overnight preset.
+    if phase1_side is not None:
+        expected.update(profile_revision={'A': '10', 'B': '11'}[phase1_side], lp_reuse='0')
     expected['stage_seconds'] = str(internal_seconds(cfg))
     profile = row.get('profile') or {}
     for k, value in expected.items():
@@ -241,7 +244,7 @@ def verify(out, manifest, full=False):
     if b.read_json(out/'ready.json')['manifestHash'] != b.digest(out/'manifest.json'):
         raise ValueError('Manifest changed; cannot mix batches')
     if manifest.get('schema')!=SCHEMA or manifest.get('variants')!=VARIANTS:
-        raise ValueError('Overnight protocol/configuration changed; use a NEW batch for rev10')
+        raise ValueError('Overnight protocol/configuration changed; use a NEW batch for rev11')
     if b.changed(out, manifest['frozen']):
         raise ValueError('Frozen runtime/input/evidence changed')
     a.verify_audit_tools(out/manifest['preparation'], manifest['tools'])
@@ -317,7 +320,7 @@ def compare(row, rows):
             row['errors'].append('Cross-configuration optimum mismatch')
 
 
-def evaluate(log, execution, stage, reference, task, cfg, rows):
+def evaluate(log, execution, stage, reference, task, cfg, rows, *, phase1_side=None):
     row = a.assess(log, execution, stage, reference, 'aligned')
     row.update(task, execution=execution, reference=reference)
     # A crash without a SOLVE claim is an isolated process failure, not a wrong optimum.
@@ -326,7 +329,7 @@ def evaluate(log, execution, stage, reference, task, cfg, rows):
         row.update(status='ProcessError', optimal=False)
     old_errors = len(row['errors'])
     if row.get('reportedStatus') or row.get('profile'):
-        check_echo(row, task['variant'], cfg, task['case'])
+        check_echo(row, task['variant'], cfg, task['case'], phase1_side=phase1_side)
         if row.get('reportedStatus') and not row.get('metrics'):
             row['errors'].append('Missing final METRICS record')
     compare(row, rows)
@@ -370,9 +373,9 @@ def report(out, manifest, rows):
     lines = ['# 当前DVRP夜间静态瓶颈测试', '',
              f"完成 {len(ordered)}/{len(manifest['tasks'])}；状态：{counts}。原始尝试共{len(rows)}次。", '',
              '完整100客户、时间0公开、无外部起点、CPLEX/单线程/no-u。每项单次筛查，不是稳定中位数。',
-             ('RouteOpt 对照策略：aligned rev10，聚合无向弧与 BKF，C1/R1/RC1 使用 full + 容量分界与容量桶，其余使用 single + 时间分界与服务开始时刻桶。'
+             ('RouteOpt 对照策略：aligned rev11，聚合无向弧、BKF 与父模型复用，C1/R1/RC1 使用 full + 容量分界与容量桶，其余使用 single + 时间分界与服务开始时刻桶。'
               if manifest['config'].get('routeoptPolicy') else
-              'current=aligned rev10+EXACT1000+双向启发式+根ng自适应+枚举，桶图/单资源/软盒/K5、N1—N5及Rank-1候选对齐；不额外强制池MIP。core=显式16列/前向启发式并关闭自适应ng/枚举；plain=current的普通标签。'),
+              'current=aligned rev11+EXACT1000+双向启发式+根ng自适应+枚举，桶图/单资源/软盒/K5、N1—N5及Rank-1候选对齐；不额外强制池MIP。core=显式16列/前向启发式并关闭自适应ng/枚举；plain=current的普通标签。'),
              'current/core改变多个组件，只判断组合效果；plain还会改变供列顺序，不能直接当作固定dual内核消融。',
              '不重跑RouteOpt；论文口径Gurobi/带上界时间不能与本批直接计算算法倍率。', '',
              '| 实例 | 配置 | 状态 | 秒 | UB | LB | 核查 | 初步瓶颈提示 |',
