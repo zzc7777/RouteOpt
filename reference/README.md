@@ -1,6 +1,6 @@
 # 参考材料与项目文档
 
-> 状态：已确认；最后更新：2026-12-19。
+> 状态：已确认；最后更新：2026-12-22。
 
 这里存放研究材料、Java参考实现、参考实例和项目文档；DVRP生产源码位于 `packages_dvrp/`，不在本目录开发。
 
@@ -28,7 +28,7 @@
 
 - [Jepsen等（2008）：Subset-Row Inequalities](<paper/Jepsen 等 - 2008 - Subset-Row Inequalities Applied to the Vehicle-Routing Problem with Time Windows.pdf/full.md>)：SRC原文解析；同目录保留原PDF、图片和解析元数据。
 - [Pecin等（2017）：Improved branch-cut-and-price](<paper/Pecin 等 - 2017 - Improved branch-cut-and-price for capacitated vehicle routing.pdf/full.md>)：有限记忆等技术的参考材料；同目录保留图片和解析元数据。
-- [DVRP与标准SRC的一致性证明](docs/研究/模型和割平面/分起点路径索引建模/补充-DVRP与标准SRC的一致性证明.md)、[客户与外部车辆混合SRC有效性证明](docs/研究/模型和割平面/统一路径索引建模/3-DVRP客户与外部车辆混合SRC标准有效性证明.md)：本项目推导。混合SRC尚未接入生产，不能把证明和隔离实验视为功能已实现。
+- [DVRP与标准SRC的一致性证明](docs/研究/模型和割平面/分起点路径索引建模/补充-DVRP与标准SRC的一致性证明.md)、[客户与外部车辆混合 R1C 的两套推导](docs/研究/模型和割平面/README.md)均为本项目的数学材料。混合割尚未接入生产 BPC。
 
 上述两篇论文的130个材料文件已归档为 `35a49bd`；解析文本可能有OCR或公式识别误差，关键推导需与原文核对。模型冲突以[数学模型v4](<docs/研究/模型和割平面/分起点路径索引建模/1-DVRP 集合划分模型.md>)为当前业务依据。
 
