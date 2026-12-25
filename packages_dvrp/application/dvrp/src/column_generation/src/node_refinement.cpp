@@ -368,7 +368,7 @@ namespace RouteOpt::Application::DVRP {
                             if(before.family==c.family && before.customers==c.customers && before.memory==c.memory &&
                                 before.memoryMode==c.memoryMode && before.arcMemory==c.arcMemory && before.byStart==c.byStart &&
                                 before.rhs==c.rhs && before.numerator==c.numerator && before.denominator==c.denominator &&
-                                before.multipliers==c.multipliers && old.inactiveClosures.contains(c.id))age=old.inactiveClosures.at(c.id);
+                                before.multipliers==c.multipliers && before.vehicleWeights==c.vehicleWeights && old.inactiveClosures.contains(c.id))age=old.inactiveClosures.at(c.id);
                             break;
                         }
                         if(age<std::numeric_limits<std::size_t>::max())++age;
@@ -453,6 +453,11 @@ namespace RouteOpt::Application::DVRP {
         const Cuts::LmSrcSeparationOptions& options,bool root,BidirectionalSplitResource axis,const CutState* inherited) {
         using Mode=Cuts::LmMemoryMode;
         if(!options.perStart || stage.externalStarts.empty())return {};
+        if(options.mixedOnly) {
+            std::map<int,Mode> modes{{stage.originStart.startKey,Mode::Node}};
+            for(const auto& start:stage.externalStarts)modes.emplace(start.startKey,Mode::Node);
+            return modes;
+        }
         struct Length { double sum{}; std::size_t count{}; };
         std::map<int,Length> lengths;
         lengths.try_emplace(stage.originStart.startKey);
@@ -470,7 +475,7 @@ namespace RouteOpt::Application::DVRP {
         // A child must adopt the exact inherited transitions. Do not reinterpret
         // the parent's rows using a new mean length from the child's columns.
         bool seen=false;
-        if(inherited)for(const auto& c:inherited->definitions)if(c.family==Cuts::CutFamily::LmSrc) {
+        if(inherited)for(const auto& c:inherited->definitions)if(c.family==Cuts::CutFamily::LmSrc && !c.mixed()) {
             require(c.byStart.size()==modes.size(),"inherited lm-SRC scope differs from node");
             for(auto& [key,mode]:modes) {
                 const auto current=c.byStart.at(key).memoryMode;
@@ -563,7 +568,7 @@ namespace RouteOpt::Application::DVRP {
                             record.averageRouteLength=session.averageRouteLength();
                             if(state.startModes.empty())record.separationMemory=o.lm.memoryMode;
                             else record.separationByStart=state.startModes;
-                            if(history && (result.rootNode || !state.startModes.empty()) && !state.arcMemory)
+                            if(history && !o.lm.mixedOnly && (result.rootNode || !state.startModes.empty()) && !state.arcMemory)
                                 rememberRank1Support(*history,lp,columns);
                             auto batch=separateLmSrcCuts(session.data(),round->lp,round->columns,o.lm,budget(),round);
                             accept(std::move(batch),[&](const auto& b,std::size_t* used){return session.withSeparatedLmSrcCuts(b,round->lp,round->columns,budget(),used);});

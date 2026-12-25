@@ -222,12 +222,13 @@ PoolMipResult solvePoolMip(const StageProblem& stage,const BranchContext& contex
                 positiveRows.emplace(arc->arc,nextRow());
 
         // RouteOpt recoverRCCsInEnum / recoverR1CsInEnum. Only physical,
-        // elementary columns survive the checks below. Each row depends on
-        // the customer set, never the order, label memory or start key.
+        // elementary columns survive. Restore full customer coefficients plus
+        // the one vehicle numerator belonging to the actual route start.
         const auto mandatory=rowCount;
         struct Row {int id,denominator,rhs;}; // denominator 0: intersecting route.
         std::vector<Row> restored;
         std::vector<std::vector<std::pair<std::size_t,int>>> incidence;
+        std::map<int,std::vector<std::pair<std::size_t,int>>> vehicleIncidence;
         if(finalCuts) {
             require(finalCuts->data && &finalCuts->data->stage==&stage,"foreign enumeration cuts");
             validateCutState(*finalCuts,*finalCuts->data);
@@ -235,7 +236,8 @@ PoolMipResult solvePoolMip(const StageProblem& stage,const BranchContext& contex
             for(const auto& c:finalCuts->definitions) {
                 checkpoint();
                 const bool rcc=c.family==Cuts::CutFamily::Rcc;
-                if(!rcc && c.customers.size()==1)continue;
+                if(!rcc && c.rowCount()==1)continue;
+                for(auto [start,w]:c.vehicleWeights)vehicleIncidence[start].emplace_back(restored.size(),w);
                 for(int j:c.customers)
                     incidence.at(j).emplace_back(restored.size(),rcc?1:Rank1Cuts::multiplier(c,j));
                 restored.push_back({nextRow(),rcc?0:c.denominator,rcc?static_cast<int>(c.customers.size())-c.rhs:c.rhs});
@@ -281,6 +283,8 @@ PoolMipResult solvePoolMip(const StageProblem& stage,const BranchContext& contex
                 }
                 if(!restored.empty()) {
                     std::fill(sums.begin(),sums.end(),0);
+                    if(auto it=vehicleIncidence.find(column.route.startKey);it!=vehicleIncidence.end())
+                        for(const auto& [k,w]:it->second)sums[k]+=w;
                     for(int original:column.route.customerSequence) {
                         const auto j=finalCuts->data->index.at(original);
                         for(const auto& [k,w]:incidence.at(j))sums[k]+=w;

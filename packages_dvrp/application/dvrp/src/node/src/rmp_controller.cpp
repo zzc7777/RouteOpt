@@ -623,7 +623,8 @@ namespace RouteOpt::Application::DVRP {
         if(cuts && p.options.cuts)for(const auto& c:cuts->definitions)
             for(const auto& old:p.options.cuts->definitions)if(c.id==old.id)
                 input(c.family==old.family && c.customers==old.customers && c.rhs==old.rhs &&
-                    c.numerator==old.numerator && c.denominator==old.denominator && c.multipliers==old.multipliers,
+                    c.numerator==old.numerator && c.denominator==old.denominator && c.multipliers==old.multipliers &&
+                    c.vehicleWeights==old.vehicleWeights,
                     "CutId cannot change its base inequality");
         std::vector<std::size_t> deleted;
         // Changing a coefficient or adding/removing a cut row cannot change
@@ -648,6 +649,7 @@ namespace RouteOpt::Application::DVRP {
             const Cuts::CutDefinition* old=nullptr;
             if(p.options.cuts)for(const auto& v:p.options.cuts->definitions)if(v.id==c.id){old=&v;break;}
             if(!old || old->family!=c.family || old->customers!=c.customers || old->multipliers!=c.multipliers ||
+                old->vehicleWeights!=c.vehicleWeights ||
                 old->numerator!=c.numerator || old->denominator!=c.denominator || old->memoryMode!=c.memoryMode ||
                 old->memory!=c.memory || old->arcMemory!=c.arcMemory || old->byStart!=c.byStart) {
                 changed.definitions.push_back(c);changedIds.insert(c.id);

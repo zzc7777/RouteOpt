@@ -37,6 +37,11 @@ void help() {
                  "           --enumeration on|off (complete improving-route enumeration and final MIP)\n"
                  "           --branch-testing off|history|fixed|bkf --lp-reuse off|basis|full\n"
                  "           --lm-scope shared|per-start (per-start: aligned bidirectional bucket pricing)\n"
+                 "           --initial-cuts lm (ordinary lm-SRC at time zero, --cuts applies afterwards)\n"
+                 "           --mixed-r1c off|on|only (on: add mixed rows, only: mixed rows alone)\n"
+                 "           only requires --cuts lm --resource-mode full; mixed modes imply per-start\n"
+                 "           --mixed-pairs N --mixed-width N --mixed-updates N (default 8/32/8)\n"
+                 "           --mixed-selection compact (optional, only with --mixed-r1c only)\n"
                  "           --lm-retirement dual|union (default dual; union rechecks per-start lm cuts before removal)\n"
                  "           --lm-memory node|arc --shrink-memory on|off --heuristic-pricing on|off\n"
                  "           --early-supply on|off --early-batch on|off --inherit-routes on|off\n"
@@ -85,7 +90,7 @@ int main(int argc, char** argv) {
         writeEffectiveSolverProfile(std::cout,args.profile,solverBackend());
         std::cout.flush(); if(!std::cout)throw std::runtime_error("input summary output failed");
         DynamicController dynamic(vertices,capacity,name);
-        auto result=DVRP_SimulationController{}.run(std::move(dynamic),args.profile.options,&std::cout);
+        auto result=DVRP_SimulationController{}.run(std::move(dynamic),args.profile.options,&std::cout,args.profile.initialLm);
         if(result.status!=SimulationStatus::Completed)std::cerr << result.message << '\n';
         std::cout << "WALL seconds=" << std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count() << '\n';
         std::cout.flush(); if(!std::cout)throw std::runtime_error("final output failed");

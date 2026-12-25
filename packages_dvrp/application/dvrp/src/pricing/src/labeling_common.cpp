@@ -121,6 +121,9 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                 v.penalties.push_back(rule.penalty);
                 if(add)v.seeds.push_back(v.local[slot]);
             };
+            // Reserve a source slot even for a plan shared with other starts.
+            // Its value is supplied by the actual forward Work, never by a suffix.
+            if(c.mixed())touch(0);
             if(!rule.arc) {
                 for(int j:(memory?memory->memory:c.memory))touch(j);
                 continue;
@@ -271,6 +274,17 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
         Label source;source.time=k.startTime;
         source.rc=k.kind==StartKind::External ? -d.externalStarts.at(k.startKey):0;
         if(seedSource) {
+            if(!lm.rules.empty() && !lm.vertices.front().global.empty()) {
+                const auto& slots=lm.vertices.front().global;
+                workspace.lmStates.resize(slots.size());
+                for(LmPlan::Slot i=0;i<slots.size();++i) {
+                    const auto& cut=p.cuts->definitions.at(lm.rules[slots[i]].definition);
+                    const auto initial=static_cast<unsigned char>(cut.initialNumerator(k.startKey));
+                    workspace.lmStates[i]=initial;
+                    if(initial)workspace.lmActive.push_back(i);
+                }
+                source.lmCount=static_cast<LmPlan::Slot>(workspace.lmActive.size());
+            }
             visitLimitCertified=resourceCertifiesVisitLimit(data,k.remainingCapacity,k.startTime,budget,d.relaxCapacity);
             if(visitLimitCertified)++stats.certifiedVisitStarts;
             retain(source);

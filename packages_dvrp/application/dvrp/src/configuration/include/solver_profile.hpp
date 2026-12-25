@@ -11,6 +11,7 @@ namespace RouteOpt::Application::DVRP {
 struct SolverProfile {
     std::string name{"legacy"};
     BpOptions options{BranchStrategy::None, PricingBackend::PlainLabeling};
+    bool initialLm{}; // Simulation override at time zero only; options specify the subsequent stages.
 };
 struct SolverArguments {
     std::string file;

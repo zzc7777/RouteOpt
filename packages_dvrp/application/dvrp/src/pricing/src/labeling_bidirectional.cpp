@@ -144,8 +144,13 @@ namespace RouteOpt::Application::DVRP::PricingDetail {
                         const auto& c=w.data.stage.customers[j-1];
                         if(std::max(checked(w.start.startTime+distance),c.readyTime)+c.serviceTime>tail.time)continue;
                         const double bridge=w.costs.arcPrices.empty()?w.weight*distance-w.branchDual(0,j)-w.cutDual(0,j):w.arcPrice(0,j,distance);
-                        const double rc=checked(source.rc+bridge+tail.rc);
-                        if(rc>cutoff())continue;
+                        double rc=checked(source.rc+bridge+tail.rc);
+                        const auto limit=cutoff();
+                        if(rc>limit)continue;
+                        // f==0 is skipped below. The selected start may complete
+                        // the first suffix block even with no prefix customer.
+                        if(source.lmCount && tail.lmCount &&
+                           !w.lm.concatenate(rc,limit,w.workspace,source,b.memory,tail))continue;
                         add({0,id,checked(distance+tail.cost),rc});
                         if(w.budget.options.level!=PricingLevel::Exact && w.budget.options.heuristicEarlySupply &&
                            negative.size()>=w.budget.options.maxNegativeRoutesPerStart)

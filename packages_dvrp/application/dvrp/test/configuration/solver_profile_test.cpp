@@ -68,6 +68,23 @@ void baseline() {
           solverOptionsId(separate.profile.options)!=solverOptionsId(aligned.options) &&
           solverOptionFields(separate.profile.options).find("lm_scope=per-start")!=std::string::npos,
           "independent lm scope must be reproducible");
+    const auto disabled=parse({"file.txt","--profile","aligned","--mixed-r1c","off"});
+    check(solverOptionsId(disabled.profile.options)==solverOptionsId(aligned.options),"mixed off changed profile");
+    const auto mixed=parse({"file.txt","--mixed-width","7","--mixed-r1c","on","--profile","aligned"});
+    const auto& lm=mixed.profile.options.nodeCg.cuts.lm;
+    check(lm.mixedR1c && lm.perStart && lm.mixedBeamWidth==7 && lm.mixedPairsPerStart==8 &&
+          solverOptionsId(mixed.profile.options)!=solverOptionsId(separate.profile.options),"mixed options lost");
+    const auto pure=parse({"file.txt","--profile","aligned","--initial-cuts","lm","--cuts","lm",
+                           "--resource-mode","full","--mixed-r1c","only"});
+    check(pure.profile.initialLm && pure.profile.options.nodeCg.cuts.lm.mixedOnly &&
+          pure.profile.options.nodeCg.cuts.lm.mixedR1c && !lm.mixedOnly && !mixed.profile.initialLm &&
+          solverOptionFields(pure.profile.options).find("mixed_only=true")!=std::string::npos,"mixed-only policy lost");
+    const auto compact=parse({"file.txt","--profile","aligned","--initial-cuts","lm","--cuts","lm",
+                              "--resource-mode","full","--mixed-r1c","only","--mixed-selection","compact"});
+    check(!pure.profile.options.nodeCg.cuts.lm.mixedCompact && compact.profile.options.nodeCg.cuts.lm.mixedCompact &&
+          solverOptionsId(compact.profile.options)!=solverOptionsId(pure.profile.options) &&
+          solverOptionFields(compact.profile.options).find("mixed_selection=compact")!=std::string::npos,
+          "compact selection not isolated");
     check(!separate.profile.options.nodeCg.pricing.backwardCacheBytes,"per-start must not enable the physical cache by default");
     const auto cached=parse({"file.txt","--profile","aligned","--lm-scope","per-start","--backward-cache","on"});
     check(cached.profile.options.nodeCg.pricing.backwardCacheBytes>0 &&
@@ -197,6 +214,15 @@ void rejections() {
     rejects({"file.txt","--profile","baseline","--profile","aligned"},"duplicate");
     rejects({"file.txt","--profile","fastest"},"legacy, baseline or aligned");
     rejects({"file.txt","--profile","aligned","--lm-scope","global-switch"},"shared or per-start");
+    rejects({"file.txt","--profile","aligned","--mixed-r1c","on","--lm-scope","shared"},"requires --lm-scope per-start");
+    rejects({"file.txt","--profile","aligned","--mixed-r1c","on","--cuts","rcc"},"requires --cuts lm or both");
+    rejects({"file.txt","--profile","aligned","--mixed-r1c","on","--mixed-pairs","0"},"requires positive");
+    rejects({"file.txt","--profile","aligned","--mixed-updates","1"},"enable with --mixed-r1c on");
+    rejects({"file.txt","--profile","aligned","--mixed-r1c","on","--mixed-selection","compact"},"requires --mixed-r1c only");
+    rejects({"file.txt","--profile","aligned","--mixed-selection","fast"},"must be compact");
+    rejects({"file.txt","--profile","aligned","--initial-cuts","both"},"initial-cuts");
+    rejects({"file.txt","--profile","aligned","--mixed-r1c","only","--cuts","both"},"requires --cuts lm");
+    rejects({"file.txt","--profile","aligned","--mixed-r1c","only","--cuts","lm","--resource-mode","single"},"resource-mode full");
     rejects({"file.txt","--profile","baseline","--lm-scope","per-start"},"per-start requires");
     rejects({"file.txt","--profile","aligned","--lm-scope","per-start","--cut-schedule","legacy"},"per-start requires");
     rejects({"file.txt","--profile","aligned","--lm-retirement","full"},"dual or union");

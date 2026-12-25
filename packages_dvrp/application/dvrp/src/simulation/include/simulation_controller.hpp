@@ -39,13 +39,13 @@ const char* simulationStatusName(SimulationStatus);
 int simulationExitCode(const SimulationResult&);
 class DVRP_SimulationController {
 public:
-    SimulationResult run(DynamicController dynamic, const BpOptions& options, std::ostream* log = nullptr) const;
+    SimulationResult run(DynamicController dynamic, const BpOptions& options, std::ostream* log = nullptr, bool initialLm = false) const;
 };
 namespace SimulationDetail {
     // Deterministic fault injection only. The production entry always supplies real BP.
     using StageSolver = std::function<BpResult(const StageProblem&, const BpOptions&)>;
     SimulationResult runWithSolver(DynamicController dynamic, const BpOptions& options,
-                                   const StageSolver& solve, std::ostream* log = nullptr);
+                                   const StageSolver& solve, std::ostream* log = nullptr, bool initialLm = false);
 }
 }
 #endif

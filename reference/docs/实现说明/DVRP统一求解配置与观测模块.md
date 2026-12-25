@@ -2,7 +2,7 @@
 
 > 状态：已完成（含 aligned rev10；双后端既往专项与本轮 CPLEX Release 分开记录）
 >
-> 最后更新：2026-12-20
+> 最后更新：2026-12-23
 
 ## 1. 解决什么问题
 
@@ -53,6 +53,7 @@
 | 资源证书 | `--visit-dominance on/off`：仅EXACT＋ng，资源证书成立才省略次数支配比较；aligned 默认开，扩展/拼接/回溯次数保护不变 |
 | 割 | `--cuts off/rcc/lm/both`、`--cut-scope root/tree`、`--cut-rounds`、`--cut-work`、`--cut-updates`、`--lm-quota`、`--cut-management on/off`、`--root-cuts on/off` |
 | 普通 lm-SRC | `--lm-scope shared/per-start`、`--lm-retirement dual/union`；默认 shared + dual。union 要求 aligned 分起点、双向桶图、启用割管理与 lm-SRC；[仅在退割前临时复查](DVRP当前SRC实现说明.md#12-分起点时退割可选用记忆并集复查)。`CONFIG` 看 `lm_scope`、`lm_retirement`，`METRICS` 看 `cut_union_checks`、`cut_union_kept`。 |
+| 混合 R1C | [使用与对照](DVRP混合R1C实现与使用.md)。默认关闭。`--mixed-r1c on` 在 `aligned` 配置启用分起点记忆及混合割，要求 `--cuts lm` 或 `both`。普通割策略不变，混合割使用节点记忆。 |
 | 后向物理扩展 | `--backward-cache off/on`，默认 off。需分起点 lm-SRC、后向共享、时间分界和 `--safe-arcs off`。`CONFIG backward_cache_bytes=8388608` 表示开启，关闭时省略以保持旧配置标识。见[兼容条件、回退和计数](DVRP双向精确定价流程与方法导读.md#31-p0记忆不同只复用物理扩展)。 |
 | 独立根策略 | `--root-cut-rounds`、`--root-cut-updates`、`--root-cut-work`、`--root-lm-quota`、`--root-lm-states`、`--root-repricing-seconds`；只改变可选根策略，不改变普通节点额度 |
 | 可选技术 | `--stabilization on/off`、`--pool-mip on/off`、`--safe-arcs on/off`、`--enumeration on/off`、`--branch-testing off/history/fixed/bkf`、`--lp-reuse off/basis/full`、`--lm-memory node/arc`、`--shrink-memory on/off` |

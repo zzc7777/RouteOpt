@@ -8,6 +8,7 @@
  * segment plans. The carry builder remains available; shrink is a coefficient-
  * preserving rebuild operation. No solver or fixed-vehicle-count assumptions. */
 #include "lm_src_controller.hpp"
+#include "mixed_r1c.hpp"
 #include "rank1_candidates.hpp"
 #include "rank1_arc_memory.hpp"
 #include "rank1_node_memory.hpp"
@@ -51,8 +52,8 @@ bool step(const Cuts::CutDefinition& c,const Memory& rule,unsigned char& residue
 }
 // Resolve the memory once per column, without copying other starts' rules.
 template<class Memory>
-int evaluate(const Cuts::CutDefinition& c,const Memory& rule,std::span<const int> seq,Cuts::SeparationWork* work) {
-    unsigned char residue=0;int value=0,previous=0;
+int evaluate(const Cuts::CutDefinition& c,const Memory& rule,std::span<const int> seq,Cuts::SeparationWork* work,int start=0) {
+    auto residue=static_cast<unsigned char>(c.initialNumerator(start));int value=0,previous=0;
     for(int j:seq){
         if(work)work->check();
         if(step(c,rule,residue,previous,j)) {
@@ -64,7 +65,7 @@ int evaluate(const Cuts::CutDefinition& c,const Memory& rule,std::span<const int
     return value;
 }
 int checkedCoefficient(const Cuts::CutDefinition& c,std::span<const int> seq,Cuts::SeparationWork& work){
-    require(c.byStart.empty(),"expected a projected lm-SRC memory");
+    require(c.byStart.empty() && !c.mixed(),"expected a projected customer-only lm-SRC memory");
     return evaluate(c,c,seq,&work);
 }
 }
@@ -85,20 +86,29 @@ int multiplier(const Cuts::CutDefinition& c,int j) {
 std::vector<int> key(const Cuts::CutDefinition& c) {
     std::vector<int> out{c.denominator};
     for(std::size_t i=0;i<c.customers.size();++i){out.push_back(c.customers[i]);out.push_back(c.multipliers.empty()?1:c.multipliers.at(i));}
+    if(c.mixed()) {
+        out.push_back(0); // Customers are strictly positive. Separate the two ID spaces.
+        for(auto [k,w]:c.vehicleWeights){out.push_back(k);out.push_back(w);}
+    }
     return out;
 }
 void validate(const Cuts::CutDefinition& c,int n) {
     auto canonical=[&](const auto& s){return !s.empty() && s.front()>=1 && s.back()<=n &&
         std::is_sorted(s.begin(),s.end()) && std::adjacent_find(s.begin(),s.end())==s.end();};
-    require(c.family==Cuts::CutFamily::LmSrc && c.customers.size()<=5,"lm Rank-1 default range is at most 5 customer rows");
+    require(c.family==Cuts::CutFamily::LmSrc && c.rowCount()<=5,"lm Rank-1 default range is at most 5 rows");
     require(c.numerator==1 && (c.multipliers.empty() || c.multipliers.size()==c.customers.size()),"invalid lm multiplier vector");
     auto weights=c.multipliers.empty()?std::vector<int>(c.customers.size(),1):c.multipliers;
+    for(auto [start,w]:c.vehicleWeights) {
+        require(start>0 && (c.byStart.empty() || c.byStart.contains(start)), "invalid external vehicle in mixed R1C");
+        weights.push_back(w);
+    }
     std::sort(weights.begin(),weights.end());bool supported=false;
-    for(auto plan:defaultPlans(int(c.customers.size()))){std::sort(plan.multipliers.begin(),plan.multipliers.end());
+    for(auto plan:defaultPlans(int(c.rowCount()))){std::sort(plan.multipliers.begin(),plan.multipliers.end());
         supported|=weights==plan.multipliers && c.denominator==plan.denominator;}
     require(supported && c.rhs==std::accumulate(weights.begin(),weights.end(),0)/c.denominator,"unsupported lm-SRC multipliers/RHS");
     require(canonical(c.customers),"invalid lm-SRC base");
     auto validateRule=[&](const auto& rule) {
+        require(!c.mixed() || rule.memoryMode==Cuts::LmMemoryMode::Node,"mixed R1C requires node memory");
         if(rule.memoryMode==Cuts::LmMemoryMode::Node){
             require(rule.arcMemory.empty() && canonical(rule.memory) &&
                 std::includes(rule.memory.begin(),rule.memory.end(),c.customers.begin(),c.customers.end()),"invalid lm-SRC C/M");
@@ -126,14 +136,14 @@ bool advance(const Cuts::CutDefinition& c,unsigned char& residue,int from,int to
     return step(c,c,residue,from,to);
 }
 int coefficient(const Cuts::CutDefinition& c,std::span<const int> seq) {
-    require(c.byStart.empty(),"lm-SRC coefficient requires a start key");
+    require(c.byStart.empty() && !c.mixed(),"lm-SRC coefficient requires a start key");
     return evaluate(c,c,seq,nullptr);
 }
 int coefficient(const Cuts::CutDefinition& c,std::span<const int> seq,int start) {
-    return c.byStart.empty()?evaluate(c,c,seq,nullptr):evaluate(c,c.byStart.at(start),seq,nullptr);
+    return c.byStart.empty()?evaluate(c,c,seq,nullptr,start):evaluate(c,c.byStart.at(start),seq,nullptr,start);
 }
 int coefficient(const Cuts::CutDefinition& c,std::span<const int> seq,int start,Cuts::SeparationWork& work) {
-    return c.byStart.empty()?evaluate(c,c,seq,&work):evaluate(c,c.byStart.at(start),seq,&work);
+    return c.byStart.empty()?evaluate(c,c,seq,&work,start):evaluate(c,c.byStart.at(start),seq,&work,start);
 }
 long double unionLhs(const Cuts::CutDefinition& cut,std::span<const Cuts::CutColumnView> support,
                      Cuts::SeparationWork& work) {
@@ -152,13 +162,13 @@ long double unionLhs(const Cuts::CutDefinition& cut,std::span<const Cuts::CutCol
         require(cut.byStart.contains(col.startKey) && std::isfinite(col.weight),"invalid lm union column");
         if(col.weight==0)continue;
         int prev=0,coefficient=0;
-        unsigned char residue=0;
+        auto residue=static_cast<unsigned char>(cut.initialNumerator(col.startKey));
         for(int j:col.customers) {
             work.check();
             // A node-only rule carries between remembered endpoints. In a mixed row
             // take the union of these induced edges and explicit arcs, not all
             // edges between arc endpoints. An incoming arc may retain to a base.
-            if(residue && !(nodes.contains(prev) && nodes.contains(j)) && !arcs.contains(edge(prev,j)))
+            if(residue && !((prev==0 || nodes.contains(prev)) && nodes.contains(j)) && !arcs.contains(edge(prev,j)))
                 residue=0;
             if(accumulateVisit(cut,residue,j)){
                 require(coefficient<std::numeric_limits<int>::max(),"lm union coefficient overflow");
@@ -172,7 +182,7 @@ long double unionLhs(const Cuts::CutDefinition& cut,std::span<const Cuts::CutCol
     return lhs;
 }
 bool extendArcMemory(Cuts::CutDefinition& cut,std::span<const Cuts::CutColumnView> support,Cuts::SeparationWork& work) {
-    require(cut.family==Cuts::CutFamily::LmSrc && cut.memoryMode==Cuts::LmMemoryMode::Arc,"expected arc cut");
+    require(!cut.mixed() && cut.family==Cuts::CutFamily::LmSrc && cut.memoryMode==Cuts::LmMemoryMode::Arc,"expected arc cut");
     auto selected=alignedArcMemory(cut,cut.arcMemory,support,work);
     if(!selected || !std::includes(selected->begin(),selected->end(),cut.arcMemory.begin(),cut.arcMemory.end()))
         return false;
@@ -202,6 +212,7 @@ std::vector<int> buildMemory(const std::vector<int>& base,const std::vector<int>
 std::vector<int> buildMemory(const Cuts::CutDefinition& cut,const std::vector<int>& old,
     std::span<const Cuts::CutColumnView> columns,double tolerance,Cuts::SeparationWork& work) {
     require(cut.memoryMode==Cuts::LmMemoryMode::Node,"node-memory builder received arc mode");
+    require(!cut.mixed(),"use Mixed::growMemory for mixed R1C");
     std::set<int> memory(cut.customers.begin(),cut.customers.end());memory.insert(old.begin(),old.end());
     for(const auto& col:columns) {
         work.check();if(col.weight<=tolerance)continue;
@@ -299,7 +310,7 @@ std::vector<int> selectMemory(const Cuts::CutDefinition& cut,const std::vector<i
 std::vector<std::pair<int,int>> buildArcMemory(const Cuts::CutDefinition& cut,
     const std::vector<std::pair<int,int>>& old,std::span<const Cuts::CutColumnView> columns,
     double tolerance,Cuts::SeparationWork& work) {
-    require(cut.memoryMode==Cuts::LmMemoryMode::Arc,"arc-memory builder received node mode");
+    require(!cut.mixed() && cut.memoryMode==Cuts::LmMemoryMode::Arc,"arc-memory builder received node mode");
     std::set<std::pair<int,int>> memory;
     for(const auto& [i,j]:old){work.check();memory.insert(edge(i,j));}
     for(const auto& col:columns){work.check();if(col.weight<=tolerance)continue;
@@ -365,13 +376,13 @@ Cuts::CutDefinition reduceMemory(const Cuts::CutDefinition& cut,
         return result;
     }
     require(cut.memoryMode==Cuts::LmMemoryMode::Node || cut.memoryMode==Cuts::LmMemoryMode::Arc,"invalid lm-SRC memory mode");
-    std::vector<std::pair<std::span<const int>,int>> nonzero;
+    std::vector<std::pair<Cuts::CutColumnView,int>> nonzero;
     for(const auto& col:columns){work.check();require(std::isfinite(col.weight),"nonfinite shrink LP weight");
-        if(col.weight!=0)nonzero.emplace_back(col.customers,checkedCoefficient(cut,col.customers,work));}
+        if(col.weight!=0)nonzero.emplace_back(col,coefficient(cut,col.customers,col.startKey,work));}
     auto selected=cut;
     auto preserves=[&](const auto& trial){
-        for(const auto& [seq,expected]:nonzero){work.check();
-            if(checkedCoefficient(trial,seq,work)!=expected)return false;}
+        for(const auto& [col,expected]:nonzero){work.check();
+            if(coefficient(trial,col.customers,col.startKey,work)!=expected)return false;}
         return true;
     };
     if(cut.memoryMode==Cuts::LmMemoryMode::Node){
@@ -420,9 +431,11 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
         work.check();require(n>=0 && std::isfinite(o.violationTolerance) && o.violationTolerance>0 &&
             std::isfinite(o.supportTolerance) && o.supportTolerance>=0 && o.maxBaseSize>=3 && o.maxBaseSize<=5 &&
             (o.memoryMode==LmMemoryMode::Node || o.memoryMode==LmMemoryMode::Arc),"invalid lm separator options");
+        require(!o.mixedOnly || o.mixedR1c,"mixed-only separation requires mixed R1C");
+        require(!o.mixedCompact || o.mixedOnly,"compact selection requires mixed-only separation");
         if(!o.maxCandidates || !o.maxUpdates)throw SeparationStop{SeparationStatus::SoftLimit};
         const bool aligned=o.routeOptCandidates && n>8 && o.maxBaseSize==5;
-        if(aligned)require(distances && distances->size()>std::size_t(n),"missing Rank-1 customer distances");
+        if(aligned && !o.mixedOnly)require(distances && distances->size()>std::size_t(n),"missing Rank-1 customer distances");
         const bool local=!o.startModes.empty(); // single-start C uses the shared path
         for(const auto& [start,mode]:o.startModes) {
             work.check();
@@ -431,6 +444,7 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
         std::map<std::vector<int>,const CutDefinition*> old;
         for(const auto& c:existing){work.check();if(c.family==CutFamily::LmSrc){
             validate(c,n);
+            require(!o.mixedOnly || c.mixed(),"customer-only row in mixed-only history");
             require(c.byStart.size()==o.startModes.size(),"lm-SRC start scope changed");
             for(const auto& [start,rule]:c.byStart){work.check();require(o.startModes.contains(start),"unknown lm-SRC memory start");}
             require(old.emplace(key(c),&c).second,"duplicate lm weighted base");
@@ -476,13 +490,14 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
             const auto& col=columns[column];
             work.check();require(std::isfinite(col.weight) && col.weight>=-1e-6,"invalid lm LP weight");
             require(!local || o.startModes.contains(col.startKey),"unknown lm-SRC column start");
+            require(!o.mixedR1c || local || !col.startKey,"missing mixed R1C start modes");
             if(col.weight==0)++result.statistics.zeroColumns;
             else {nonzero.push_back(col);++result.statistics.nonzeroColumns;}
             // RouteOpt updateInfo drops nearly integral columns for ARC discovery
             // only. Never project lambda in the final limited-memory calculation.
-            const bool search=searchColumn(col);
+            const bool search=!o.mixedOnly && searchColumn(col);
             if(aligned)inSearch[column]=search;
-            if(aligned && col.weight>o.supportTolerance && !col.customers.empty())support.push_back(col);
+            if(aligned && !o.mixedOnly && col.weight>o.supportTolerance && !col.customers.empty())support.push_back(col);
             int previous=0;for(int i:col.customers){work.check();++result.statistics.inputVisits;
                 require(i>=1 && i<=n,"non-customer in lm input");
                 if(col.weight!=0) {
@@ -499,7 +514,7 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
         // own mode; candidate generation and ranking still use ONE LP.
         struct LocalSupport {std::vector<CutColumnView> node,arc;};
         std::map<int,LocalSupport> grouped;
-        if(local) {
+        if(local && !o.mixedOnly) {
             for(const auto& [start,mode]:o.startModes)grouped.try_emplace(start);
             for(const auto& col:memoryColumns) {
                 work.check();if(col.weight<=o.supportTolerance || col.customers.empty())continue;
@@ -514,6 +529,13 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
             memorySize(a.definition)!=memorySize(b.definition)?memorySize(a.definition)<memorySize(b.definition):
             a.definition.customers!=b.definition.customers?a.definition.customers<b.definition.customers:key(a.definition)<key(b.definition);};
         std::vector<LmSrcCandidate> pool;
+        // Local to this LP only. Equal projections can have different coefficients
+        // on future columns, so never use these signatures as cut identities.
+        const bool batchSelection=aligned || o.mixedCompact;
+        std::vector<std::vector<int>> projections;
+        // Number of (start, remembered customer) pairs, including base nodes.
+        // This breaks exact violation ties and does not alter the LP test.
+        std::vector<std::size_t> memoryCosts;
         // rank1_cuts_selector.cpp ranks full coefficients on the filtered,
         // sorted solution, not the signed violation of the actual lm row.
         // That violation remains the admission test and the reported value.
@@ -525,19 +547,30 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
         auto publish=[&]() {
             Elapsed timing{result.statistics.selectionSeconds};
             ++result.statistics.selections;
-            if(aligned) {
-                std::sort(order.begin(),order.end(),[&](const auto& a,const auto& b){work.check();return a.first>b.first;});
+            if(batchSelection) {
+                std::sort(order.begin(),order.end(),[&](const auto& a,const auto& b){
+                    work.check();
+                    if(!o.mixedCompact || a.first!=b.first)return a.first>b.first;
+                    if(memoryCosts[a.second]!=memoryCosts[b.second])return memoryCosts[a.second]<memoryCosts[b.second];
+                    const auto qa=pool[a.second].definition.denominator,qb=pool[b.second].definition.denominator;
+                    return qa!=qb?qa<qb:a.second<b.second;
+                });
                 if(order.size()>o.maxCandidates)order.resize(o.maxCandidates);
             }
+            std::set<std::vector<int>> selectedProjections;
             std::vector<LmSrcCandidate> chosen;std::size_t active=old.size();
+            std::size_t mixedTaken=0;
             std::vector<bool> selected(pool.size(),false);
             auto vertexStates=oldVertexStates;
             auto take=[&](int family,std::size_t quota){std::size_t taken=0;
-                const auto count=aligned?order.size():pool.size();
+                const auto count=batchSelection?order.size():pool.size();
                 for(std::size_t rank=0;rank<count && taken<quota && chosen.size()<o.maxUpdates;++rank){work.check();
-                    const auto i=aligned?order[rank].second:rank;
-                    const auto& c=pool[i];if(selected[i] || (family>=0 && int(c.definition.customers.size()>3)!=family))continue;
+                    if(o.mixedCompact && mixedTaken>=o.mixedMaxUpdates)break;
+                    const auto i=batchSelection?order[rank].second:rank;
+                    const auto& c=pool[i];if(selected[i] || (family>=0 && int(c.definition.rowCount()>3)!=family))continue;
+                    if(c.definition.mixed() && mixedTaken>=o.mixedMaxUpdates)continue;
                     if(!c.definition.id && active>=o.maxActiveCuts){++result.statistics.activeQuotaRejected;continue;}
+                    if(o.mixedCompact && selectedProjections.contains(projections[i]))continue;
                     if(o.maxStatesPerCustomer) {
                         const auto vertices=stateVertices(c.definition);
                         std::vector<std::size_t> before;
@@ -548,7 +581,10 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
                         if(!fits){++result.statistics.stateQuotaRejected;continue;}
                         for(auto j:vertices){work.check();if(!std::binary_search(before.begin(),before.end(),j))++vertexStates[j];}
                     }
+                    // Reserve the projection only after the state quota admits this row.
+                    if(o.mixedCompact)selectedProjections.insert(projections[i]);
                     if(!c.definition.id)++active;
+                    if(c.definition.mixed())++mixedTaken;
                     chosen.push_back(c);selected[i]=true;++taken;
                 }};
             if(balanced) {
@@ -566,7 +602,15 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
         auto checkpoint=[&](LmSrcCandidate candidate) {
             // The aligned search already limits each family BEFORE memory construction.
             // Publish the first safe checkpoint, then select the batch once at the end.
-            if(aligned) {
+            if(batchSelection) {
+                if(candidate.definition.mixed()) {
+                    // Mixed discovery and memory use the full LP, including
+                    // near-integral columns ignored by ordinary arc discovery.
+                    order.emplace_back(candidate.violation,pool.size());
+                    pool.push_back(std::move(candidate));
+                    if(pool.size()==1)publish();
+                    return;
+                }
                 const auto& cut=candidate.definition;
                 for(int j:cut.customers)weights[j]=multiplier(cut,j);
                 double score=0.;
@@ -591,11 +635,11 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
             if(pool.size()>o.maxCandidates) {
                 std::size_t erase=pool.size()-1;
                 if(balanced) {
-                    std::size_t small=0;for(const auto& c:pool){work.check();small+=c.definition.customers.size()<=3;}
+                    std::size_t small=0;for(const auto& c:pool){work.check();small+=c.definition.rowCount()<=3;}
                     const auto smallQuota=o.smallFamilyUpdates?std::min(o.smallFamilyUpdates,o.maxCandidates):o.maxCandidates/2+o.maxCandidates%2;
                     const auto highQuota=o.maxCandidates-smallQuota;
                     for(std::size_t i=pool.size();i-->0;){work.check();
-                        if(pool[i].definition.customers.size()<=3 ? small>smallQuota : pool.size()-small>highQuota){erase=i;break;}}
+                        if(pool[i].definition.rowCount()<=3 ? small>smallQuota : pool.size()-small>highQuota){erase=i;break;}}
                 }
                 pool.erase(pool.begin()+erase);
             }
@@ -627,11 +671,12 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
             for(auto j:touched) {
                 work.check();
                 if(!aligned || !shortlist || inSearch[j])
-                    full+=static_cast<long double>(columns[j].weight)*(visits[j]/cut.denominator);
+                    full+=static_cast<long double>(columns[j].weight)*
+                        ((static_cast<long long>(visits[j])+cut.initialNumerator(columns[j].startKey))/cut.denominator);
                 visits[j]=0;
             }
             const int rhs=cut.rhs;
-            if(!aligned && o.maxBaseSize>3 && base.size()==3){seeds.emplace(double(full-rhs),base);if(seeds.size()>o.maxCandidates)seeds.erase(seeds.begin());}
+            if(!cut.mixed() && !aligned && o.maxBaseSize>3 && base.size()==3){seeds.emplace(double(full-rhs),base);if(seeds.size()>o.maxCandidates)seeds.erase(seeds.begin());}
             if(full-rhs<=o.violationTolerance)return;
             if(aligned && shortlist) {
                 small[base.size()].push_back({std::move(cut),double(full-rhs)});
@@ -642,7 +687,11 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
             {
                 Elapsed timing{result.statistics.memorySeconds};
                 ++result.statistics.memoryCalls;
-                if(!local) {
+                if(cut.mixed()) {
+                    if(!Mixed::growMemory(cut,nonzero,o,work)) {
+                        ++result.statistics.rejected;++result.statistics.memoryRejected;return;
+                    }
+                } else if(!local) {
                     // Existing rows arrive as copies of the original definition.
                     if(!prior)cut.memoryMode=o.memoryMode;
                     if(!growMemory(n,cut,memoryColumns,aligned,o,work)){
@@ -679,101 +728,125 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
                 }
             }
             long double lhs=0;
+            std::vector<int> projection;
+            if(o.mixedCompact){projection.reserve(nonzero.size()+1);projection.push_back(rhs);}
             {
                 Elapsed timing{result.statistics.verificationSeconds};
                 for(const auto& col:nonzero) {
                     work.check();
                     const int count=coefficient(cut,col.customers,col.startKey,work);
+                    if(cut.mixed())require(count==Mixed::fullCoefficient(cut,col.customers,col.startKey),
+                        "mixed R1C memory lost a nonzero column coefficient");
+                    if(o.mixedCompact)projection.push_back(count);
                     lhs+=static_cast<long double>(col.weight)*count;
                 }
             }
             const double violation=static_cast<double>(lhs-rhs);
             require(std::isfinite(violation),"nonfinite lm violation");
             if(violation<=o.violationTolerance){++result.statistics.rejected;return;}
+            if(o.mixedCompact) {
+                projections.push_back(std::move(projection));
+                memoryCosts.push_back(memorySize(cut));
+            }
             checkpoint({std::move(cut),violation});
         };
         // Always revisit active bases: their memory may need strengthening even
         // if the current support graph no longer proposes that triple.
         for(const auto& [identity,c]:old)consider(*c);
-        for(int i=1;i<=n;++i) {work.check();auto c=unit({i});if(!old.contains(key(c)))consider(std::move(c),true);}
-        for(int i=1;i<=n;++i)for(int j=i+1;j<=n;++j) {
-            work.check();
-            auto triple=[&](int k){work.check();auto c=unit({i,j,k});if(!old.contains(key(c)))consider(std::move(c),true);};
-            if(n<=5){for(int k=j+1;k<=n;++k)triple(k);continue;}
-            // The original >=2-edge test, without visiting every disconnected triple:
-            // if i-j exists, k is in the union; otherwise k is in the intersection.
-            auto a=neighbors[i].upper_bound(j),b=neighbors[j].upper_bound(j);
-            const auto ae=neighbors[i].end(),be=neighbors[j].end();
-            if(neighbors[i].contains(j)) {
-                while(a!=ae || b!=be){work.check();int k;
-                    if(b==be || (a!=ae && *a<*b))k=*a++;
-                    else if(a==ae || *b<*a)k=*b++;
-                    else {k=*a++;++b;}triple(k);}
-            } else {
-                while(a!=ae && b!=be){work.check();
-                    if(*a<*b)++a;else if(*b<*a)++b;else {const int k=*a++;++b;triple(k);}}
+        if(o.mixedR1c && local && o.mixedMaxUpdates && old.size()<o.maxActiveCuts) {
+            std::vector<LmSrcCandidate> mixed;
+            {
+                Elapsed timing{result.statistics.mixedSearchSeconds};
+                mixed=Mixed::discover(n,nonzero,o,work,result.statistics);
+            }
+            // Each template and composition emits at most one row per customer
+            // base. Revisit old rows above even if their seed has disappeared.
+            for(const auto& candidate:mixed) {
+                work.check();
+                if(!old.contains(key(candidate.definition)))consider(candidate.definition);
             }
         }
-        if(aligned && old.size()<o.maxActiveCuts) {
-            // generateR1C1/3 and getHighDimCuts each have their own shortlist.
-            // A plan is a weighted row; customer set alone is not its identity.
-            std::set<std::vector<int>> proposed;
-            for(auto& group:small) {
-                if(group.empty())continue;
-                const std::size_t limit=group.front().definition.customers.size()==1?100:150;
-                std::sort(group.begin(),group.end(),[&](const auto& a,const auto& b){work.check();return a.violation>b.violation;});
-                if(group.size()>limit)group.resize(limit);
-                for(auto& entry:group) {
-                    proposed.insert(key(entry.definition));
-                    consider(std::move(entry.definition));
-                }
-            }
-            std::vector<LmSrcCandidate> winners;
-            {
-                Elapsed timing{result.statistics.highSeconds};
-                winners=generateHighDimensional(n,support,*distances,o,work,result.statistics);
-            }
-            std::array<std::size_t,6> kept{};
-            for(auto& winner:winners) {
+        if(!o.mixedOnly) {
+            for(int i=1;i<=n;++i) {work.check();auto c=unit({i});if(!old.contains(key(c)))consider(std::move(c),true);}
+            for(int i=1;i<=n;++i)for(int j=i+1;j<=n;++j) {
                 work.check();
-                auto& count=kept.at(winner.definition.customers.size());
-                if(count>=100)continue;
-                auto identity=key(winner.definition);
-                if(old.contains(identity) || !proposed.insert(std::move(identity)).second)continue;
-                ++count;
-                consider(std::move(winner.definition));
-            }
-        } else if(o.maxBaseSize>3 && n>=4 && old.size()<o.maxActiveCuts) {
-            std::set<std::vector<int>> searched;
-            auto high=[&](const std::vector<int>& base) {
-                work.check();if(!searched.insert(base).second)return;
-                for(auto plan:defaultPlans(int(base.size()))) {
-                    std::sort(plan.multipliers.begin(),plan.multipliers.end());
-                    do {work.check();CutDefinition c;c.family=CutFamily::LmSrc;c.customers=base;
-                        c.multipliers=plan.multipliers;c.denominator=plan.denominator;
-                        c.rhs=std::accumulate(c.multipliers.begin(),c.multipliers.end(),0)/c.denominator;
-                        if(!old.contains(key(c)))consider(std::move(c));
-                    }while(std::next_permutation(plan.multipliers.begin(),plan.multipliers.end()));
+                auto triple=[&](int k){work.check();auto c=unit({i,j,k});if(!old.contains(key(c)))consider(std::move(c),true);};
+                if(n<=5){for(int k=j+1;k<=n;++k)triple(k);continue;}
+                // The original >=2-edge test, without visiting every disconnected triple:
+                // if i-j exists, k is in the union; otherwise k is in the intersection.
+                auto a=neighbors[i].upper_bound(j),b=neighbors[j].upper_bound(j);
+                const auto ae=neighbors[i].end(),be=neighbors[j].end();
+                if(neighbors[i].contains(j)) {
+                    while(a!=ae || b!=be){work.check();int k;
+                        if(b==be || (a!=ae && *a<*b))k=*a++;
+                        else if(a==ae || *b<*a)k=*b++;
+                        else {k=*a++;++b;}triple(k);}
+                } else {
+                    while(a!=ae && b!=be){work.check();
+                        if(*a<*b)++a;else if(*b<*a)++b;else {const int k=*a++;++b;triple(k);}}
                 }
-            };
-            if(n<=8) {
-                // Exhaustive small-domain separation is a testable reference for the heuristic.
-                for(int a=1;a<=n;++a)for(int b=a+1;b<=n;++b)for(int c=b+1;c<=n;++c)for(int d=c+1;d<=n;++d){
-                    high({a,b,c,d});if(o.maxBaseSize>=5)for(int e=d+1;e<=n;++e)high({a,b,c,d,e});}
-            } else {
-                // Grow promising three-row support seeds. Evaluate all multiplier assignments,
-                // not just one uniform multiplier or one arbitrary customer ordering.
-                for(auto seed=seeds.rbegin();seed!=seeds.rend();++seed) {
-                    std::set<int> extension;for(int j:seed->second)for(int k:neighbors[j]){work.check();if(!contains(seed->second,k))extension.insert(k);}
-                    for(int j:extension) {auto four=seed->second;four.push_back(j);std::sort(four.begin(),four.end());high(four);
-                        if(o.maxBaseSize<5)continue;
-                        auto more=extension;for(int k:neighbors[j]){work.check();more.insert(k);}
-                        for(int k:more)if(!contains(four,k)){auto five=four;five.push_back(k);std::sort(five.begin(),five.end());high(five);}
+            }
+            if(aligned && old.size()<o.maxActiveCuts) {
+                // generateR1C1/3 and getHighDimCuts each have their own shortlist.
+                // A plan is a weighted row; customer set alone is not its identity.
+                std::set<std::vector<int>> proposed;
+                for(auto& group:small) {
+                    if(group.empty())continue;
+                    const std::size_t limit=group.front().definition.customers.size()==1?100:150;
+                    std::sort(group.begin(),group.end(),[&](const auto& a,const auto& b){work.check();return a.violation>b.violation;});
+                    if(group.size()>limit)group.resize(limit);
+                    for(auto& entry:group) {
+                        proposed.insert(key(entry.definition));
+                        consider(std::move(entry.definition));
+                    }
+                }
+                std::vector<LmSrcCandidate> winners;
+                {
+                    Elapsed timing{result.statistics.highSeconds};
+                    winners=generateHighDimensional(n,support,*distances,o,work,result.statistics);
+                }
+                std::array<std::size_t,6> kept{};
+                for(auto& winner:winners) {
+                    work.check();
+                    auto& count=kept.at(winner.definition.customers.size());
+                    if(count>=100)continue;
+                    auto identity=key(winner.definition);
+                    if(old.contains(identity) || !proposed.insert(std::move(identity)).second)continue;
+                    ++count;
+                    consider(std::move(winner.definition));
+                }
+            } else if(o.maxBaseSize>3 && n>=4 && old.size()<o.maxActiveCuts) {
+                std::set<std::vector<int>> searched;
+                auto high=[&](const std::vector<int>& base) {
+                    work.check();if(!searched.insert(base).second)return;
+                    for(auto plan:defaultPlans(int(base.size()))) {
+                        std::sort(plan.multipliers.begin(),plan.multipliers.end());
+                        do {work.check();CutDefinition c;c.family=CutFamily::LmSrc;c.customers=base;
+                            c.multipliers=plan.multipliers;c.denominator=plan.denominator;
+                            c.rhs=std::accumulate(c.multipliers.begin(),c.multipliers.end(),0)/c.denominator;
+                            if(!old.contains(key(c)))consider(std::move(c));
+                        }while(std::next_permutation(plan.multipliers.begin(),plan.multipliers.end()));
+                    }
+                };
+                if(n<=8) {
+                    // Exhaustive small-domain separation is a testable reference for the heuristic.
+                    for(int a=1;a<=n;++a)for(int b=a+1;b<=n;++b)for(int c=b+1;c<=n;++c)for(int d=c+1;d<=n;++d){
+                        high({a,b,c,d});if(o.maxBaseSize>=5)for(int e=d+1;e<=n;++e)high({a,b,c,d,e});}
+                } else {
+                    // Grow promising three-row support seeds. Evaluate all multiplier assignments,
+                    // not just one uniform multiplier or one arbitrary customer ordering.
+                    for(auto seed=seeds.rbegin();seed!=seeds.rend();++seed) {
+                        std::set<int> extension;for(int j:seed->second)for(int k:neighbors[j]){work.check();if(!contains(seed->second,k))extension.insert(k);}
+                        for(int j:extension) {auto four=seed->second;four.push_back(j);std::sort(four.begin(),four.end());high(four);
+                            if(o.maxBaseSize<5)continue;
+                            auto more=extension;for(int k:neighbors[j]){work.check();more.insert(k);}
+                            for(int k:more)if(!contains(four,k)){auto five=four;five.push_back(k);std::sort(five.begin(),five.end());high(five);}
+                        }
                     }
                 }
             }
         }
-        if(aligned && pool.size()>1)publish();
+        if(batchSelection && pool.size()>1)publish();
         work.check();result.status=SeparationStatus::Complete;
         result.message="lm-SRC heuristic complete; not a proof of no other violated cuts";
     }catch(const SeparationStop& e){result.status=e.status;
@@ -784,6 +857,7 @@ Cuts::LmSrcSeparationResult separate(int n,std::span<const Cuts::CutColumnView> 
      catch(const std::exception& e){result.status=SeparationStatus::Error;result.message=e.what();}
     if(!usableLmBatch(result.status))result.candidates.clear();
     result.statistics.work=work.used;result.statistics.accepted=result.candidates.size();
+    for(const auto& c:result.candidates)if(c.definition.mixed())++result.statistics.mixedAccepted;
     result.statistics.seconds=std::chrono::duration<double>(std::chrono::steady_clock::now()-began).count();return result;
 }
 }

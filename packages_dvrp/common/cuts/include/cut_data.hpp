@@ -32,12 +32,20 @@ struct CutDefinition {
     // Empty = original shared representation. Otherwise every stage start has
     // its own transition, with the SAME global base, multipliers, RHS and ID.
     std::map<int,LmMemory> byStart;
+    // Global row data. Keys are stable external start IDs, independent of memory.
+    std::map<int,int> vehicleWeights;
+    bool mixed() const { return !vehicleWeights.empty(); }
+    std::size_t rowCount() const { return customers.size()+vehicleWeights.size(); }
+    int initialNumerator(int startKey) const {
+        const auto it=vehicleWeights.find(startKey);
+        return it==vehicleWeights.end()?0:it->second;
+    }
     LmMemory asMemory() const { return {memoryMode,memory,arcMemory}; }
     CutDefinition forStart(int startKey) const {
         if(byStart.empty())return *this;
         const auto& m=byStart.at(startKey);
         return {id,family,customers,rhs,m.memory,numerator,denominator,multipliers,
-                m.memoryMode,m.arcMemory,requiredForFeasibility,{}};
+                m.memoryMode,m.arcMemory,requiredForFeasibility,{},vehicleWeights};
     }
 };
 struct CutColumnView { std::span<const int> customers; double weight{}; int startKey{}; };
@@ -86,6 +94,8 @@ struct SeparationStatistics {
     std::size_t highSeeds{}, highEvaluations{}, highPermutations{}, highMoves{}, memoryCalls{}, selections{};
     double highSeconds{}, memorySeconds{}, selectionSeconds{}, verificationSeconds{};
     double seconds{};
+    std::size_t mixedSeeds{}, mixedEvaluations{}, mixedViolated{}, mixedAccepted{};
+    double mixedSearchSeconds{};
 };
 struct RccSeparationResult {
     SeparationStatus status{SeparationStatus::Error};
@@ -100,6 +110,7 @@ struct LmSrcSpec {
     LmMemoryMode memoryMode{LmMemoryMode::Node};
     std::vector<std::pair<int,int>> arcMemory; // Original-ID endpoints; canonicalized at the API boundary.
     std::map<int,LmMemory> byStart; // Same original-ID convention.
+    std::map<int,int> vehicleWeights; // Start IDs, never remapped as customers.
 };
 struct LmSrcSeparationOptions {
     std::size_t maxCandidates{256}, maxUpdates{8}, maxActiveCuts{16}, maxMemory{32};
@@ -117,6 +128,10 @@ struct LmSrcSeparationOptions {
     bool routeOptCandidates{}; // Aligned large-stage search; requires the stage's customer distances.
     bool perStart{}; // Opt-in. A single start still uses the shared representation.
     std::map<int,LmMemoryMode> startModes; // Populated by the stage controller, not a second user option.
+    bool mixedR1c{}; // Additional weighted customer + external vehicle rows.
+    std::size_t mixedPairsPerStart{8}, mixedBeamWidth{32}, mixedMaxUpdates{8};
+    bool mixedOnly{}; // Require a nonempty vehicle multiplier support on every separated Rank-1 row.
+    bool mixedCompact{}; // Opt-in, batch-local selection for the pure mixed experiment.
 };
 struct LmSrcCandidate { CutDefinition definition; double violation{}; };
 struct LmSrcSeparationResult {

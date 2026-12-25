@@ -53,6 +53,29 @@ void runLog(std::ostream* log, const BpOptions& o) {
     writeSolverRunLog(out,o);
     emit(log,out);
 }
+// Apply the simulation policy to a fresh stage. No cuts or profile mutations
+// cross disclosure events. A mixed row cannot exist without a vehicle row.
+BpOptions stageOptions(const BpOptions& defaults,const StageProblem& stage,bool initialLm,std::ostream* log) {
+    auto current=defaults;
+    auto& cuts=current.nodeCg.cuts;
+    if(initialLm && stage.currentTime==0) {
+        cuts.mode=CutMode::LmSrc;
+        cuts.lm.mixedCompact=cuts.lm.mixedOnly=cuts.lm.mixedR1c=false;
+    } else if(cuts.lm.mixedOnly && stage.externalStarts.empty()) {
+        cuts.mode=CutMode::Off;
+        cuts.lm.mixedCompact=cuts.lm.mixedOnly=cuts.lm.mixedR1c=false;
+        cuts.management.recheckLmUnion=false;
+        current.nodeCg.pricing.backwardCacheBytes=0;
+    }
+    if(log) {
+        const char* policy=cuts.mode==CutMode::Off?"off":cuts.lm.mixedOnly?"mixed_only":
+                           cuts.lm.mixedR1c?"combined":"lm";
+        auto out=textStream();
+        out<<"STAGE_CUTS stage="<<stage.stageId<<" policy="<<policy<<" options_id="<<solverOptionsId(current)<<'\n';
+        emit(log,out);
+    }
+    return current;
+}
 void stageLog(std::ostream* log, const StageProblem& s, std::optional<double> next) {
     auto out = textStream(); std::vector<int> customers;
     for (const auto& c : s.customers) customers.push_back(c.id);
@@ -235,12 +258,12 @@ int simulationExitCode(const SimulationResult& r) {
                          || *r.stoppedByBp==BpStatus::IterationLimit)) return 5;
     return 1;
 }
-SimulationResult DVRP_SimulationController::run(DynamicController dynamic, const BpOptions& options, std::ostream* log) const {
+SimulationResult DVRP_SimulationController::run(DynamicController dynamic, const BpOptions& options, std::ostream* log,bool initialLm) const {
     return SimulationDetail::runWithSolver(std::move(dynamic),options,
-        [](const StageProblem& s,const BpOptions& o) { return DVRP_BpController{}.solve(s,o); },log);
+        [](const StageProblem& s,const BpOptions& o) { return DVRP_BpController{}.solve(s,o); },log,initialLm);
 }
 SimulationResult SimulationDetail::runWithSolver(DynamicController dynamic, const BpOptions& options,
-                                                 const StageSolver& solve, std::ostream* log) {
+                                                 const StageSolver& solve, std::ostream* log,bool initialLm) {
     const auto began = Clock::now(); SimulationResult result;
     const BpOptions fixedOptions = options; // No cross-stage options mutation.
     std::optional<StageProblem> stage;
@@ -255,7 +278,9 @@ SimulationResult SimulationDetail::runWithSolver(DynamicController dynamic, cons
         for (;;) {
             stage = dynamic.buildStageProblem(); const auto next = dynamic.nextEventTime();
             stageLog(log,*stage,next);
-            bp = solve(*stage,fixedOptions);
+            if(initialLm || fixedOptions.nodeCg.cuts.lm.mixedOnly)
+                bp = solve(*stage,stageOptions(fixedOptions,*stage,initialLm,log));
+            else bp = solve(*stage,fixedOptions);
             result.solves.push_back(summarize(*bp));
             require(bp->stageId==stage->stageId && bp->strategy==fixedOptions.strategy
                     && bp->backend==fixedOptions.nodeCg.pricing.backend && bp->direction==fixedOptions.nodeCg.pricing.direction,"BP result identity mismatch");

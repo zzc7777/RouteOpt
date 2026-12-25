@@ -37,6 +37,7 @@ inline double costRc(const EnumeratedRoute& r,const RmpDuals& d,const Sets& sets
 // A second formulation: split at non-memory customers, then floor each block.
 // No production cutCoefficient/advance/buildMemory or local ID map is called here.
 inline int oracleCut(const StageRoute& r,const CutState& state,const RouteOpt::Cuts::CutDefinition& c) {
+    if(!c.byStart.empty())return oracleCut(r,state,c.forStart(r.startKey));
     std::set<int> base,memory;
     for(int i:c.customers)base.insert(state.data->stage.customers.at(i-1).id);
     for(int i:c.memory)memory.insert(state.data->stage.customers.at(i-1).id);
@@ -45,6 +46,7 @@ inline int oracleCut(const StageRoute& r,const CutState& state,const RouteOpt::C
     for(std::size_t j=0;j<c.customers.size();++j)
         weights[state.data->stage.customers.at(c.customers[j]-1).id]=c.multipliers.empty()?1:c.multipliers.at(j);
     int segment=0,total=0;
+    if(auto vehicle=c.vehicleWeights.find(r.startKey);vehicle!=c.vehicleWeights.end())segment=vehicle->second;
     if(c.memoryMode==RouteOpt::Cuts::LmMemoryMode::Arc) {
         std::set<std::pair<int,int>> edges;
         for(auto [a,b]:c.arcMemory){a=state.data->stage.customers.at(a-1).id;b=state.data->stage.customers.at(b-1).id;

@@ -35,13 +35,16 @@ set(DVRP_BP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/branch_and_price")
 set(DVRP_POOL_MIP_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/heuristics/src/pool_mip.cpp")
 set(DVRP_BBT_INCLUDE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/../../branching/bbt/include")
 
+set(DVRP_RANK1_SOURCES
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../rank1_cuts/src/lm_src_controller.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/../../rank1_cuts/src/mixed_r1c.cpp")
 set(DVRP_BRANCHING_SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/branching/src/branching.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/branching/src/branch_testing.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/stage/src/integer_witness.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/ng/src/ng_route.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/src/cuts/src/cut_controller.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/../../rounded_cap_cuts/src/rcc_controller.cpp"
-    "${CMAKE_CURRENT_SOURCE_DIR}/../../rank1_cuts/src/lm_src_controller.cpp")
+    ${DVRP_RANK1_SOURCES})
 include_directories("${CMAKE_CURRENT_SOURCE_DIR}/src/ng/include")
 include_directories("${CMAKE_CURRENT_SOURCE_DIR}/src/branching/include")
 
@@ -157,11 +160,11 @@ if (DVRP_BUILD_PRICING_TESTS)
     add_executable(dvrp_cut_coefficients_test test/cuts/cut_coefficients_test.cpp
         ${DVRP_BRANCHING_SOURCE} ${DVRP_DYNAMIC_SOURCE})
     add_executable(dvrp_lm_src_test test/cuts/lm_src_test.cpp
-        "${CMAKE_CURRENT_SOURCE_DIR}/../../rank1_cuts/src/lm_src_controller.cpp")
+    ${DVRP_RANK1_SOURCES})
     add_executable(dvrp_rank1_default_test test/cuts/rank1_default_test.cpp
-        "${CMAKE_CURRENT_SOURCE_DIR}/../../rank1_cuts/src/lm_src_controller.cpp")
+    ${DVRP_RANK1_SOURCES})
     add_executable(dvrp_arc_memory_test test/cuts/arc_memory_test.cpp
-        "${CMAKE_CURRENT_SOURCE_DIR}/../../rank1_cuts/src/lm_src_controller.cpp")
+    ${DVRP_RANK1_SOURCES})
     foreach(case automaton construction shrink limits separation)
         add_test(NAME dvrp_arc_memory_${case} COMMAND dvrp_arc_memory_test ${case})
         set_tests_properties(dvrp_arc_memory_${case} PROPERTIES TIMEOUT 1200)
@@ -486,6 +489,30 @@ if (DVRP_BUILD_SOLVER OR DVRP_BUILD_SIMULATION_TESTS OR DVRP_BUILD_REFERENCE_SOL
         get_target_property(_bp_sources dvrp_bp_solver_test SOURCES)
         list(REMOVE_ITEM _bp_sources test/branch_and_price/bp_solver_test.cpp)
         get_target_property(_bp_includes dvrp_bp_solver_test INCLUDE_DIRECTORIES)
+        add_executable(dvrp_mixed_r1c_test test/cuts/mixed_r1c_test.cpp ${_bp_sources})
+        target_include_directories(dvrp_mixed_r1c_test PRIVATE ${_bp_includes})
+        configure_dvrp_solver_test(dvrp_mixed_r1c_test)
+        foreach(case coefficients memory pricing separation expansion matching matrix enumeration bpc)
+            add_test(NAME dvrp_mixed_r1c_${case} COMMAND dvrp_mixed_r1c_test ${case})
+            set_tests_properties(dvrp_mixed_r1c_${case} PROPERTIES TIMEOUT 60)
+        endforeach()
+        if(TARGET dvrp_solve)
+            add_test(NAME dvrp_mixed_r1c_cli COMMAND dvrp_solve
+                "${CMAKE_CURRENT_SOURCE_DIR}/test/cuts/mixed_r1c_triangle.txt"
+                --profile aligned --resource-mode full --cuts lm --mixed-r1c on --enumeration off --stage-seconds 10)
+            add_test(NAME dvrp_mixed_r1c_cli_window COMMAND dvrp_solve
+                "${CMAKE_CURRENT_SOURCE_DIR}/test/cuts/mixed_r1c_window.txt"
+                --profile aligned --resource-mode single --cuts both --mixed-r1c on --stage-seconds 10)
+            set_tests_properties(dvrp_mixed_r1c_cli dvrp_mixed_r1c_cli_window PROPERTIES TIMEOUT 30
+                PASS_REGULAR_EXPRESSION "priced_mixed_r1c=1.+SUMMARY status=Completed complete=true.+actual_distance=40 "
+                FAIL_REGULAR_EXPRESSION "complete=false")
+            add_test(NAME dvrp_mixed_r1c_cli_only COMMAND dvrp_solve
+                "${CMAKE_CURRENT_SOURCE_DIR}/test/cuts/mixed_r1c_window.txt"
+                --profile aligned --resource-mode full --initial-cuts lm --cuts lm --mixed-r1c only --stage-seconds 10)
+            set_tests_properties(dvrp_mixed_r1c_cli_only PROPERTIES TIMEOUT 30
+                PASS_REGULAR_EXPRESSION "STAGE_CUTS stage=0 policy=lm .+STAGE_CUTS stage=1 policy=mixed_only .+priced_mixed_r1c=1.+SUMMARY status=Completed complete=true"
+                FAIL_REGULAR_EXPRESSION "complete=false")
+        endif()
         add_executable(dvrp_node_enumeration_test test/branch_and_price/node_enumeration_test.cpp ${_bp_sources})
         target_include_directories(dvrp_node_enumeration_test PRIVATE ${_bp_includes})
         configure_dvrp_solver_test(dvrp_node_enumeration_test)

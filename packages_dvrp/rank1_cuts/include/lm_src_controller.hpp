@@ -14,7 +14,7 @@ bool advance(const Cuts::CutDefinition&,unsigned char& residue,int customer);
 // base weight, including on C->C. The 3-argument overload is Node-only.
 bool advance(const Cuts::CutDefinition&,unsigned char& residue,int from,int to);
 int coefficient(const Cuts::CutDefinition&,std::span<const int> sequence);
-// Project the memory rule by stable start identity. Shared cuts ignore the key.
+// Project by stable start identity. A mixed row also needs the vehicle numerator.
 int coefficient(const Cuts::CutDefinition&,std::span<const int> sequence,int startKey);
 int coefficient(const Cuts::CutDefinition&,std::span<const int> sequence,int startKey,Cuts::SeparationWork&);
 // Retirement diagnostic only. Never install this union in the RMP or in pricing.

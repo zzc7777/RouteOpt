@@ -66,6 +66,7 @@ bool allowed(std::string_view key) {
         "cut-rounds","cut-work","cut-updates","lm-quota","cut-management","cut-schedule","domain-updates",
         "stabilization","softbox","resource-mode","column-lifecycle","pool-mip","safe-arcs","branch-testing","lp-reuse","enumeration","ng-adaptive","bidirectional-heuristics",
         "lm-scope","lm-retirement","lm-memory","shrink-memory","early-supply","early-batch","heuristic-pricing","heuristic-restart",
+        "initial-cuts","mixed-r1c","mixed-pairs","mixed-width","mixed-updates","mixed-selection",
         "inherit-routes","cache-buckets","share-backward","backward-cache","join-bounds","visit-dominance","split-resource","node-seconds","lp-seconds","pricing-seconds","search-cutoff","root-cuts",
         "root-cut-rounds","root-cut-updates","root-cut-work","root-lm-quota","root-lm-states","root-repricing-seconds"};
     return std::find(std::begin(keys),std::end(keys),key)!=std::end(keys);
@@ -257,6 +258,20 @@ void applySolverOption(SolverProfile& profile,std::string_view key,std::string_v
         else if(value=="arc")cg.cuts.lm.memoryMode=Cuts::LmMemoryMode::Arc;
         else invalid(key,"must be node or arc");
     } else if(key=="shrink-memory")cg.cuts.lm.shrinkMemory=flag(key,value);
+    else if(key=="initial-cuts") {
+        if(value!="lm")invalid(key,"must be lm");
+        profile.initialLm=true;
+    } else if(key=="mixed-r1c") {
+        if(value!="on" && value!="off" && value!="only")invalid(key,"must be on, off or only");
+        cg.cuts.lm.mixedR1c=value!="off";
+        cg.cuts.lm.mixedOnly=value=="only";
+    } else if(key=="mixed-selection") {
+        if(value!="compact")invalid(key,"must be compact");
+        cg.cuts.lm.mixedCompact=true;
+    }
+    else if(key=="mixed-pairs")cg.cuts.lm.mixedPairsPerStart=count(key,value);
+    else if(key=="mixed-width")cg.cuts.lm.mixedBeamWidth=count(key,value);
+    else if(key=="mixed-updates")cg.cuts.lm.mixedMaxUpdates=count(key,value);
     else if(key=="early-supply")cg.earlySupply.enabled=flag(key,value);
     else if(key=="early-batch")cg.earlySupply.stopAfterBatch=flag(key,value);
     else if(key=="heuristic-restart")cg.earlySupply.restartAfterExact=flag(key,value);
@@ -284,6 +299,23 @@ void validateSolverProfile(const SolverProfile& profile) {
     if(cg.cuts.lm.perStart && (!cg.routeoptSchedule || !cg.cuts.routeoptSchedule ||
        p.direction!=PricingDirection::Bidirectional || p.backend!=PricingBackend::BucketGraph))
         invalid("lm-scope","per-start requires aligned, RouteOpt cut scheduling and bidirectional bucket pricing");
+    if(profile.initialLm && (o.strategy==BranchStrategy::RyanFoster ||
+       (cg.cuts.mode!=CutMode::Off && cg.cuts.mode!=CutMode::LmSrc)))
+        invalid("initial-cuts","requires arc branching and --cuts off or lm");
+    if(cg.cuts.lm.mixedCompact && !cg.cuts.lm.mixedOnly)
+        invalid("mixed-selection","requires --mixed-r1c only");
+    if(cg.cuts.lm.mixedOnly) {
+        if(!cg.cuts.lm.mixedR1c || cg.cuts.mode!=CutMode::LmSrc)
+            invalid("mixed-r1c","only requires --cuts lm");
+        if(cg.rmp.relaxCapacity)invalid("mixed-r1c","only requires --resource-mode full to avoid lazy RCC");
+    }
+    if(cg.cuts.lm.mixedR1c) {
+        if(!cg.cuts.lm.perStart)invalid("mixed-r1c","requires --lm-scope per-start");
+        if(cg.cuts.mode!=CutMode::LmSrc && cg.cuts.mode!=CutMode::Both)
+            invalid("mixed-r1c","requires --cuts lm or both");
+        if(!cg.cuts.lm.mixedPairsPerStart || !cg.cuts.lm.mixedBeamWidth || !cg.cuts.lm.mixedMaxUpdates)
+            invalid("mixed-r1c","requires positive mixed-pairs, mixed-width and mixed-updates");
+    }
     if(p.backwardCacheBytes) {
         if(!cg.cuts.lm.perStart)invalid("backward-cache","requires --lm-scope per-start");
         if(!p.shareBackwardLabels)invalid("backward-cache","requires --share-backward on");
@@ -350,6 +382,9 @@ SolverArguments parseSolverArguments(std::span<const std::string_view> arguments
     if(values.contains("stage-seconds"))applySolverOption(parsed.profile,"stage-seconds",values.at("stage-seconds"));
     for(const auto& [key,value]:values)if(key!="profile" && key!="stage-seconds")applySolverOption(parsed.profile,key,value);
     auto& o=parsed.profile.options;
+    if(o.nodeCg.cuts.lm.mixedR1c && !values.contains("lm-scope"))o.nodeCg.cuts.lm.perStart=true;
+    if(!o.nodeCg.cuts.lm.mixedR1c && (values.contains("mixed-pairs") || values.contains("mixed-width") ||
+       values.contains("mixed-updates")))invalid("mixed-r1c","enable with --mixed-r1c on or only before tuning mixed options");
     if(parsed.profile.name=="aligned" && o.strategy==BranchStrategy::AggregatedUndirectedEdge &&
        o.nodeCg.ng.enabled && values.contains("branch-testing") &&
        (values.at("branch-testing")=="fixed"||values.at("branch-testing")=="bkf")) {
@@ -459,6 +494,11 @@ std::string solverOptionFields(const BpOptions& o) {
         << " lm_balanced=" << truth(c.cuts.lm.balancedSelection) << " lm_memory=" << static_cast<int>(c.cuts.lm.memoryMode)
         << (p.backwardCacheBytes?" backward_cache_bytes="+std::to_string(p.backwardCacheBytes):"")
         << (c.cuts.lm.perStart?" lm_scope=per-start":"") // Keep the frozen shared options ID.
+        << (c.cuts.lm.mixedR1c?" mixed_r1c=true mixed_pairs="+std::to_string(c.cuts.lm.mixedPairsPerStart)+
+            " mixed_width="+std::to_string(c.cuts.lm.mixedBeamWidth)+
+            " mixed_updates="+std::to_string(c.cuts.lm.mixedMaxUpdates):"")
+        << (c.cuts.lm.mixedOnly?" mixed_only=true":"")
+        << (c.cuts.lm.mixedCompact?" mixed_selection=compact":"")
         << (c.cuts.management.recheckLmUnion?" lm_retirement=union":"") // Dual-only profiles retain their IDs.
         << " lm_arc_memory_limit=" << c.cuts.lm.maxArcMemory << " lm_shrink=" << truth(c.cuts.lm.shrinkMemory)
         << " lm_violation_tolerance=" << c.cuts.lm.violationTolerance << " lm_support_tolerance=" << c.cuts.lm.supportTolerance
@@ -498,6 +538,7 @@ void writeEffectiveSolverProfile(std::ostream& out,const SolverProfile& profile,
     text<<"CONFIG schema=1 profile="<<std::quoted(profile.name)<<" profile_revision="<<(profile.name=="aligned"?11:1)
         <<" profile_status="<<(profile.name=="aligned"?"candidate":"frozen-defaults")
         <<" solver="<<std::quoted(std::string(backend))<<" options_id="<<solverOptionsId(profile.options)
+        << (profile.initialLm?" initial_cuts=lm":"")
         << (profile.options.nodeCg.cuts.lm.perStart?"":" lm_scope=shared")
         << (profile.options.nodeCg.cuts.management.recheckLmUnion?"":" lm_retirement=dual")
         <<' '<<solverOptionFields(profile.options)<<'\n';
@@ -635,11 +676,12 @@ void writeProgress(std::ostream& out,const BpResult& result) {
             // Only the matching exact certificate owns the priced row set.
             // Includes zero-dual rows. This is not the separator update count.
             if(it.bound) {
-                std::size_t rcc=0,lm=0,arc=0;
+                std::size_t rcc=0,lm=0,arc=0,mixed=0;
                 if(it.bound->cuts)for(const auto& c:it.bound->cuts->definitions) {
                     if(c.family==Cuts::CutFamily::Rcc)++rcc;
                     if(c.family==Cuts::CutFamily::LmSrc) {
                         ++lm;
+                        if(c.mixed())++mixed;
                         if(c.memoryMode==Cuts::LmMemoryMode::Arc ||
                            std::any_of(c.byStart.begin(),c.byStart.end(),[](const auto& e){
                                return e.second.memoryMode==Cuts::LmMemoryMode::Arc;
@@ -647,6 +689,7 @@ void writeProgress(std::ostream& out,const BpResult& result) {
                     }
                 }
                 out<<" priced_rcc="<<rcc<<" priced_lm="<<lm<<" priced_arc_lm="<<arc;
+                if(mixed)out<<" priced_mixed_r1c="<<mixed;
             } else out<<" priced_rcc=NA priced_lm=NA priced_arc_lm=NA";
             out<<" action="<<std::quoted(it.action)<<'\n';
         }
@@ -684,7 +727,17 @@ void writeProgress(std::ostream& out,const BpResult& result) {
 void writeSolverMetrics(std::ostream& out,const BpResult& result) {
     long double optimize=0,read=0,verify=0,registration=0,snapshot=0;
     std::size_t observations=0,heuristicRestarts=0,rootNgRuns=0;
-    for(const auto& node:result.nodes)rootNgRuns+=node.rootNgPreprocessStarted?1:0;
+    std::size_t mixedEvaluations=0,mixedSelected=0,mixedViolated=0;
+    double mixedSearchSeconds=0;
+    for(const auto& node:result.nodes) {
+        rootNgRuns+=node.rootNgPreprocessStarted?1:0;
+        for(const auto& round:node.cutRounds) {
+            mixedEvaluations+=round.discovery.mixedEvaluations;
+            mixedViolated+=round.discovery.mixedViolated;
+            mixedSelected+=round.discovery.mixedAccepted;
+            mixedSearchSeconds+=round.discovery.mixedSearchSeconds;
+        }
+    }
     std::optional<std::size_t> exactBatchMin,exactBatchMax,heuristicBatchMin,heuristicBatchMax;
     for(const auto& node:result.nodes)for(const auto& it:node.iterations) {
         optimize+=it.rmpData.optimizeSeconds;read+=it.rmpData.readSeconds;verify+=it.rmpData.verificationSeconds;
@@ -762,6 +815,9 @@ void writeSolverMetrics(std::ostream& out,const BpResult& result) {
         <<" first_incumbent_seconds="<<optionalNumber(result.firstIncumbentSeconds)
         <<" lower_bound="<<optionalNumber(result.lowerBound)<<" upper_bound="<<optionalNumber(result.upperBound)
         <<" lp_detail_is_nested=true";
+    if(mixedSearchSeconds>0 || mixedEvaluations || mixedSelected)
+        text<<" mixed_evaluations="<<mixedEvaluations<<" mixed_violated="<<mixedViolated
+            <<" mixed_selected="<<mixedSelected<<" mixed_search_seconds="<<mixedSearchSeconds;
     if(!result.nodes.empty()) {
         const auto& root=result.nodes.front();
         text<<" root_lower_bound="<<optionalNumber(root.nodeLowerBound)<<" root_lp_objective="<<optionalNumber(root.lpObjective)
@@ -791,6 +847,10 @@ void writeSolverMetrics(std::ostream& out,const BpResult& result) {
                     first=false;
                 }
             }
+            if(r.discovery.mixedSeeds || r.discovery.mixedAccepted)
+                text<<" mixed_seeds="<<r.discovery.mixedSeeds<<" mixed_evaluations="<<r.discovery.mixedEvaluations
+                    <<" mixed_violated="<<r.discovery.mixedViolated<<" mixed_selected="<<r.discovery.mixedAccepted
+                    <<" mixed_search_seconds="<<r.discovery.mixedSearchSeconds;
             text
                 <<" candidates="<<r.candidateCount<<" work="<<r.work<<" seconds="<<r.seconds
                 <<" discovery_work="<<r.discoveryWork<<" commit_work="<<r.commitWork

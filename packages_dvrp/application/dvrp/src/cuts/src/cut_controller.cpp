@@ -2,6 +2,7 @@
 #include "cut_controller.hpp"
 #include "rcc_controller.hpp"
 #include "lm_src_controller.hpp"
+#include "mixed_r1c.hpp"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -20,6 +21,7 @@ template<class T> void validateStarts(const std::map<int,T>& rules,const StageDa
 }
 void validateLm(const Cuts::CutDefinition& c,const StageData& data) {
     if(!c.byStart.empty())validateStarts(c.byStart,data);
+    if(c.mixed())require(!c.byStart.empty(),"mixed R1C requires per-start node memory");
     Rank1Cuts::validate(c,data.n());
 }
 // True for an unchanged rule as well. Ordinary separation may only add entries;
@@ -58,7 +60,7 @@ void validateCutState(const CutState& s,const StageData& data) {
         require(!c.customers.empty() && std::is_sorted(c.customers.begin(),c.customers.end())
             && std::adjacent_find(c.customers.begin(),c.customers.end())==c.customers.end(),"noncanonical customer set");
         require(keys.emplace(c.family,c.family==Cuts::CutFamily::LmSrc?Rank1Cuts::key(c):c.customers).second,"duplicate cut definition");
-        if(c.family==Cuts::CutFamily::Rcc)require(c.byStart.empty() && c.memory.empty() && c.arcMemory.empty() &&
+        if(c.family==Cuts::CutFamily::Rcc)require(!c.mixed() && c.byStart.empty() && c.memory.empty() && c.arcMemory.empty() &&
             c.memoryMode==Cuts::LmMemoryMode::Node && c.rhs==rhs(data,c.customers),"RCC RHS/memory invalid");
         else validateLm(c,data);
     }
@@ -114,7 +116,7 @@ std::vector<std::pair<Cuts::CutId,int>> evaluateCuts(const CutState& s,const Sta
     return out;
 }
 int cutCoefficient(const Cuts::CutDefinition& c,std::span<const int> local) {
-    require(c.byStart.empty(),"per-start cut requires the route start key");
+    require(c.byStart.empty() && !c.mixed(),"per-start cut requires the route start key");
     return cutCoefficient(c,local,0);
 }
 int cutCoefficient(const Cuts::CutDefinition& c,std::span<const int> local,int startKey) {
@@ -127,7 +129,7 @@ namespace {
 // entire transaction (including all saved LP supports) has succeeded.
 std::shared_ptr<CutState> conversionSnapshot(const CutState& previous,std::optional<int> startKey) {
     auto next=std::make_shared<CutState>(previous);
-    for(auto& c:next->definitions)if(c.family==Cuts::CutFamily::LmSrc) {
+    for(auto& c:next->definitions)if(c.family==Cuts::CutFamily::LmSrc && !c.mixed()) {
         require(startKey.has_value()==!c.byStart.empty(),"lm conversion scope mismatch");
         if(startKey) {
             require(c.byStart.contains(*startKey),"unknown lm conversion start");
@@ -140,7 +142,7 @@ std::shared_ptr<const CutState> finishConversion(const CutState& previous,std::s
     std::optional<int> startKey,bool haveSupport,Cuts::SeparationWork& work) {
     if(startKey)for(std::size_t i=0;i<next->definitions.size();++i) {
         auto& c=next->definitions[i];
-        if(c.family!=Cuts::CutFamily::LmSrc)continue;
+        if(c.family!=Cuts::CutFamily::LmSrc || c.mixed())continue;
         // The same initialization as for a new scoped arc rule with no support:
         // a direct return alone supplies no information about customer edges.
         if(!haveSupport && previous.definitions[i].byStart.at(*startKey).memoryMode==Cuts::LmMemoryMode::Node)
@@ -178,7 +180,7 @@ std::shared_ptr<const CutState> convertLmSrcToArc(const std::shared_ptr<const St
     std::vector<Cuts::CutColumnView> views;views.reserve(local.size());
     for(const auto& seq:local)views.push_back({seq,1.});
     auto next=conversionSnapshot(*previous,startKey);bool changed=false;
-    for(auto& c:next->definitions)if(c.family==Cuts::CutFamily::LmSrc && c.memoryMode==Cuts::LmMemoryMode::Node) {
+    for(auto& c:next->definitions)if(c.family==Cuts::CutFamily::LmSrc && !c.mixed() && c.memoryMode==Cuts::LmMemoryMode::Node) {
         const auto old=c;c.memoryMode=Cuts::LmMemoryMode::Arc;c.memory.clear();
         c.arcMemory=Rank1Cuts::buildArcMemory(c,{},views,0,work);
         Rank1Cuts::validate(c,data->n());
@@ -207,7 +209,7 @@ std::shared_ptr<const CutState> convertLmSrcHistoryToArc(const std::shared_ptr<c
         work.check();
         auto next=conversionSnapshot(*previous,startKey);
         std::vector<Cuts::CutDefinition*> converted;
-        for(auto& c:next->definitions)if(c.family==Cuts::CutFamily::LmSrc && c.memoryMode==Cuts::LmMemoryMode::Node) {
+        for(auto& c:next->definitions)if(c.family==Cuts::CutFamily::LmSrc && !c.mixed() && c.memoryMode==Cuts::LmMemoryMode::Node) {
             c.memoryMode=Cuts::LmMemoryMode::Arc;c.memory.clear();
             converted.push_back(&c);
         }
@@ -280,6 +282,8 @@ std::shared_ptr<const CutState> appendLmSrcCuts(std::shared_ptr<const StageData>
         localRule(s,c);
         for(const auto& [k,m]:s.byStart)localRule(m,c.byStart[k]);
         long long total=0;for(const auto& [id,weight]:assigned){c.customers.push_back(id);c.multipliers.push_back(weight);total+=weight;}
+        c.vehicleWeights=s.vehicleWeights;
+        for(const auto& [k,w]:c.vehicleWeights)total+=w;
         require(s.denominator>0 && total>=0 && total<=std::numeric_limits<int>::max(),"invalid lm multiplier sum/denominator");
         c.rhs=int(total/s.denominator);
         if(std::all_of(c.multipliers.begin(),c.multipliers.end(),[](int x){return x==1;}))c.multipliers.clear();
@@ -509,6 +513,7 @@ LmSrcCutBatch separateLmSrcCuts(std::shared_ptr<const StageData> data,const RmpL
         const auto existing=lp.cuts?std::span<const Cuts::CutDefinition>(lp.cuts->definitions):std::span<const Cuts::CutDefinition>{};
         // Bind owned provenance BEFORE discovery can consume its soft work allowance.
         out.data=data;out.options=o;
+        require(!o.mixedR1c || o.perStart || data->stage.externalStarts.empty(),"mixed R1C requires per-start separation");
         if(o.perStart && !data->stage.externalStarts.empty()) {
             auto& modes=out.options.startModes;
             if(modes.empty()) {
@@ -584,6 +589,7 @@ std::shared_ptr<const CutState> commitLmSrcBatch(const std::shared_ptr<const Sta
     if(scoped)validateStarts(batch.options.startModes,*data);
     else require(batch.options.startModes.empty(),"unexpected start modes in shared lm batch");
     if(lp.cuts)for(const auto& c:lp.cuts->definitions)if(c.family==Cuts::CutFamily::LmSrc) {
+        require(!batch.options.mixedOnly || c.mixed(),"customer-only row in mixed-only history");
         require(scoped==!c.byStart.empty(),"lm batch changed memory scope");
         previous[Rank1Cuts::key(c)]=&c;
     }
@@ -617,8 +623,10 @@ std::shared_ptr<const CutState> commitLmSrcBatch(const std::shared_ptr<const Sta
         for(auto [a,b]:rule.arcMemory){work.check();spec.arcMemory.emplace_back(data->stage.customers.at(a-1).id,data->stage.customers.at(b-1).id);}
     };
     std::size_t active=previous.size();std::set<std::vector<int>> seen;std::vector<Cuts::LmSrcSpec> specs;
+    std::size_t mixedCount=0;
     for(const auto& candidate:batch.candidates) {
         work.check();const auto& c=candidate.definition;validateLm(c,*data);
+        require(!batch.options.mixedOnly || c.mixed(),"customer-only candidate in mixed-only batch");
         const auto identity=Rank1Cuts::key(c);
         require(seen.insert(identity).second && scoped==!c.byStart.empty(),"duplicate lm candidate or wrong memory scope");
         if(!scoped)verifyQuota(c);
@@ -629,7 +637,8 @@ std::shared_ptr<const CutState> commitLmSrcBatch(const std::shared_ptr<const Sta
                 "lm separation update must grow memory without changing ID/mode");
         } else {
             require(c.id==0,"new lm candidate already has ID");
-            for(const auto& [key,m]:c.byStart)require(m.memoryMode==batch.options.startModes.at(key),"unexpected lm start mode");
+            for(const auto& [key,m]:c.byStart)require(m.memoryMode==(c.mixed()?Cuts::LmMemoryMode::Node:
+                batch.options.startModes.at(key)),"unexpected lm start mode");
             ++active;
         }
         if(batch.options.maxStatesPerCustomer) {
@@ -639,11 +648,19 @@ std::shared_ptr<const CutState> commitLmSrcBatch(const std::shared_ptr<const Sta
         // Exact zeros contribute nothing to this linear sum. Preserve column order
         // and every tiny signed weight; do not trust the separator's cached violation.
         long double lhs=0;
-        for(auto j:nonzero)lhs+=static_cast<long double>(lp.lambda[j])*
-            Rank1Cuts::coefficient(c,local[j],columns[j].route.startKey,work);
+        if(c.mixed())require(batch.options.mixedR1c && ++mixedCount<=batch.options.mixedMaxUpdates,
+            "unexpected mixed R1C or mixed update quota exceeded");
+        for(auto j:nonzero) {
+            const int k=columns[j].route.startKey;
+            const int value=Rank1Cuts::coefficient(c,local[j],k,work);
+            if(c.mixed())require(value==Rank1Cuts::Mixed::fullCoefficient(c,local[j],k),
+                "mixed R1C no longer preserves a nonzero column");
+            lhs+=static_cast<long double>(lp.lambda[j])*value;
+        }
         require(lhs-c.rhs>batch.options.violationTolerance,"lm candidate no longer violated");
         specs.emplace_back();for(int i:c.customers){work.check();specs.back().customers.push_back(data->stage.customers.at(i-1).id);}
         specs.back().multipliers=c.multipliers;specs.back().denominator=c.denominator;
+        specs.back().vehicleWeights=c.vehicleWeights;
         if(!scoped)toOriginal(c,specs.back());
         else for(const auto& [key,m]:c.byStart)toOriginal(m,specs.back().byStart[key]);
     }
