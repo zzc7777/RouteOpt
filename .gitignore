@@ -40,3 +40,21 @@ __pycache__/
 # Independent DVRP application build outputs
 /packages_dvrp/application/dvrp/build/
 /packages_dvrp/application/dvrp/bin/
+
+# Isolated history-pricing runs. Keep the portable benchmark under reference/.
+/output/history-adaptive-11/
+/output/history-feedback-10/
+/output/history-gap-12/
+/output/history-generator-04/
+/output/history-graph-06/
+/output/history-idea-05/
+/output/history-memory-17/
+/output/history-pricing-03/
+/output/history-pricing-pilot-01/
+/output/history-pricing-pilot-02/
+/output/history-pricing.html
+/output/history-priority-16/
+/output/history-recombine-09/
+/output/history-recovery-08/
+/output/history-timing-review/
+/output/history-transfer-07/

@@ -1,0 +1,124 @@
+{
+  "name": "DVRP history pricing v1",
+  "as_of": "2026-12-29",
+  "status": "proposed_no_new_runs",
+  "reference_only": {
+    "artifact_sha256": {
+      "early-d.zip": "3631706f65f7b473dbdf66b32bdeebabc178a22b9fcf2ea112e4f4bb1475eaae",
+      "study.zip": "4f87ecbd20ffa31da4d8c041a752bb8615706331131716cd519467fcd290edda"
+    },
+    "git_base": "ce079eb2cf11323d30da85418a29e40d0e257926",
+    "frozen_kernel_source_file_count": 181,
+    "frozen_kernel_inventory_sha256": "dabab1ca56003b5ab462be746f333e6f7047d397c0946f2e30b0a23cbd89b189",
+    "old_d_exe_sha256": "80c8eb68a0d759c245d3e7416638b47edf02b717679721d0e1139455b6ae9219",
+    "old_DM_width_inc_sha256": "fbb378058302af1a18421d93ccc09f894306b8c8dc5f43d29b401a1c100b2514",
+    "phase17_reference_exe_sha256": "6458092d031da4495f8d9449675c8ad92571d36ca0c6771a70040ccbff10cff7",
+    "phase17_model_T_sha256": "9812d934817494201cf6894aceb5e66e7ead1b22837a2f7c850662d38725b7a8",
+    "manifest_sha256_lf": "5801a94277e27a1181636664f01b1cead1456f80c98b726386de0fc12d0fe181"
+  },
+  "next_run": {
+    "panel": "recorded r04 development events, t > 0",
+    "input_member": "inputs/{block}/input.dat",
+    "group": "val",
+    "states": 522,
+    "seed": 170419,
+    "order": "dev-r04.csv forward_step / forward_order, then reverse both",
+    "repetitions": 2,
+    "serial": true,
+    "seconds_limit": 45,
+    "known_upper_bound": false,
+    "profile": "aligned",
+    "resource_mode": "full",
+    "solver": "CPLEX",
+    "binary_sha256": null,
+    "arms": {
+      "A": {
+        "use": "no cross-stage reuse",
+        "source": "cold",
+        "flags": {}
+      },
+      "P": {
+        "use": "early route offers only",
+        "source": "d:cut"
+      },
+      "G": {
+        "use": "same offers and rule graph",
+        "source": "d:cut.hL3"
+      },
+      "L": {
+        "use": "same offers and learned quota",
+        "source": "d:cut.hL3-DM1"
+      },
+      "H": {
+        "use": "history rule graph, no offers",
+        "source": "17:H",
+        "flags": {
+          "HP_METHOD": "blank.hZ0",
+          "HP_RETAIN11": "0",
+          "HP_PLAN11": "0",
+          "HP_AT11": "1",
+          "HP_ALLOC11": "union",
+          "HP_FLOOR11": "0",
+          "HP_WIDTH11": "5",
+          "HP_WEIGHT11": "0",
+          "HP_TREE11": "0",
+          "HP_PROMOTE11": "0",
+          "HP_POLICY11": "ordered17",
+          "HP_KIND17": "H"
+        }
+      },
+      "T": {
+        "use": "history attention graph, no offers",
+        "source": "17:T",
+        "flags": {
+          "HP_METHOD": "blank.hZ0",
+          "HP_RETAIN11": "0",
+          "HP_PLAN11": "0",
+          "HP_AT11": "1",
+          "HP_ALLOC11": "union",
+          "HP_FLOOR11": "0",
+          "HP_WIDTH11": "5",
+          "HP_WEIGHT11": "0",
+          "HP_TREE11": "0",
+          "HP_PROMOTE11": "0",
+          "HP_POLICY11": "ordered17",
+          "HP_KIND17": "T",
+          "HP_MODEL17": "model17/T.bin"
+        }
+      }
+    },
+    "comparison": {
+      "primary_reference": "A",
+      "learning_pairs": [
+        "L/G",
+        "T/H"
+      ],
+      "test_only_contrasts_to_add_after_selection": [
+        "matched current-only model",
+        "strong rule D"
+      ]
+    },
+    "counts": {
+      "states_per_arm": 522,
+      "total_measurements": 6264
+    },
+    "score": "min(bp + copy, 45) if Optimal else 45",
+    "aggregation": "mean score per arm per block across both repetitions, then sum blocks",
+    "saving_pct": "100 * (1 - method_sum / reference_sum)",
+    "target_saving_pct": 20,
+    "preconditions": [
+      "one common isolated build, record its hash, no production hooks",
+      "validate legacy behavior against D1 and D2 before measuring",
+      "identical physical state and eligible history, no future information",
+      "validate witnesses and equal proven objectives, report every failure separately"
+    ]
+  },
+  "sha256_lf": {
+    "dev-r04.csv": "aa8efde686a90b41cc77648f62cda2930e5d9a4e2ba5168f8908903b5f48a1b8",
+    "parents.csv": "a1ff7e08b148ea35c4f249b1920726449f0f72a73ec5b2f7c35bf02454b8a1a4",
+    "early.csv": "1f3ef17e2112d14cb1b6f46328b2e9615d048deb59856aee2c30a2888949046d",
+    "comparisons.csv": "f89612a15b2e0793e8a070c36f73280a1ffcc2807afe0a0723f29915519bfffa",
+    "by_parent.csv": "e7a94af251b205abbdcd14a2274f920d3c2e56c14b9c878da0dd630e35234899",
+    "artifacts.csv": "849e05983032d553d71fbde290e8ebb7c3876d895e8d361897667ca9560dbeca"
+  }
+}
