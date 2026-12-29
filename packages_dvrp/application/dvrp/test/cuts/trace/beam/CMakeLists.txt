@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.16)
+project(dvrp_beam_probe LANGUAGES CXX)
+# Test-only target. No solver, pricing nor production executable is linked.
+get_filename_component(DVRP_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../../../../../.." ABSOLUTE)
+set(RANK1 "${DVRP_ROOT}/rank1_cuts")
+add_executable(beam_probe probe.cpp "${RANK1}/src/lm_src_controller.cpp")
+target_compile_features(beam_probe PRIVATE cxx_std_20)
+target_include_directories(beam_probe PRIVATE "${RANK1}/include" "${RANK1}/src" "${DVRP_ROOT}/common/cuts/include")
+if(MSVC)
+    target_compile_options(beam_probe PRIVATE /utf-8 /EHsc)
+endif()
