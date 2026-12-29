@@ -146,8 +146,12 @@ def read_run(log, sample, mode, seconds, code, timeout, elapsed, combined=False,
                     objective='', root_lower_bound='', nodes=0, elapsed_seconds='', cut_lm=0, cut_rcc=0,
                     cut_seconds=0, pricing_seconds=0, mixed_selected=0, mixed_evaluations=0,
                     mixed_search_seconds=0, priced_mixed_peak=0, priced_customer_peak=0, priced_rcc_peak=0,
+                    labels=0, cg_iterations=0, light_calls=0, heavy_calls=0, exact_calls=0,
+                    dominance_checks=0, join_checks=0, cut_round_rollbacks=0, root_batches=0,
+                    root_updates=0, root_memory_calls=0, root_memory_seconds=0, lp_total_seconds=0,
+                    root_cut_rank1_calls=0,
                     pricing_ok=True, policy='', stage_options_id='')
-            elif tag in ('START', 'SOLVE', 'METRICS', 'ROOT_PROGRESS', 'STAGE_CUTS'):
+            elif tag in ('START', 'SOLVE', 'METRICS', 'ROOT_PROGRESS', 'ROOT_CUT', 'ROOT_WORK', 'STAGE_CUTS'):
                 f = fields(line)
                 s = stages[f['stage']]
                 if tag == 'START':
@@ -157,6 +161,15 @@ def read_run(log, sample, mode, seconds, code, timeout, elapsed, combined=False,
                 elif tag == 'SOLVE':
                     s.update(status=f['status'], objective=f['ub'],
                              accepted=f['executed'] == 'true' and f['status'] == 'Optimal')
+                elif tag == 'ROOT_WORK':
+                    if f.get('work') == 'cut_rank1':
+                        s['root_cut_rank1_calls'] += sum(int(f[level]) for level in ('light', 'heavy', 'exact'))
+                elif tag == 'ROOT_CUT':
+                    updates = int(f.get('updates', 0))
+                    s['root_batches'] += int(updates > 0)
+                    s['root_updates'] += updates
+                    s['root_memory_calls'] += int(f.get('memory_calls', 0))
+                    s['root_memory_seconds'] += float(f.get('memory_seconds', 0))
                 elif tag == 'ROOT_PROGRESS':
                     # priced_lm includes mixed rows. Subtract on each observation,
                     # since two separate maxima can hide ordinary rows.
@@ -170,9 +183,11 @@ def read_run(log, sample, mode, seconds, code, timeout, elapsed, combined=False,
                 else:
                     s['elapsed_seconds'] = float(f['elapsed_seconds'])
                     s['root_lower_bound'] = f.get('root_lower_bound', '')
-                    for key in ('nodes', 'cut_lm', 'cut_rcc', 'mixed_selected', 'mixed_evaluations'):
+                    for key in ('nodes', 'cut_lm', 'cut_rcc', 'mixed_selected', 'mixed_evaluations',
+                                'labels', 'cg_iterations', 'light_calls', 'heavy_calls', 'exact_calls',
+                                'dominance_checks', 'join_checks', 'cut_round_rollbacks'):
                         s[key] = int(f.get(key, 0))
-                    for key in ('cut_seconds', 'mixed_search_seconds'):
+                    for key in ('lp_total_seconds', 'cut_seconds', 'mixed_search_seconds'):
                         s[key] = float(f.get(key, 0))
                     s['pricing_seconds'] = sum(float(f.get(k, 0)) for k in ('light_seconds', 'heavy_seconds', 'exact_seconds'))
     records = list(stages.values())
@@ -191,6 +206,13 @@ def read_run(log, sample, mode, seconds, code, timeout, elapsed, combined=False,
     done = sum(s['accepted'] for s in records)
     totals = {k: sum(s[k] for s in records) for k in ('nodes', 'cut_lm', 'cut_rcc', 'cut_seconds',
               'pricing_seconds', 'mixed_selected', 'mixed_evaluations', 'mixed_search_seconds')}
+    # Stage work and timing use the same accepted, positive-time stages as dynamic_s.
+    for k in ('labels', 'cg_iterations',
+              'light_calls', 'heavy_calls', 'exact_calls', 'nodes', 'dominance_checks', 'join_checks', 'cut_round_rollbacks',
+              'root_cut_rank1_calls', 'root_batches', 'root_updates', 'root_memory_calls', 'mixed_selected', 'mixed_evaluations'):
+        totals['dynamic_'+k] = sum(s[k] for s in dynamic)
+    for k in ('cut_seconds', 'lp_total_seconds', 'pricing_seconds', 'mixed_search_seconds', 'root_memory_seconds'):
+        totals['dynamic_'+k] = math.fsum(s[k] for s in dynamic)
     expected = dict(profile='aligned', resource_mode='full', lm_scope='per-start', search_cutoff='NA',
                     stage_seconds=str(seconds), cut_mode='0' if mode == 'off' else '2')
     if mode == 'mixed_only':
@@ -200,6 +222,7 @@ def read_run(log, sample, mode, seconds, code, timeout, elapsed, combined=False,
             expected['mixed_updates'] = str(mixed_updates)
     observed_id = stages.get('0', {}).get('stage_options_id', '')
     matches = (all(config.get(k) == v for k, v in expected.items())
+               and config.get('mixed_search', 'beam') == 'beam'
                and config.get('initial_cuts') == (None if combined else 'lm')
                and config.get('mixed_r1c', 'false') == ('true' if mode in ('mixed', 'mixed_only') else 'false')
                and config.get('mixed_only', 'false') == ('true' if mode == 'mixed_only' else 'false')
@@ -296,6 +319,16 @@ def report(out, runs, stages, planned, seconds, smoke, combined=False, *, mixed_
         cells.extend(show_time(r[k]) for k in ('static_s', 'dynamic_s', 'solve_s', 'wall_s'))
         cells += [f"{r['completed_dynamic_stages']}/{r['expected_stages'] - 1}", show_time(r['completed_dynamic_s'])]
         lines.append('| ' + ' | '.join(cells) + ' |')
+    lines += ['', '## 已完成动态阶段的工作量', '',
+              '按正时刻且已接受的阶段累计。未完成轨迹只显示进度，不能直接按合计比较。'
+              '根记忆调用和根 Rank-1 重定价按根节点统计，其余计数覆盖整树。', '',
+              '| 轨迹 | 组别 | 动态完成数 | 节点 | 列生成迭代 | 标签 | 支配检查 | 根记忆调用 | 根 Rank-1 重定价 | 割秒 | 定价秒 |',
+              '|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|']
+    for r in runs:
+        lines.append('| {case} | {mode} | {completed_dynamic_stages} | {dynamic_nodes} | {dynamic_cg_iterations} | '
+                     '{dynamic_labels} | {dynamic_dominance_checks} | {dynamic_root_memory_calls} | '
+                     '{dynamic_root_cut_rank1_calls} | '
+                     '{dynamic_cut_seconds:.4f} | {dynamic_pricing_seconds:.4f} |'.format(**r))
     lines += ['', '## 全程工作量', '', '未完成组的工作量只含已写入日志的数据。', '',
               '| 轨迹 | 组别 | 状态 | 完成阶段 | 节点 | 割秒 | 定价秒 | 根有混合定价的阶段 | 行驶距离 |',
               '|---|---|---|---:|---:|---:|---:|---:|---:|']

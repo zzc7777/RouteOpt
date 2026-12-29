@@ -69,6 +69,7 @@ class Comparison(unittest.TestCase):
             cmd = bench.command('solver', sample, mode, 600)
             self.assertNotIn('--mixed-selection', cmd)
             self.assertNotIn('--mixed-updates', cmd)
+            self.assertNotIn('--mixed-search', cmd)
             for options, extra in [
                     (dict(mixed_selection='compact'), ['--mixed-selection', 'compact']),
                     (dict(mixed_updates=2), ['--mixed-updates', '2']),
@@ -83,6 +84,7 @@ class Comparison(unittest.TestCase):
             self.assertEqual(bench.main(base + ['--mixed-selection', 'compact', '--mixed-updates', '2']), 0)
         self.assertIn('mixed_only mixed_selection=compact mixed_updates=2', out.getvalue())
         for args in [['--combined', '--mixed-selection', 'compact'], ['--combined', '--mixed-updates', '2'],
+                     ['--mixed-search', 'triples'],
                      ['--mixed-selection', 'unknown'], ['--mixed-updates', '0'], ['--mixed-updates', '-1'],
                      ['--mixed-updates', '1.5']]:
             with self.subTest(args=args), redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as error:
@@ -112,6 +114,38 @@ class Comparison(unittest.TestCase):
             report = (out / 'summary.md').read_text(encoding='utf-8')
             self.assertIn('mixed_selection=compact', report)
             self.assertIn('mixed_updates=2', report)
+
+    def test_reject_other_search_logs(self):
+        changed = PURE_LOG.replace('mixed_only=true', 'mixed_only=true mixed_search=triples')
+        self.assertEqual(self.parse(changed, mode='mixed_only')[0]['status'], 'ConfigError')
+
+    def test_dynamic_work_excludes_static_and_incomplete(self):
+        log = PURE_LOG.replace('METRICS stage=0 ', 'ROOT_CUT stage=0 updates=9 memory_calls=90\n'
+                               'METRICS stage=0 dominance_checks=200 lp_total_seconds=0.1 cut_seconds=0.1 ')
+        log = log.replace('METRICS stage=1 ', 'METRICS stage=1 dominance_checks=4 labels=11 light_seconds=0.1 ')
+        log = log.replace('METRICS stage=2 ', 'ROOT_CUT stage=2 updates=4 memory_calls=6 memory_seconds=0.01\n'
+                          'ROOT_CUT stage=2 updates=0 memory_calls=2 memory_seconds=0.02\n'
+                          'METRICS stage=2 dominance_checks=5 labels=12 exact_seconds=0.2 '
+                          'cut_seconds=0.05 lp_total_seconds=0.6 join_checks=4 ')
+        log += ('ROOT_WORK stage=0 work=cut_rank1 light=1 heavy=1 exact=1\n'
+                'ROOT_WORK stage=2 work=initial light=9 heavy=2 exact=2\n'
+                'ROOT_WORK stage=2 work=cut_rank1 light=1 heavy=2 exact=5\n')
+        run, stages = self.parse(log, mode='mixed_only')
+        self.assertEqual(run['status'], 'Completed')
+        self.assertEqual(run['dynamic_dominance_checks'], 9)
+        self.assertEqual(run['dynamic_labels'], 23)
+        self.assertEqual(run['dynamic_root_memory_calls'], 8)
+        self.assertEqual(run['dynamic_root_cut_rank1_calls'], 8)
+        self.assertEqual((run['dynamic_root_updates'], run['dynamic_root_batches']), (4, 1))
+        self.assertAlmostEqual(run['dynamic_root_memory_seconds'], 0.03)
+        self.assertAlmostEqual(run['dynamic_pricing_seconds'], 0.3)
+        self.assertAlmostEqual(run['dynamic_cut_seconds'], 0.05)
+        self.assertAlmostEqual(run['dynamic_lp_total_seconds'], 0.6)
+        self.assertEqual(stages[-1]['join_checks'], 4)
+        partial, _ = self.parse(log.replace('SOLVE stage=2 status=Optimal', 'SOLVE stage=2 status=TimeLimit'),
+                                mode='mixed_only')
+        self.assertEqual(partial['dynamic_labels'], 11)
+        self.assertEqual(partial['dynamic_root_memory_calls'], 0)
 
     def test_only_mixed_after_initial(self):
         run, stages = self.parse(PURE_LOG, mode='mixed_only')
