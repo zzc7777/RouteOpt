@@ -676,7 +676,7 @@ c-1 5-5 9-11 9h-2L532 67 19 159h-2c-5 0-9-4-11-9l-5-22c-1-6 2-12 8-13z"/></svg><
 <li><strong>记忆变更。</strong> 重算所有受影响的系数并重新求解主问题，使依赖旧记忆或旧对偶的标签与缓存失效。</li>
 <li><strong>终止条件。</strong> 所有起点的精确定价均满足停止准则后，才能认定相应列域上的列生成下界已闭合。启发式分离未找到违反割不构成分离完备性证明。</li>
 </ol>
-<p>上述条件描述混合割接入 BPC 的数学要求。<a href="混合R1C/../../../../%E5%AE%9E%E7%8E%B0%E8%AF%B4%E6%98%8E/DVRP%E5%BD%93%E5%89%8DSRC%E5%AE%9E%E7%8E%B0%E8%AF%B4%E6%98%8E.md">当前生产中的客户割</a>仅使用客户行。</p>
+<p>上述条件描述混合割接入 BPC 的数学要求。<a href="混合R1C/../../../../%E5%AE%9E%E7%8E%B0%E8%AF%B4%E6%98%8E/DVRP%E5%BD%93%E5%89%8DSRC%E5%AE%9E%E7%8E%B0%E8%AF%B4%E6%98%8E.md">普通客户割</a>默认按客户行取整，混合割可选启用。</p>
 </section>
 <section class="chapter" id="cha"><div class="section-key"><b>A</b><span>小规模模板</span></div><h2>小规模模板的分离与筛选条件</h2><p><strong>三行半乘子混合割可按访问次数的奇偶性精确分离。</strong> 四、五行加权模板的乘子转移判定还需验证正值列的二元访问条件与相应子集割。一般加权混合 R1C 及其分离方法见<a href="#ch4">第 4 节</a>。以下路径变量均表示当前 LP 值，系数采用完整记忆。</p>
 <h3 id="sA-1"><span>A.1</span>统一半乘子下的行数限制</h3>
@@ -798,7 +798,7 @@ c-1 5-5 9-11 9h-2L532 67 19 159h-2c-5 0-9-4-11-9l-5-22c-1-6 2-12 8-13z"/></svg><
 </ol>
 <p>各类均由上述较小规模割或零不等式推出，因此相应转移割满足命题 5 的前提。证毕。</p></details>
 <p>等价性仅涉及当前二元正值列及右端。模板变化、重复访问、仅对部分子集完成检查或仅验证有限记忆形式时，须重新核对转移上界的适用条件。</p>
-</section><footer id="sources"><h2>研究资料</h2><p><a href="0-统一路径索引-从集合划分模型到混合R1C.md">研究总述</a>　<a href="../README.md">两套索引与参考文献</a>　<a href="../../../结果/DVRP混合R1C分离与节点记忆算术核验.md">独立算术核验</a>　<a href="../../../结果/DVRP混合R1C行连通性与候选扩展对照.md">行连通性与候选扩展对照</a></p><p class="scope">本文为研究草案。混合割尚未接入生产 BPC，计算收益仍需完整实验验证。</p><div class="ending">RouteOpt　/　DVRP 研究笔记<a href="#ch0">返回总述 ↑</a></div></footer></main></div><script>'use strict';
+</section><footer id="sources"><h2>研究资料</h2><p><a href="0-统一路径索引-从集合划分模型到混合R1C.md">研究总述</a>　<a href="../README.md">两套索引与参考文献</a>　<a href="../../../结果/DVRP混合R1C分离与节点记忆算术核验.md">独立算术核验</a>　<a href="../../../结果/DVRP混合R1C行连通性与候选扩展对照.md">行连通性与候选扩展对照</a></p><p class="scope">本文为研究草案。<a href="../../../实现说明/DVRP混合R1C实现与使用.md">混合 R1C 已可选启用</a>，计算收益仍需完整实验验证。</p><div class="ending">RouteOpt　/　DVRP 研究笔记<a href="#ch0">返回总述 ↑</a></div></footer></main></div><script>'use strict';
 const $=s=>document.querySelector(s),all=s=>[...document.querySelectorAll(s)];
 let font=window.innerWidth<=670?17:18;
 const saved=k=>{try{return localStorage.getItem('r1c-guide-'+k)}catch{return null}};

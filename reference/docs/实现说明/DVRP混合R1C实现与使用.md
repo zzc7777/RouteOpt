@@ -1,5 +1,7 @@
 # DVRP 客户与外部车辆混合 R1C 实现与使用
 
+> 状态：已完成 · 最后更新：2026-12-29
+
 [需求](../需求/DVRP客户与外部车辆混合R1C需求.md) · [接口设计](../设计/DVRP混合R1C接入设计.md) · [分离方法](../研究/模型和割平面/统一路径索引建模/混合R1C/4-统一-混合R1C的分离方法.md) · [记忆构造](../研究/模型和割平面/统一路径索引建模/混合R1C/5a-统一-记忆构造与违反量保持.md) · [标签与定价](../研究/模型和割平面/统一路径索引建模/混合R1C/6-统一-标签与定价.md)
 
 **默认关闭混合割。** 在 `aligned` 配置中，`--mixed-r1c on` 允许普通客户割与混合割联合分离，`--mixed-r1c only` 只允许含车辆乘子的混合割。六轨迹脚本默认在时刻 0 统一使用普通客户加权 lm-SRC，随后比较无割、普通和纯混合三组。
@@ -46,7 +48,7 @@ foreach ($mode in 'off','on') {
 | --- | --- | --- |
 | `--mixed-r1c` | `off` | `on` 要求 `--cuts lm` 或 `--cuts both`。`only` 要求 `--cuts lm --resource-mode full`。两种模式均要求分起点记忆，省略 `--lm-scope` 时自动启用 `per-start` |
 | `--mixed-pairs` | 8 | 每辆车保留的双向差集初始对上限，合并后不足时用全局同访和编号补齐 |
-| `--mixed-width` | 32 | 三、四客户逐层扩展时保留的候选集合数上限 |
+| `--mixed-width` | 32 | 束搜索逐层扩展时保留的客户集合数上限 |
 | `--mixed-updates` | 8 | 每轮可选混合行更新上限，包含旧行扩记忆。还受全局割配额和标签状态配额限制 |
 | `--initial-cuts lm` | 不覆盖 | 仅时刻 0 使用普通客户 lm-SRC，覆盖混合开关及其选割策略 |
 | `--mixed-selection compact` | 不开启 | 仅用于 `only` 组，在本轮筛除非零列系数和右端完全相同的重复候选。同违反量时优先记忆总量较小的割 |
@@ -57,7 +59,7 @@ foreach ($mode in 'off','on') {
 
 1. [节点割循环](../../../packages_dvrp/application/dvrp/src/column_generation/src/node_refinement.cpp)在允许分离的节点和轮次，将本次已定价 LP 的列、变量值、已有割和工作预算传给 [separateLmSrcCuts](../../../packages_dvrp/application/dvrp/src/cuts/src/cut_controller.cpp)。客户使用阶段局部编号，车辆沿用稳定的 `startKey`。键 0 表示原始车场。每次使用当前 LP，不依赖上一阶段的整数解。
 2. [Rank1Cuts::separate](../../../packages_dvrp/rank1_cuts/src/lm_src_controller.cpp)先重新检查已有行，再调用 [Mixed::discover](../../../packages_dvrp/rank1_cuts/src/mixed_r1c.cpp)。客户和车辆合计至多五行。两客户逐对检查，满足二元访问条件时用正值列的客户覆盖量及同访、两种单访的总量上界筛选。存在正值重复访问时，对相应客户对停用这项筛选。
-3. `Support::expand` 从同一车辆两种互斥访问模式产生的客户对出发，逐层加客户。中间层只比较双向差集得分。目标层先排满足连通条件的候选，再按得分和客户编号排序，最后截断。客户同访统计覆盖全部起点，同一条列只计一次，无须路径上相邻。
+3. 三、四客户组合共用 `Support::expand`。它 从同一车辆两种互斥访问模式产生的客户对出发，逐层加客户。中间层只比较双向差集得分。目标层先排满足连通条件的候选，再按得分和客户编号排序，最后截断。客户同访统计覆盖全部起点，同一条列只计一次，无须路径上相邻。三客户一车也经过这一过程，仍可选中四行模板 $(2,1,1,1)/3$。
 4. `Evaluator::evaluate` 使用实际访问次数计算分子。对每个客户集合、行数组合与模板，遍历不重复的客户乘子分配。`match` 用至多三个车辆乘子位置的子集动态规划，逐车更新已占用位置的最大增益，每辆车最多使用一次。全部外部车都参与匹配，提供初始对的车可落选。匹配在给定客户及其乘子后最优，整个客户搜索仍是启发式。
 5. `Mixed::growMemory` 对每个起点独立构图。完整前缀余数从该车分子或零开始。终值以上的余数、自身逆序对应强制记忆，其他逆序对生成冲突边。先保留基础客户、旧记忆和强制节点，再按剩余度数贪心覆盖并反向删冗余。无支持列的新起点只保留基础客户。该方法保证可行，不保证记忆最小。
 6. 混合割新行或扩张行在分离时和提交时分别复核。每条非零列的有限记忆系数须等于完整系数，包括极小正值与求解器容差内的负值。复核后用原 LP 值重算违反量。记忆超限时放弃候选，超过硬截止时间时丢弃中断批次，软工作上限只允许发布已经完整验证的候选。
@@ -90,7 +92,7 @@ python -B packages_dvrp/application/dvrp/test/cuts/run_mixed_r1c_comparison.py -
 
 三组统一使用 `--initial-cuts lm --profile aligned --resource-mode full --lm-scope per-start`，不输入已知上界，不启用 RCC。表中策略仅用于正时刻。历史 `--combined` 使用旧的三组配置，不统一时刻 0，混合组同时使用普通客户割，不能与纯混合对照混用。
 
-脚本可追加 `--mixed-selection compact`，也可独立指定 `--mixed-updates N` 调节每轮更新上限。两者只传给 `mixed_only`，与 `--combined` 互斥。单独评价选割效果时保持 `--mixed-updates` 不变。脚本核对 CONFIG 中的请求参数和每阶段 STAGE_CUTS，发现策略不符时停止。
+脚本可追加 `--mixed-selection compact`，用 `--mixed-updates N` 调节每轮更新上限。两项只传给 `mixed_only`，与 `--combined` 互斥。脚本核对 CONFIG 和逐阶段 STAGE_CUTS，拒绝混入旧专用搜索的日志。
 
 1. `samples` 在 [event_v1 清单](../../../packages_dvrp/application/dvrp/instance/chen_xu_2006_event_v1/manifest.csv)中固定选取 rc103、r102、c201、rc202、r201、c104 的第 1 条轨迹并核对文件摘要。每例连续跑三组，六种先后顺序各一次。以 rc103 为例，初始 50 客户，三组各自从零时刻开始，预期经历 51 个决策阶段。
 2. `execute` 在单阶段时限之外按整条轨迹计时，到时终止当前求解进程，保留已刷新日志。`read_run` 核对 CONFIG、割统计、退出码、SUMMARY、已完成阶段数和服务人数。外层超时可能缺少最后一阶段的定价和割统计。
@@ -106,6 +108,8 @@ python -B packages_dvrp/application/dvrp/test/cuts/run_mixed_r1c_comparison.py -
 | `completed_dynamic_s` | 已成功完成且有计时记录的动态阶段累计耗时，配合 `completed_dynamic_stages` 核对进度 |
 
 `stages.csv` 的 `phase` 由 `STAGE time` 划分，阶段求解耗时取 `METRICS elapsed_seconds`。例如 rc103 的静态时间取第 0 阶段，动态时间累计第 1 至 50 阶段。未完成轨迹的 `dynamic_s` 和 `solve_s` 留空。动态阶段超时时保留已完成的静态时间。
+
+`runs.csv` 中带 `dynamic_` 前缀的工作量与动态计时使用同一批有计时、已接受的正时刻阶段。`dynamic_labels`、`dynamic_dominance_checks` 和分层定价次数覆盖整棵树。`dynamic_root_batches`、`dynamic_root_updates`、`dynamic_root_memory_calls`、`dynamic_root_cut_rank1_calls` 分别统计根节点有更新的批次数、更新行数、记忆构造调用及 Rank-1 加割后定价调用。未完成的轨迹只可核对已完成部分。
 
 可加 `--dry-run` 校验清单并打印计划，或用 `--smoke --seconds 10` 切换为两份三客户输入。六次冒烟已通过，结果保存在单独的 `smoke-only-时间戳` 目录。[离线测试](../../../packages_dvrp/application/dvrp/test/cuts/test_mixed_r1c_comparison.py)覆盖限时、配置核验、阶段分类、部分日志和配对统计。正式样本结果以实际运行的报告为准。
 
@@ -147,9 +151,110 @@ foreach ($item in $files) {
 
 [专项测试](../../../packages_dvrp/application/dvrp/test/cuts/mixed_r1c_test.cpp)覆盖车辆身份、直接返场、ng 重复访问、前缀强制记忆、逆序冲突、记忆收缩、最窄候选扩展、条件最优分配、RMP 回填与新列、弧记忆转换隔离、双向定价、枚举和 BPC。用 24 组四客户支持列对照穷举，核对 96 个正违反的最优分配结果，其中 51 个涉及多辆车。该规模保留所有客户对，不能推断截断搜索的召回率。
 
-本次使用 CPLEX Release，无已知上界。53 项测试全部通过，其中 11 项为混合割专项。以下为小规模回归清单，覆盖新功能及原有客户割、定价、列生成、分支和配置。未运行批量轨迹、Gurobi 对照或参数调优。
+首版使用 CPLEX Release，无已知上界。53 项测试全部通过，其中 11 项为混合割专项。以下为小规模回归清单，覆盖新功能及原有客户割、定价、列生成、分支和配置。
 
 ```powershell
 cmake --build build/mixed-r1c --config Release -j 6 --target dvrp_mixed_r1c_test dvrp_solve dvrp_solver_profile_test dvrp_cut_pricing_test dvrp_cut_cg_test dvrp_cut_bp_test dvrp_node_enumeration_test dvrp_lm_src_test dvrp_rank1_default_test dvrp_arc_memory_test
 ctest --test-dir build/mixed-r1c -C Release --output-on-failure --no-tests=error --timeout 90 -R '^dvrp_(mixed_r1c_.*|rank1_default_.*|lm_src_.*|solver_profile_.*|arc_memory_(automaton|construction|shrink|limits|separation)|cut_pricing_(lm_fixtures|lm_isolation|lm_dominance|lm_suffixes|prepared)|cut_cg_(lm_matrix|lm_memory|lm_automatic|lm_partial|rank1_manual|lm_ng_rebuild)|cut_bp_(fixtures|inheritance|routeopt_schedule)|node_enumeration_final_mip)$'
 ```
+
+## 7. 固定动态阶段的过程诊断
+
+[测试目录](../../../packages_dvrp/application/dvrp/test/cuts/trace/)提供独立回放，限 B03 诊断。生产目标、分离决策、检验数和支配规则均保持原样。[六阶段分析](../结果/DVRP混合R1C分起点记忆与定价过程诊断.md)给出了相同输入下的工作量与判读边界。
+
+### 7.1 回放范围与命令
+
+在仓库根目录运行。`$history` 指向已有的三组轨迹批次，其 `plan.json` 需包含实例散列，并保留各实例的 `-lm.log` 和 `-mixed_only.log`。使用未创建过的构建目录，编译时复制工作树中 Git 已跟踪的 DVRP 源文件，修改副本并保存复制前的文件散列。若插入位置不再唯一，构建中止，需先复核新版求解器。
+
+```powershell
+$trace = "packages_dvrp/application/dvrp/test/cuts/trace"
+$history = "build/mixed-r1c-bench/sample-only-20261224-220332-005411"
+$dir = "build/r1trace-" + (Get-Date -Format "yyyyMMdd-HHmmss")
+python -B "$trace/build_trace.py" $dir --cplex-root "D:/Applications/Development Tools/CPLEX_Studio221/cplex"
+if ($LASTEXITCODE -ne 0) { throw "构建失败" }
+python -B "$trace/run_trace.py" $dir --history $history
+if ($LASTEXITCODE -ne 0) { throw "阶段回放失败" }
+$main = (Get-ChildItem -LiteralPath $dir -Directory -Filter 'run-*' | Sort-Object Name | Select-Object -Last 1).FullName
+python -B "$trace/run_trace.py" $dir --history $history --explain-rc202
+if ($LASTEXITCODE -ne 0) { throw "支配补偿核验失败" }
+$detail = (Get-ChildItem -LiteralPath $dir -Directory -Filter 'run-*' | Sort-Object Name | Select-Object -Last 1).FullName
+python -B "$trace/summarize_trace.py" $main --rc202-detail $detail
+```
+
+`run_trace.py` 顺序回放 RC103 第 2、4、8、15 阶段、RC202 第 1 阶段与 R102 第 3 阶段。在 Windows 上求解进程使用较低优先级，单次上限 600 秒。第二次只核验 RC202 第 1 阶段。只做主回放时可跳过第二次回放，改用 `python -B "$trace/summarize_trace.py" $main`。
+
+### 7.2 控制与记录
+
+1. `replay_main.cpp` 使用普通组目标阶段之前已接受的路线和动态控制器推进状态，逐阶段核对起点与事件。目标阶段只读状态，关闭历史日志后才启动 BPC。禁用已知上界。回放结束后脚本独立核对各组历史日志的状态、策略和目标。`manifest.json` 保存命令、散列及过程差异 `drift`。若有差异，应先查明原因再解释计数。
+2. `calls.csv` 每次定价一行。`node=0` 为根节点，`generated` 含双向初始标签，`f_customers` 和 `b_customers` 排除初始标签。`qualified`、`blocked` 分别记录 EXACT 通过前置条件和最后未通过割补偿的次数。`physical` 用于核算不区分割记忆的起点组数，`groups` 为完整分组，`launched` 为实际启动数。`joins` 与生产日志的 `join_checks` 对齐，起点直连后缀另记 `suffix_tests`。
+3. `memory.csv` 每次调用的每条非零对偶割一行，按起点列出初始分子、记忆客户数、额外客户数和分组。`memory_groups` 对应单条割，`plan_groups` 对应全部活跃割的联合划分。`residue.csv` 仅在纯混合候选提交检查中生成，分别用真实车辆初值和零初值重算副本，保留同一继承记忆。`added` 与 `removed` 记录实际集合和零初值集合的双向差集大小。
+4. `veto.csv` 只在逐条核验时生成。`slot` 对应当次 `memory.csv` 中从零起算的行顺序。对同一受阻标签对，`needed` 计仅去掉该项后能通过的次数，`alone` 计该项单独就能阻止支配的次数。两种重算均不返回给标签算法。
+5. `summarize_trace.py` 核对完整配对、首次活跃割前的定价记录、前后向计数、活跃割行数、记忆与分组一致性。`summary.csv` 汇总阶段，`levels.csv` 按节点范围及定价层次分别汇总，各子集有重叠。`memory_summary.csv`、`residue_summary.csv` 分别汇总实际定价和构造副本。提供逐条核验目录时，先核对源文件及两次回放明细，再写入 `rc202_veto.csv`。
+
+当前汇总器按本批次的双向成本定价、节点记忆及完整后向分组执行检查。若启用其他路径或发生安全弧重试，应重新审查统计口径。诊断构建含重算和文件写入，不用于比较耗时。
+
+## 8. 纯混合根节点核查
+
+[根节点全库核查与列池证书](../结果/DVRP混合R1C根节点全库核查与列池证书.md)回答旧分离器在停割点可能漏掉哪些行。工具在 [test/cuts/trace](../../../packages_dvrp/application/dvrp/test/cuts/trace/) 下。Python 核查用 NumPy、SciPy，重建历史时还需要 CMake、C++20、CPLEX 和旧批次的 `plan.json`、普通与纯混合日志。下面在仓库根目录执行。独立证书和单元测试不需要旧批次或 CPLEX。
+
+```powershell
+$trace = 'packages_dvrp/application/dvrp/test/cuts/trace'
+python -B -m unittest discover -s $trace -p test_root_audit.py -v
+python -B "$trace/audit_witness.py" "$trace/rc103_stage2_witness.json"
+```
+
+### 8.1 采集与核查
+
+`build_trace.py` 只向新建的构建副本注入读取点。`--root-audit` 使用历史的默认束搜索、每轮最多 24 条和 `compact`，一次只接受一个有外部车辆的纯混合动态阶段。目标根节点必须在同一版本的精确定价下以 LP 收敛结束，根节点直接整数闭合、超时或过程计数漂移会拒绝作为历史复现。回放完成后的独立调用才记录原分离器在停止点会提出什么。根节点阶段整数解仅供事后检查。
+
+```powershell
+$hist = 'build/mixed-r1c-bench/sample-only-20261224-220332-005411'
+$diag = 'build/mixed-root-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+$cplex = 'D:/Applications/Development Tools/CPLEX_Studio221/cplex'
+python -B "$trace/build_trace.py" $diag --root-audit --cplex-root $cplex
+python -B "$trace/run_trace.py" $diag --history $hist --root-audit rc103:2
+$run = (Get-ChildItem -LiteralPath $diag -Directory -Filter 'run-*' | Sort-Object Name | Select-Object -Last 1).FullName
+python -B "$trace/audit_library.py" $run --customers
+python -B "$trace/audit_witness.py" "$trace/rc103_stage2_witness.json" --match $run
+python -B "$trace/audit_pool.py" $run --ceilings --probe '4:65,57,24,48,18,21,19,20,51,95,91'
+```
+
+`audit_snapshot.py` 校验来源摘要、起点资源、全部列和路径权重。`audit_library.py` 按模板和行组成枚举，并独立核对每个已访问组合的最优值。`audit_pool.py` 先验证原批次，再比较扩充、完整系数与对偶补记，`--ceilings` 会放宽行数与状态额度。`--probe` 格式为外车编号后接客户原始编号序列，只检查一条指定路径。`--match` 和上面的具体路径仅适用已记录的 RC103 第 2 阶段。
+
+### 8.2 同点重定价
+
+```powershell
+$env:OPENBLAS_NUM_THREADS = '1'
+$env:MKL_NUM_THREADS = '1'
+$env:OMP_NUM_THREADS = '1'
+$modes = @('base','legacy','customer','augmented','protected','sparse','legacy-adaptive','customer-adaptive','augmented-adaptive')
+python -B "$trace/audit_pricing.py" $run @modes --direction both
+python -B "$trace/audit_pricing.py" $run @modes --direction forward
+```
+
+`audit_pricing.py` 每个模式输出一行 JSON。`base` 保留全部背景行，`legacy` 追加旧分离器的原批次，`customer` 追加普通客户组，`augmented` 追加扩充候选的同额度批次。`protected` 对扩充批次只在原池补记，`sparse` 进一步只保留非零价格更新。`-adaptive` 每次加列后都恢复给定完整系数对偶的可行性。`start_entries` 和 `end_entries` 仅统计更新批次，`trace` 给出每次重新定价的最小检验数、新列数量和标签数。
+
+[dvrp_audit_customer](../../../packages_dvrp/application/dvrp/test/cuts/trace/audit_customer.cpp)用普通客户分离器选择增量行。[dvrp_audit_price](../../../packages_dvrp/application/dvrp/test/cuts/trace/audit_price.cpp)按原阶段和 ng 邻域重建定价输入。所有模式保留未被替换的原有行，不分支、不退割、不继续分离。结果只比较这批行在同一背景下的效果。
+
+## 9. 通用分离的阶段回放
+
+[回放脚本](../../../packages_dvrp/application/dvrp/test/cuts/trace/compare_stages.py)以相同的阶段状态比较普通客户加权 lm-SRC（`lm`）和纯混合 R1C（`beam`）。`beam` 是回放组名。求解器用 `--mixed-r1c only` 启用纯混合割，客户集合按第 3 节生成。回放默认使用 `compact` 和每轮 24 条的更新上限，与历史基线对齐。第 2 节的生产默认值不变。
+
+下列命令须在仓库根目录运行。历史目录应含原实例对应的 `plan.json`、普通组和纯混合组的完整日志，且实例路径与日志记录一致。每次构建使用新目录。只核对工作量时可将 `--record-selection` 换成 `--replay-only`，同时省略最后一行的 `--verify-selections`。
+
+```powershell
+$trace = 'packages_dvrp/application/dvrp/test/cuts/trace'
+$hist = 'build/mixed-r1c-bench/sample-only-20261224-220332-005411'
+$target = 'build/mixed-paired-' + (Get-Date -Format 'yyyyMMdd-HHmmss')
+$cplex = 'D:/Applications/Development Tools/CPLEX_Studio221/cplex'
+python -B "$trace/build_trace.py" $target --record-selection --cplex-root $cplex
+python -B "$trace/compare_stages.py" $target --history $hist --cases c201:3 r201:20 --arms lm beam --updates 24
+$paired = Get-ChildItem -LiteralPath $target -Directory -Filter 'paired-*'
+python -B "$trace/summarize_stages.py" "$target/work.csv" $paired.FullName --verify-selections
+```
+
+[汇总程序](../../../packages_dvrp/application/dvrp/test/cuts/trace/summarize_stages.py)要求每个阶段的普通组和各额度的纯混合组齐全，并核对构建、状态、目标与日志摘要。启用选割核查后，按起点和实际访问次数重算非零列系数与违反量。`audit_new_triples` 统计通用流程新选出的三客户一车割，旧行更新另计。
+
+2026-12-29 使用 `ce079eb` 的生产代码、CPLEX Release 和独立记录工具，无已知上界。C201 第 3 阶段两组最优值均为 44.8，R201 第 20 阶段均为 209.5。后者的通用分离选中 24 条混合割，其中 2 条为三客户一车。两个阶段均通过历史工作量和逐列核查。这项检查只验证配置、候选与计数，不用于估计加速比。
+
+[原专用搜索的阶段回放](../结果/DVRP混合R1C三客户一车分离与阶段回放.md)保留为历史记录。旧三组日志可单独复核，当前回放只生成上述两组。
