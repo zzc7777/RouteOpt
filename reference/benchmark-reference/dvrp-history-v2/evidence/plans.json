@@ -1,0 +1,1196 @@
+{
+ "legacy1": {
+  "role": "development",
+  "exe": "4dec34bcc16903f777f7edfa546abca5c06ee2570e74775791bd7119f17d098e",
+  "reps": 1,
+  "seed": 18829,
+  "arms": {
+   "A": {
+    "HP_ARM10": "A",
+    "HP_METHOD": "cold"
+   },
+   "P": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0"
+   },
+   "B": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "blank.hL3",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0"
+   },
+   "G": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut.hL3",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0"
+   },
+   "G0": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "drop.hL3",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0"
+   },
+   "L": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut.hL3-DM1",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0"
+   },
+   "H": {
+    "HP_METHOD": "blank.hZ0",
+    "HP_ARM10": "H",
+    "HP_RETAIN11": "0",
+    "HP_PLAN11": "0",
+    "HP_AT11": "1",
+    "HP_ALLOC11": "union",
+    "HP_FLOOR11": "0",
+    "HP_WIDTH11": "5",
+    "HP_WEIGHT11": "0",
+    "HP_TREE11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_POLICY11": "ordered17",
+    "HP_KIND17": "H"
+   },
+   "T": {
+    "HP_METHOD": "blank.hZ0",
+    "HP_ARM10": "T",
+    "HP_RETAIN11": "0",
+    "HP_PLAN11": "0",
+    "HP_AT11": "1",
+    "HP_ALLOC11": "union",
+    "HP_FLOOR11": "0",
+    "HP_WIDTH11": "5",
+    "HP_WEIGHT11": "0",
+    "HP_TREE11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_POLICY11": "ordered17",
+    "HP_KIND17": "T",
+    "HP_MODEL17": "T.bin"
+   }
+  },
+  "weights": {
+   "T.bin": "9812d934817494201cf6894aceb5e66e7ead1b22837a2f7c850662d38725b7a8"
+  },
+  "source_hash": "946514a6cbaf4a45001fbcc8ba08e4afd582f49521ddedc3f23a711220a33fae",
+  "plan_hash": "cd04f6028d395d3a9126038204a1d9949ff253bb2aaac256feb9b2a1996017ad",
+  "states": 12
+ },
+ "screen": {
+  "role": "development",
+  "exe": "5162f5fbfe3e767b775a73594613dccb877b041e5f08e97a053badc9c272b78d",
+  "reps": 1,
+  "seed": 18829,
+  "arms": {
+   "A": {
+    "HP_ARM10": "A",
+    "HP_METHOD": "cold"
+   },
+   "G": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut.hL3",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0"
+   },
+   "N": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "net",
+    "HP_MODEL18": "price18.txt",
+    "HP_K18": "160"
+   },
+   "R": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut.hL3",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "cover",
+    "HP_K18": "160"
+   },
+   "F": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut.hL3",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "rank",
+    "HP_K18": "160"
+   },
+   "M": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut.hL3",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "net",
+    "HP_MODEL18": "price18.txt",
+    "HP_K18": "160"
+   }
+  },
+  "weights": {
+   "price18.txt": "6c1c41add2c8924c64fffc1a9934624e8ef86484c0d7d28a1493596bf74c0d01"
+  },
+  "source_hash": "b9ff3ed9f9f4b9f86f4d64033e5c8b6cb8bc57fa181488940e9f370ce8b8aceb",
+  "plan_hash": "ae05da4da1c36541aec6a5761b5505e6f9346ba845574093e3b40fb5525c29ea",
+  "states": 12
+ },
+ "joint": {
+  "role": "development",
+  "exe": "3c2549837f4cd5ba4e8164777b11a8bd605f64022484a4b0dc255895efdb16e6",
+  "reps": 1,
+  "seed": 182112,
+  "arms": {
+   "A": {
+    "HP_ARM10": "A",
+    "HP_METHOD": "cold"
+   },
+   "G": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut.hL3",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0"
+   },
+   "M": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "net",
+    "HP_MODEL18": "price18.txt",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2"
+   },
+   "R": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "cover",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2"
+   },
+   "J": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "net",
+    "HP_MODEL18": "price18.txt",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3"
+   }
+  },
+  "weights": {
+   "price18.txt": "6c1c41add2c8924c64fffc1a9934624e8ef86484c0d7d28a1493596bf74c0d01"
+  },
+  "source_hash": "f418669b0052caab3363817ef4d3dd610d177f34231fdd52c160943212708e01",
+  "plan_hash": "ba9a663be7223433cf31ff2d3000519fbf1c028114486c25025ab5c0c0435ba9",
+  "states": 12
+ },
+ "loss": {
+  "role": "development",
+  "exe": "3c2549837f4cd5ba4e8164777b11a8bd605f64022484a4b0dc255895efdb16e6",
+  "reps": 1,
+  "seed": 18104,
+  "arms": {
+   "A": {
+    "HP_ARM10": "A",
+    "HP_METHOD": "cold"
+   },
+   "G": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut.hL3",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0"
+   },
+   "M": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "net",
+    "HP_MODEL18": "path18.txt",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2"
+   },
+   "R": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "cover",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2"
+   },
+   "V": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "net",
+    "HP_MODEL18": "price18.txt",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2"
+   }
+  },
+  "weights": {
+   "path18.txt": "d3c77a1cd3c2694c6e0c570c07c76ad894e98d1b9dbaffcd720104f1666cb499",
+   "price18.txt": "6c1c41add2c8924c64fffc1a9934624e8ef86484c0d7d28a1493596bf74c0d01"
+  },
+  "source_hash": "687021acb7eddfa4bf557feb6954f6b0f4b6ae1daa6c47cfe4578eacbc08b9a2",
+  "plan_hash": "c88215ed5d4e32a71039c7e5329aac3641d74d8e06fb588486fbc704c2300550",
+  "states": 12
+ },
+ "families": {
+  "role": "development",
+  "exe": "3c9d38464dfe847a4fa2b1201be2e12e543e618eb3d44ea4390e944091d2fb1c",
+  "reps": 1,
+  "seed": 182331,
+  "arms": {
+   "A": {
+    "HP_ARM10": "A",
+    "HP_METHOD": "cold"
+   },
+   "G": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut.hL3",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0"
+   },
+   "M": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "net",
+    "HP_MODEL18": "path18.txt",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2",
+    "HP_NOVEL18": "1"
+   },
+   "R": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "cover",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2",
+    "HP_NOVEL18": "1"
+   },
+   "E": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "net",
+    "HP_MODEL18": "path18.txt",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2",
+    "HP_NOVEL18": "1",
+    "HP_PASSES18": "3",
+    "HP_REPAIR18": "1"
+   },
+   "D": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "cover",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2",
+    "HP_NOVEL18": "1",
+    "HP_PASSES18": "3",
+    "HP_REPAIR18": "1"
+   }
+  },
+  "weights": {
+   "path18.txt": "d3c77a1cd3c2694c6e0c570c07c76ad894e98d1b9dbaffcd720104f1666cb499"
+  },
+  "source_hash": "8fb5dfa1edcdd393eefccb74c7d74990bd971c542c3eed221a93365e4b988224",
+  "plan_hash": "180b4cc2fbd819e5e330e54501ddc41205656e27d7eb2e4167cb2f47912df60a",
+  "states": 12,
+  "primary": "E",
+  "matched": "D"
+ },
+ "confirm": {
+  "role": "development",
+  "exe": "3c9d38464dfe847a4fa2b1201be2e12e543e618eb3d44ea4390e944091d2fb1c",
+  "reps": 2,
+  "seed": 181829,
+  "arms": {
+   "A": {
+    "HP_ARM10": "A",
+    "HP_METHOD": "cold"
+   },
+   "G": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut.hL3",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0"
+   },
+   "R": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "cover",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2",
+    "HP_NOVEL18": "1",
+    "HP_PASSES18": "3",
+    "HP_REPAIR18": "1"
+   },
+   "M": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "net",
+    "HP_MODEL18": "path18.txt",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2",
+    "HP_NOVEL18": "1",
+    "HP_PASSES18": "3",
+    "HP_REPAIR18": "1"
+   },
+   "V": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "net",
+    "HP_MODEL18": "neutral18.txt",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2",
+    "HP_NOVEL18": "1",
+    "HP_PASSES18": "3",
+    "HP_REPAIR18": "1"
+   }
+  },
+  "weights": {
+   "path18.txt": "d3c77a1cd3c2694c6e0c570c07c76ad894e98d1b9dbaffcd720104f1666cb499",
+   "neutral18.txt": "76989e9ef1851a4e494a20e645a9022ddc5f2e0132e2070d29eab22cc8509c83"
+  },
+  "source_hash": "52d7771e26539f7d66ffcaa0f71e2030dc9112583636f994043350b70b7c2182",
+  "plan_hash": "1bdad65ebe04bd83be2d88802139b8c2131b42e46a795c695108f966d1b0ecbf",
+  "states": 27,
+  "primary": "M",
+  "matched": "R"
+ },
+ "stress": {
+  "role": "development",
+  "exe": "3c9d38464dfe847a4fa2b1201be2e12e543e618eb3d44ea4390e944091d2fb1c",
+  "reps": 1,
+  "seed": 17906,
+  "arms": {
+   "A": {
+    "HP_ARM10": "A",
+    "HP_METHOD": "cold"
+   },
+   "G": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut.hL3",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0"
+   },
+   "R": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "cover",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2",
+    "HP_NOVEL18": "1",
+    "HP_PASSES18": "3",
+    "HP_REPAIR18": "1"
+   },
+   "M": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "net",
+    "HP_MODEL18": "path18.txt",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2",
+    "HP_NOVEL18": "1",
+    "HP_PASSES18": "3",
+    "HP_REPAIR18": "1"
+   }
+  },
+  "weights": {
+   "path18.txt": "d3c77a1cd3c2694c6e0c570c07c76ad894e98d1b9dbaffcd720104f1666cb499"
+  },
+  "source_hash": "8e271ce181dbfee4c42dadf4f0978a8550aa9c9e4a940da4a0efd2a5d34c429a",
+  "plan_hash": "5bd4b42dd3f1aede04f07e6c8662e20f7c60042c87314ac8d18e7080a47d82bc",
+  "states": 2,
+  "primary": "M",
+  "matched": "R"
+ },
+ "release": {
+  "role": "development",
+  "exe": "0e649d6af6ee5342ee1b537b404484b19ef23bb6c8e62146c5363d47b7544111",
+  "reps": 1,
+  "seed": 181522,
+  "arms": {
+   "A": {
+    "HP_ARM10": "A",
+    "HP_METHOD": "cold"
+   },
+   "M": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "net",
+    "HP_MODEL18": "path18.txt",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2",
+    "HP_NOVEL18": "1",
+    "HP_PASSES18": "3",
+    "HP_REPAIR18": "1",
+    "HP_LAZY18": "1",
+    "HP_RELEASE18": "1"
+   },
+   "J": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "net",
+    "HP_MODEL18": "path18.txt",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2",
+    "HP_NOVEL18": "1",
+    "HP_PASSES18": "3",
+    "HP_REPAIR18": "1",
+    "HP_LAZY18": "1"
+   }
+  },
+  "weights": {
+   "path18.txt": "d3c77a1cd3c2694c6e0c570c07c76ad894e98d1b9dbaffcd720104f1666cb499"
+  },
+  "source_hash": "a82f407cfe58f8e58b5afa6ad7717b698679924883349747896a65dfe8b9049a",
+  "plan_hash": "81d9c601f855c600e689ad4134225d89a7ffda0a4bd22b4c4c0019c402011ee0",
+  "states": 2
+ },
+ "finaldev": {
+  "role": "development",
+  "exe": "0e649d6af6ee5342ee1b537b404484b19ef23bb6c8e62146c5363d47b7544111",
+  "reps": 2,
+  "seed": 181229,
+  "arms": {
+   "A": {
+    "HP_ARM10": "A",
+    "HP_METHOD": "cold"
+   },
+   "G": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut.hL3",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0"
+   },
+   "R": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "cover",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2",
+    "HP_NOVEL18": "1",
+    "HP_PASSES18": "3",
+    "HP_REPAIR18": "1",
+    "HP_LAZY18": "1",
+    "HP_RELEASE18": "1"
+   },
+   "M": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "net",
+    "HP_MODEL18": "path18.txt",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2",
+    "HP_NOVEL18": "1",
+    "HP_PASSES18": "3",
+    "HP_REPAIR18": "1",
+    "HP_LAZY18": "1",
+    "HP_RELEASE18": "1"
+   },
+   "V": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "net",
+    "HP_MODEL18": "neutral18.txt",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2",
+    "HP_NOVEL18": "1",
+    "HP_PASSES18": "3",
+    "HP_REPAIR18": "1",
+    "HP_LAZY18": "1",
+    "HP_RELEASE18": "1"
+   },
+   "J": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "net",
+    "HP_MODEL18": "path18.txt",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2",
+    "HP_NOVEL18": "1",
+    "HP_PASSES18": "3",
+    "HP_REPAIR18": "1",
+    "HP_LAZY18": "1",
+    "HP_RELEASE18": "0"
+   }
+  },
+  "weights": {
+   "path18.txt": "d3c77a1cd3c2694c6e0c570c07c76ad894e98d1b9dbaffcd720104f1666cb499",
+   "neutral18.txt": "76989e9ef1851a4e494a20e645a9022ddc5f2e0132e2070d29eab22cc8509c83"
+  },
+  "source_hash": "77fc3e048d36ad95943bc38e128b79bc18b0a1fdcc2792d87a4d6d2d42a19ad5",
+  "plan_hash": "18e2175c081c03cd310fc941967e6e6dc1f01e98c0f9df4387ff89ce8926e0ee",
+  "states": 27,
+  "primary": "V",
+  "matched": "R"
+ },
+ "smallX": {
+  "role": "pilot",
+  "exe": "3c9d38464dfe847a4fa2b1201be2e12e543e618eb3d44ea4390e944091d2fb1c",
+  "reps": 2,
+  "seed": 180419,
+  "arms": {
+   "A": {
+    "HP_ARM10": "A",
+    "HP_METHOD": "cold"
+   },
+   "G": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut.hL3",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0"
+   },
+   "R": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "cover",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2",
+    "HP_NOVEL18": "1",
+    "HP_PASSES18": "3",
+    "HP_REPAIR18": "1"
+   },
+   "M": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "net",
+    "HP_MODEL18": "path18.txt",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2",
+    "HP_NOVEL18": "1",
+    "HP_PASSES18": "3",
+    "HP_REPAIR18": "1"
+   },
+   "V": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "net",
+    "HP_MODEL18": "neutral18.txt",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2",
+    "HP_NOVEL18": "1",
+    "HP_PASSES18": "3",
+    "HP_REPAIR18": "1"
+   }
+  },
+  "weights": {
+   "neutral18.txt": "76989e9ef1851a4e494a20e645a9022ddc5f2e0132e2070d29eab22cc8509c83",
+   "path18.txt": "d3c77a1cd3c2694c6e0c570c07c76ad894e98d1b9dbaffcd720104f1666cb499"
+  },
+  "dates": [
+   {
+    "case": "d0000",
+    "parent": "xtw_n172",
+    "planned": "100",
+    "known_layout": "False",
+    "initial": "Optimal",
+    "t0_s": "0.0008016999999999999",
+    "reached": "50",
+    "end": "Error",
+    "complete": "0",
+    "not_reached": "50",
+    "planned_sample": "25,50,75",
+    "sampled": "2"
+   },
+   {
+    "case": "d0003",
+    "parent": "xtw_n101",
+    "planned": "59",
+    "known_layout": "False",
+    "initial": "Optimal",
+    "t0_s": "28.4895126",
+    "reached": "1",
+    "end": "TimeLimit",
+    "complete": "0",
+    "not_reached": "58",
+    "planned_sample": "15,30,44",
+    "sampled": "0"
+   },
+   {
+    "case": "d0002",
+    "parent": "xtw_n134",
+    "planned": "71",
+    "known_layout": "False",
+    "initial": "TimeLimit",
+    "t0_s": "45.0162665",
+    "reached": "0",
+    "end": "TimeLimit",
+    "complete": "0",
+    "not_reached": "71",
+    "planned_sample": "18,36,53",
+    "sampled": "0"
+   },
+   {
+    "case": "d0001",
+    "parent": "xtw_n120",
+    "planned": "78",
+    "known_layout": "False",
+    "initial": "Optimal",
+    "t0_s": "0.8755569999999999",
+    "reached": "6",
+    "end": "TimeLimit",
+    "complete": "0",
+    "not_reached": "72",
+    "planned_sample": "20,39,59",
+    "sampled": "0"
+   }
+  ],
+  "static": {
+   "xtw_n172": "9bc3a2d84e92ec1b514905d0d0e72e222668865e280d016fc364674462cfdb28",
+   "xtw_n101": "32ea8eeb2192d22d1bb74534148ece2178e0ec0670f9835d23e49525483ec3cb",
+   "xtw_n134": "d11e1191c5666b2c8e2c4995a498584f5c698094ee209a8145f2ece11a1a6f28",
+   "xtw_n120": "416875f230305eeaa553c6945090d6112c8e843bedf47674eaf3da5d61c64856"
+  },
+  "source_hash": "03c8613a6e2b5dd35c1b4dc50315977b93c3cb828592cdb9e345b09243fe3eca",
+  "plan_hash": "8e2d3b4ffb3a68b0c5dea681e07635ec1f1ade817dadfc5a9747fad9ba363aff",
+  "states": 2,
+  "primary": "M",
+  "matched": "R"
+ },
+ "smallH": {
+  "role": "pilot",
+  "exe": "3c9d38464dfe847a4fa2b1201be2e12e543e618eb3d44ea4390e944091d2fb1c",
+  "reps": 2,
+  "seed": 180419,
+  "arms": {
+   "A": {
+    "HP_ARM10": "A",
+    "HP_METHOD": "cold"
+   },
+   "G": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut.hL3",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0"
+   },
+   "R": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "cover",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2",
+    "HP_NOVEL18": "1",
+    "HP_PASSES18": "3",
+    "HP_REPAIR18": "1"
+   },
+   "M": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "net",
+    "HP_MODEL18": "path18.txt",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2",
+    "HP_NOVEL18": "1",
+    "HP_PASSES18": "3",
+    "HP_REPAIR18": "1"
+   },
+   "V": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "net",
+    "HP_MODEL18": "neutral18.txt",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2",
+    "HP_NOVEL18": "1",
+    "HP_PASSES18": "3",
+    "HP_REPAIR18": "1"
+   }
+  },
+  "weights": {
+   "neutral18.txt": "76989e9ef1851a4e494a20e645a9022ddc5f2e0132e2070d29eab22cc8509c83",
+   "path18.txt": "d3c77a1cd3c2694c6e0c570c07c76ad894e98d1b9dbaffcd720104f1666cb499"
+  },
+  "dates": [
+   {
+    "case": "d0003",
+    "parent": "hg_r2_2_1",
+    "planned": "100",
+    "known_layout": "False",
+    "initial": "Optimal",
+    "t0_s": "0.0007721999999999999",
+    "reached": "100",
+    "end": "Optimal",
+    "complete": "1",
+    "not_reached": "0",
+    "planned_sample": "25,50,75",
+    "sampled": "3"
+   },
+   {
+    "case": "d0005",
+    "parent": "hg_rc2_2_1",
+    "planned": "100",
+    "known_layout": "False",
+    "initial": "Optimal",
+    "t0_s": "0.0006175",
+    "reached": "100",
+    "end": "Optimal",
+    "complete": "1",
+    "not_reached": "0",
+    "planned_sample": "25,50,75",
+    "sampled": "3"
+   },
+   {
+    "case": "d0004",
+    "parent": "hg_rc1_2_1",
+    "planned": "100",
+    "known_layout": "False",
+    "initial": "Optimal",
+    "t0_s": "0.0008066",
+    "reached": "100",
+    "end": "Optimal",
+    "complete": "1",
+    "not_reached": "0",
+    "planned_sample": "25,50,75",
+    "sampled": "3"
+   },
+   {
+    "case": "d0000",
+    "parent": "hg_c1_2_1",
+    "planned": "100",
+    "known_layout": "False",
+    "initial": "Optimal",
+    "t0_s": "0.0005689",
+    "reached": "100",
+    "end": "Optimal",
+    "complete": "1",
+    "not_reached": "0",
+    "planned_sample": "25,50,75",
+    "sampled": "3"
+   },
+   {
+    "case": "d0002",
+    "parent": "hg_r1_2_1",
+    "planned": "100",
+    "known_layout": "False",
+    "initial": "Optimal",
+    "t0_s": "0.0005793",
+    "reached": "100",
+    "end": "Optimal",
+    "complete": "1",
+    "not_reached": "0",
+    "planned_sample": "25,50,75",
+    "sampled": "3"
+   },
+   {
+    "case": "d0001",
+    "parent": "hg_c2_2_1",
+    "planned": "100",
+    "known_layout": "False",
+    "initial": "Optimal",
+    "t0_s": "0.0005579",
+    "reached": "100",
+    "end": "Optimal",
+    "complete": "1",
+    "not_reached": "0",
+    "planned_sample": "25,50,75",
+    "sampled": "3"
+   }
+  ],
+  "static": {
+   "hg_r2_2_1": "614559102eaff35b4599910fb2232ef6a2b4cdce7c7687955247b624574e2579",
+   "hg_rc2_2_1": "91718fd52e26e04e3ea1e2022e2c022f17ab7155d14e5f08d0a71e4e1cba2bf6",
+   "hg_rc1_2_1": "7afc684285bcb349d42d17418a77e1a35fa138fd119d3a5cc8a80cd7803ba3e1",
+   "hg_c1_2_1": "8daf8afc8f6cadcc40004d22337455814a19b308e480d5e273c78d552ca905a1",
+   "hg_r1_2_1": "6612aff38a01bf3e2b194fec1ec9eaa4473f34572ed6a69f23f5a1dd2df0787b",
+   "hg_c2_2_1": "8637d27945d845bc54f7d43e1150c8937a08e4b298df9c5854e5c3b5c420a942"
+  },
+  "source_hash": "907a1f9abab14999443891b515a0e31286df086c3c8b02328f7ac7a933394e0a",
+  "plan_hash": "f43f43e0f6c297aae464a8ec05e8f69acc7acba6e8fc77f9ade76d8128c303e4",
+  "states": 18,
+  "primary": "M",
+  "matched": "R"
+ },
+ "smallQ": {
+  "role": "pilot",
+  "exe": "0e649d6af6ee5342ee1b537b404484b19ef23bb6c8e62146c5363d47b7544111",
+  "reps": 2,
+  "seed": 180419,
+  "arms": {
+   "A": {
+    "HP_ARM10": "A",
+    "HP_METHOD": "cold"
+   },
+   "G": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut.hL3",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0"
+   },
+   "R": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "cover",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2",
+    "HP_NOVEL18": "1",
+    "HP_PASSES18": "3",
+    "HP_REPAIR18": "1",
+    "HP_LAZY18": "1",
+    "HP_RELEASE18": "1"
+   },
+   "M": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "net",
+    "HP_MODEL18": "path18.txt",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2",
+    "HP_NOVEL18": "1",
+    "HP_PASSES18": "3",
+    "HP_REPAIR18": "1",
+    "HP_LAZY18": "1",
+    "HP_RELEASE18": "1"
+   },
+   "V": {
+    "HP_ARM10": "B",
+    "HP_POLICY11": "legacy18",
+    "HP_METHOD": "cut",
+    "HP_TREE11": "0",
+    "HP_RETAIN11": "0",
+    "HP_RAW11": "0",
+    "HP_PROMOTE11": "0",
+    "HP_MODE18": "net",
+    "HP_MODEL18": "neutral18.txt",
+    "HP_K18": "160",
+    "HP_GRAPH18": "3",
+    "HP_ANCHOR18": "2",
+    "HP_NOVEL18": "1",
+    "HP_PASSES18": "3",
+    "HP_REPAIR18": "1",
+    "HP_LAZY18": "1",
+    "HP_RELEASE18": "1"
+   }
+  },
+  "weights": {
+   "neutral18.txt": "76989e9ef1851a4e494a20e645a9022ddc5f2e0132e2070d29eab22cc8509c83",
+   "path18.txt": "d3c77a1cd3c2694c6e0c570c07c76ad894e98d1b9dbaffcd720104f1666cb499"
+  },
+  "dates": [
+   {
+    "case": "d0003",
+    "parent": "hg_r2_8_1",
+    "planned": "100",
+    "known_layout": "False",
+    "initial": "Optimal",
+    "t0_s": "0.0005715",
+    "reached": "100",
+    "end": "Optimal",
+    "complete": "1",
+    "not_reached": "0",
+    "planned_sample": "25,50,75",
+    "sampled": "3"
+   },
+   {
+    "case": "d0005",
+    "parent": "hg_rc2_8_1",
+    "planned": "100",
+    "known_layout": "False",
+    "initial": "Optimal",
+    "t0_s": "0.0007468",
+    "reached": "100",
+    "end": "Optimal",
+    "complete": "1",
+    "not_reached": "0",
+    "planned_sample": "25,50,75",
+    "sampled": "3"
+   },
+   {
+    "case": "d0004",
+    "parent": "hg_rc1_8_1",
+    "planned": "100",
+    "known_layout": "False",
+    "initial": "Optimal",
+    "t0_s": "0.0007057",
+    "reached": "100",
+    "end": "Optimal",
+    "complete": "1",
+    "not_reached": "0",
+    "planned_sample": "25,50,75",
+    "sampled": "3"
+   },
+   {
+    "case": "d0000",
+    "parent": "hg_c1_8_1",
+    "planned": "100",
+    "known_layout": "False",
+    "initial": "Optimal",
+    "t0_s": "0.0008285",
+    "reached": "100",
+    "end": "Optimal",
+    "complete": "1",
+    "not_reached": "0",
+    "planned_sample": "25,50,75",
+    "sampled": "3"
+   },
+   {
+    "case": "d0002",
+    "parent": "hg_r1_8_1",
+    "planned": "100",
+    "known_layout": "False",
+    "initial": "Optimal",
+    "t0_s": "0.0005516",
+    "reached": "100",
+    "end": "Optimal",
+    "complete": "1",
+    "not_reached": "0",
+    "planned_sample": "25,50,75",
+    "sampled": "3"
+   },
+   {
+    "case": "d0001",
+    "parent": "hg_c2_8_1",
+    "planned": "100",
+    "known_layout": "False",
+    "initial": "Optimal",
+    "t0_s": "0.0005374",
+    "reached": "100",
+    "end": "Optimal",
+    "complete": "1",
+    "not_reached": "0",
+    "planned_sample": "25,50,75",
+    "sampled": "3"
+   }
+  ],
+  "static": {
+   "hg_r2_8_1": "bbe1de56cb5fef2f16cb412c8318defeaad4ad93a7a95bed64fc0d9a18f801f0",
+   "hg_rc2_8_1": "4e74218bc197d4e1f3629b6e2e3e5bafab20ff7df25fedd87bad686cfa306f0a",
+   "hg_rc1_8_1": "d5b44a188308fe9664b4809168845d7138c151dcb05333b89b3beab0c606e3f5",
+   "hg_c1_8_1": "f021aac8abd35d80bb61a826fcbb98e9ad0a4abd9e7ce77e7a13df7fe2232f2c",
+   "hg_r1_8_1": "becbed7264da9c3647e043baeb66052ef86d77c984699f1d0593161e56dbc461",
+   "hg_c2_8_1": "e431c943ae2a4342d1a467adb0d23e35b08bb470fca3a93745c68b204d3ed60c"
+  },
+  "source_hash": "25ab28ec525e807e6b4731cc11f4535e977227615964a1d5281c9533643eb843",
+  "plan_hash": "f55e32ae16a3e7dcb984fafd5cce2291e8de9f5c48976b4aa31e591d2a06b30e",
+  "states": 18,
+  "primary": "V",
+  "matched": "R"
+ }
+}

@@ -1,0 +1,7 @@
+case,parent,planned,known_layout,initial,t0_s,reached,end,complete,not_reached,planned_sample,sampled
+d0003,hg_r2_10_1,100,False,Optimal,0.0008868999999999999,100,Optimal,1,0,"25,50,75",3
+d0005,hg_rc2_10_1,100,False,Optimal,0.0007253,100,Optimal,1,0,"25,50,75",3
+d0004,hg_rc1_10_1,100,False,Optimal,0.0007901,100,Optimal,1,0,"25,50,75",3
+d0000,hg_c1_10_1,100,False,Optimal,0.0007093000000000001,100,Optimal,1,0,"25,50,75",3
+d0002,hg_r1_10_1,100,False,Optimal,0.0007647999999999999,100,Optimal,1,0,"25,50,75",3
+d0001,hg_c2_10_1,100,False,Optimal,0.0005799,100,Optimal,1,0,"25,50,75",3

@@ -1,0 +1,130 @@
+{
+  "parents": [
+    "c107",
+    "rc207",
+    "c207",
+    "rc107",
+    "r109"
+  ],
+  "repeats": 1,
+  "common": [
+    "c107",
+    "rc207",
+    "c207",
+    "rc107",
+    "r109"
+  ],
+  "groups": {
+    "FU": {
+      "complete_runs": 5,
+      "runs": 5,
+      "completed_all_repetitions": [
+        "c107",
+        "rc207",
+        "c207",
+        "rc107",
+        "r109"
+      ],
+      "stopped": [],
+      "sum_all_wall_attempts_s": 164.6775330999808,
+      "median_common_wall_s": 7.017047300003469,
+      "min_common_wall_s": 0.9922413000022061,
+      "max_common_wall_s": 109.8008756999916,
+      "common_t0_s": 0.0029342,
+      "common_dyn_s": 164.1107198,
+      "common_total_s": 164.113654,
+      "common_outer_s": 164.6775330999808,
+      "common_distance": 5593.6,
+      "common_positive_optimal": 500.0,
+      "common_lp_s": 67.55576560000002,
+      "common_heuristic_s": 20.8808993,
+      "common_exact_s": 57.4711188,
+      "common_nodes": 1100.0,
+      "common_cg_iterations": 27556.0,
+      "common_network_s": 0.1542623,
+      "common_history_cols": 71032.0,
+      "vs_A_pct_dyn_s": 24.319,
+      "vs_A_pct_total_s": 24.3187,
+      "vs_A_pct_outer_s": 24.2587,
+      "common_faster_wall_days": 5,
+      "common_different_mileage": 3
+    },
+    "FH": {
+      "complete_runs": 5,
+      "runs": 5,
+      "completed_all_repetitions": [
+        "c107",
+        "rc207",
+        "c207",
+        "rc107",
+        "r109"
+      ],
+      "stopped": [],
+      "sum_all_wall_attempts_s": 176.38207039999543,
+      "median_common_wall_s": 7.754113800008781,
+      "min_common_wall_s": 0.980154599994421,
+      "max_common_wall_s": 101.28830809998908,
+      "common_t0_s": 0.0031396,
+      "common_dyn_s": 175.8336912,
+      "common_total_s": 175.8368308,
+      "common_outer_s": 176.38207039999543,
+      "common_distance": 5592.2,
+      "common_positive_optimal": 500.0,
+      "common_lp_s": 76.13527390000002,
+      "common_heuristic_s": 22.5978241,
+      "common_exact_s": 56.6785458,
+      "common_nodes": 1174.0,
+      "common_cg_iterations": 29367.0,
+      "common_network_s": 0.0,
+      "common_history_cols": 68275.0,
+      "vs_A_pct_dyn_s": 18.9128,
+      "vs_A_pct_total_s": 18.9126,
+      "vs_A_pct_outer_s": 18.8754,
+      "common_faster_wall_days": 4,
+      "common_different_mileage": 3
+    },
+    "A": {
+      "complete_runs": 5,
+      "runs": 5,
+      "completed_all_repetitions": [
+        "c107",
+        "rc207",
+        "c207",
+        "rc107",
+        "r109"
+      ],
+      "stopped": [],
+      "sum_all_wall_attempts_s": 217.42119769999408,
+      "median_common_wall_s": 16.67343979998259,
+      "min_common_wall_s": 1.4333641999983229,
+      "max_common_wall_s": 144.75975800000015,
+      "common_t0_s": 0.0031691999999999996,
+      "common_dyn_s": 216.8453211,
+      "common_total_s": 216.8484903,
+      "common_outer_s": 217.42119769999408,
+      "common_distance": 5676.6,
+      "common_positive_optimal": 500.0,
+      "common_lp_s": 74.04350409999999,
+      "common_heuristic_s": 52.8408846,
+      "common_exact_s": 70.0816929,
+      "common_nodes": 1382.0,
+      "common_cg_iterations": 40723.0,
+      "common_network_s": 0.0,
+      "common_history_cols": 0.0,
+      "vs_A_pct_dyn_s": 0.0,
+      "vs_A_pct_total_s": 0.0,
+      "vs_A_pct_outer_s": 0.0,
+      "common_faster_wall_days": 0,
+      "common_different_mileage": 0
+    }
+  },
+  "matched": {
+    "FU_FH": {
+      "wall_saved_pct": 6.6359,
+      "dynamic_saved_pct": 6.6671,
+      "dynamic_faster_days": 3,
+      "dynamic_net_seconds": 11.722971400000006,
+      "dynamic_share_pct": 22.2301
+    }
+  }
+}

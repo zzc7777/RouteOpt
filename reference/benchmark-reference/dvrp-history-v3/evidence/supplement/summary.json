@@ -1,0 +1,115 @@
+{
+  "mode": "pilot",
+  "independent_panel_declared": true,
+  "parents_planned": 6,
+  "parents_reached": 6,
+  "days": 6,
+  "initial_stops": 0,
+  "completed_cold_days": 6,
+  "dynamic_states": 18,
+  "unreachable": 0,
+  "positive_trial_count": 216,
+  "score45_s": {
+    "A": 0.1809646,
+    "FC": 0.13073345,
+    "FQ": 0.1169247,
+    "FY": 0.1722369,
+    "FH": 0.13795315,
+    "FU": 0.1377392
+  },
+  "uncapped_s": {
+    "A": 0.1809646,
+    "FC": 0.13073345000000003,
+    "FQ": 0.11692469999999999,
+    "FY": 0.1722369,
+    "FH": 0.13795315,
+    "FU": 0.1377392
+  },
+  "status_both_passes": {
+    "A": {
+      "Optimal": 36
+    },
+    "FC": {
+      "Optimal": 36
+    },
+    "FQ": {
+      "Optimal": 36
+    },
+    "FY": {
+      "Optimal": 36
+    },
+    "FH": {
+      "Optimal": 36
+    },
+    "FU": {
+      "Optimal": 36
+    }
+  },
+  "certified_by_pass": {
+    "A": [
+      18,
+      18
+    ],
+    "FC": [
+      18,
+      18
+    ],
+    "FQ": [
+      18,
+      18
+    ],
+    "FY": [
+      18,
+      18
+    ],
+    "FH": [
+      18,
+      18
+    ],
+    "FU": [
+      18,
+      18
+    ]
+  },
+  "lost_proofs_vs_A": {
+    "A": 0,
+    "FC": 0,
+    "FQ": 0,
+    "FY": 0,
+    "FH": 0,
+    "FU": 0
+  },
+  "saving_pct": {
+    "A": 0.0,
+    "FC": 27.757445378819945,
+    "FQ": 35.388081425870034,
+    "FY": 4.822876960466305,
+    "FH": 23.76788056890685,
+    "FU": 23.886108111752247
+  },
+  "candidate": "FQ",
+  "matched_rule": "FC",
+  "candidate_vs_rule_pct": 10.562522445479704,
+  "candidate_network_active_trials": 34,
+  "candidate_trials": 36,
+  "incremental_share": 0.21562728861225572,
+  "median_parent_pct": 40.038503614936715,
+  "parents_at_least_20": 4,
+  "leave_one_out_min_pct": 32.74761381340379,
+  "candidate_certified_count_not_lower": true,
+  "no_numerical_or_error": true,
+  "meets_external_project_screen": false,
+  "coordinates_planned": 5,
+  "coordinates_reached": 5,
+  "coordinate_leave_out_min_pct": 31.477485980932187,
+  "selected_stage_counts": [
+    18,
+    18
+  ],
+  "per_pass_saving_pct": [
+    35.666144848177616,
+    35.11563792311229
+  ],
+  "candidate_vs_G_pct": null,
+  "lock": "68a30524d283e2c38f2dbee8b26474119283b900d14f047757ffaf3cd5917c56"
+}

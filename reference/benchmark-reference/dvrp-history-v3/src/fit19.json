@@ -1,0 +1,19 @@
+{
+ "note": "Training diagnostics only. Leave one parent out for stopping head. GAT saw all training parents.",
+ "pairs": 162,
+ "parents": 14,
+ "all_V": 3.3816140499999996,
+ "always_early": 5.549260899999999,
+ "oof_head": {
+  "shifted": 97,
+  "wins": 93,
+  "seconds": 3.0557036
+ },
+ "oof_rule": {
+  "shifted": 105,
+  "wins": 98,
+  "seconds": 3.0632156999999998
+ },
+ "threshold": 800,
+ "weights": "9819bcf1020a7c0d4225740658bc7aca7bc8835b93ca40f3c25ed8d8fd001f6e"
+}

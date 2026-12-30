@@ -1,0 +1,148 @@
+{
+  "mode": "pilot",
+  "independent_panel_declared": true,
+  "parents_planned": 6,
+  "parents_reached": 6,
+  "days": 6,
+  "initial_stops": 0,
+  "completed_cold_days": 6,
+  "dynamic_states": 18,
+  "unreachable": 0,
+  "positive_trial_count": 324,
+  "score45_s": {
+    "A": 0.16068064999999998,
+    "FA": 0.1620274,
+    "G": 0.1579783,
+    "FG": 0.15187615,
+    "V": 0.15825385,
+    "FQ": 0.10625645,
+    "FL": 0.1336207,
+    "FH": 0.1275611,
+    "FU": 0.12168140000000001
+  },
+  "uncapped_s": {
+    "A": 0.16068065000000004,
+    "FA": 0.1620274,
+    "G": 0.1579783,
+    "FG": 0.15187615,
+    "V": 0.15825385000000003,
+    "FQ": 0.10625644999999999,
+    "FL": 0.13362069999999998,
+    "FH": 0.12756110000000004,
+    "FU": 0.12168139999999997
+  },
+  "status_both_passes": {
+    "A": {
+      "Optimal": 36
+    },
+    "FA": {
+      "Optimal": 36
+    },
+    "G": {
+      "Optimal": 36
+    },
+    "FG": {
+      "Optimal": 36
+    },
+    "V": {
+      "Optimal": 36
+    },
+    "FQ": {
+      "Optimal": 36
+    },
+    "FL": {
+      "Optimal": 36
+    },
+    "FH": {
+      "Optimal": 36
+    },
+    "FU": {
+      "Optimal": 36
+    }
+  },
+  "certified_by_pass": {
+    "A": [
+      18,
+      18
+    ],
+    "FA": [
+      18,
+      18
+    ],
+    "G": [
+      18,
+      18
+    ],
+    "FG": [
+      18,
+      18
+    ],
+    "V": [
+      18,
+      18
+    ],
+    "FQ": [
+      18,
+      18
+    ],
+    "FL": [
+      18,
+      18
+    ],
+    "FH": [
+      18,
+      18
+    ],
+    "FU": [
+      18,
+      18
+    ]
+  },
+  "lost_proofs_vs_A": {
+    "A": 0,
+    "FA": 0,
+    "G": 0,
+    "FG": 0,
+    "V": 0,
+    "FQ": 0,
+    "FL": 0,
+    "FH": 0,
+    "FU": 0
+  },
+  "saving_pct": {
+    "A": 0.0,
+    "FA": -0.8381531939284592,
+    "G": 1.6818142072489661,
+    "FG": 5.479502354514986,
+    "V": 1.5103249831264542,
+    "FQ": 33.87103549805156,
+    "FL": 16.840826820155364,
+    "FH": 20.612033869666302,
+    "FU": 24.27127970916223
+  },
+  "candidate": "FU",
+  "matched_rule": "FH",
+  "candidate_vs_rule_pct": 4.609320553052621,
+  "candidate_network_active_trials": 32,
+  "candidate_trials": 36,
+  "incremental_share": 0.15076443777764972,
+  "median_parent_pct": 38.32676613193303,
+  "parents_at_least_20": 4,
+  "leave_one_out_min_pct": 21.220818590656933,
+  "candidate_certified_count_not_lower": true,
+  "no_numerical_or_error": true,
+  "meets_external_project_screen": false,
+  "coordinates_planned": 5,
+  "coordinates_reached": 5,
+  "coordinate_leave_out_min_pct": 21.220818590656933,
+  "selected_stage_counts": [
+    18,
+    18
+  ],
+  "per_pass_saving_pct": [
+    23.470079660092726,
+    25.244237726098206
+  ],
+  "candidate_vs_G_pct": 22.97587706666041,
+  "lock": "759ad60149ed8b9f9fb1bcde134d07597e5e4d4ceec1a0fd2e4571488ad11ffa"
+}

@@ -1,0 +1,278 @@
+{
+  "bridge19": {
+    "split": "val",
+    "arms": [
+      "A",
+      "G",
+      "V",
+      "FG",
+      "FH",
+      "FU",
+      "FC",
+      "FQ"
+    ],
+    "passes": 2,
+    "exe": "45da972a879606f99aee1e3c3085ab829cbf9aeab8b3eb53014f1c091b60a187",
+    "plan": "ea889bcd8bc0102722a79586a4d930a630bbc1cefe35074cc80b24a939876b56",
+    "raw": "c61debaff6b4a0bb86730afeec1ee05ae2636598e2a207d1894d35782485a767"
+  },
+  "contrast": {
+    "split": "train",
+    "arms": [
+      "V",
+      "P3"
+    ],
+    "passes": 1,
+    "exe": "491afa73c96c9740d07295b3b034910d4ef762e603ea23ba97647da4ce2a1284",
+    "plan": "35548f54f549e76f8716affdc63afda52ad684fff94a6117ffa412c82f467cd7",
+    "raw": "ff0af65eceae084c766c54a841818bb1993738b809a6a630bc8185d39017235b"
+  },
+  "devfirst": {
+    "split": "val",
+    "arms": [
+      "A",
+      "G",
+      "C",
+      "V",
+      "Q",
+      "N",
+      "D"
+    ],
+    "passes": 2,
+    "exe": "e854313c696975d24a9c8c24e610e4493da69ef4efed666f21d58f0fdc609c97",
+    "plan": "9813551a5161c31b55c8d20cfc1fb04d7b38ca653a3c1f6bfa6f58ff43fe402a",
+    "raw": "ddada30b049c3c0ffab2e5bed391888ba168e0d9d2a0510a84e7ae048096e58d"
+  },
+  "difficult": {
+    "split": "val",
+    "arms": [
+      "A",
+      "G",
+      "C",
+      "V",
+      "Q"
+    ],
+    "passes": 2,
+    "exe": "e854313c696975d24a9c8c24e610e4493da69ef4efed666f21d58f0fdc609c97",
+    "plan": "c9e0e86ddcf4f340d6e9a9e1e4e3632db77484a9e486f30e05e3a2d68627820b",
+    "raw": "34c227c055a4ff31ff2413dadd0a0682df45a8e52c3f23788c896f0a2701bbe9"
+  },
+  "familydev": {
+    "split": "val",
+    "arms": [
+      "A",
+      "FG",
+      "FH",
+      "FL",
+      "FU",
+      "FQ"
+    ],
+    "passes": 2,
+    "exe": "45da972a879606f99aee1e3c3085ab829cbf9aeab8b3eb53014f1c091b60a187",
+    "plan": "e1f367ee62cdab9890e08ee35d6b460b5ed9b0a9b36d805b08cb48c9e930a9f8",
+    "raw": "6dbe22e68c5737573378bdbb8d8a822e236da4926c2e0069c3c646eb9c545c49"
+  },
+  "fullpanel": {
+    "split": "val",
+    "arms": [
+      "A",
+      "FA",
+      "G",
+      "FG",
+      "FC",
+      "FQ"
+    ],
+    "passes": 2,
+    "exe": "b883fad38979c1c8c4b13b7e99e38aa5454c2c4c270908301a40e5ac517ddaf1",
+    "plan": "c59e24deb9b7d308250bec9642b265b7a4e8172380cc0aad8ed19bc7bee85721",
+    "raw": "7072d8f03a4cc95e2783864665becc2abc3ecfb385fd4678c590569e90346f61"
+  },
+  "generation": {
+    "split": "train",
+    "arms": [
+      "A",
+      "FG",
+      "FQ",
+      "FU",
+      "FH",
+      "FL"
+    ],
+    "passes": 1,
+    "exe": "45da972a879606f99aee1e3c3085ab829cbf9aeab8b3eb53014f1c091b60a187",
+    "plan": "44c2e33fce0a912ee3d6e7eae9352fe9155b0c70fb5ea1bc48278e340a059e7e",
+    "raw": "de06ac7ce30d5e4e97dcf2e95a3e379fb6a4d2dbf3a6233e027d30fb4d7f0e1c"
+  },
+  "light": {
+    "split": "train",
+    "arms": [
+      "A",
+      "X3",
+      "V",
+      "P1",
+      "P3",
+      "B3",
+      "G"
+    ],
+    "passes": 1,
+    "exe": "491afa73c96c9740d07295b3b034910d4ef762e603ea23ba97647da4ce2a1284",
+    "plan": "0f186bda5e827baef6b2e9b5ec7ac10f3977e6639c1bf075a6197b3c0d51dc9f",
+    "raw": "348da0199dba0476d1990b4bb1ba636952c06ebf3a3d00e85f999eba7bc39245"
+  },
+  "mask19a": {
+    "split": "val",
+    "arms": [
+      "A",
+      "FU",
+      "FX",
+      "FQ",
+      "FM"
+    ],
+    "passes": 2,
+    "exe": "45da972a879606f99aee1e3c3085ab829cbf9aeab8b3eb53014f1c091b60a187",
+    "plan": "932d5744b0e09a4b60b584f6253568d9243cf3b116c0409201c58ad5b6f66be9",
+    "raw": "95fc762bb7c069f1571c5c663ce83610d9c17db93fd8d9e8fffc96f4fa4edb6a"
+  },
+  "mask19b": {
+    "split": "val",
+    "arms": [
+      "A",
+      "FU",
+      "FX",
+      "FQ",
+      "FM"
+    ],
+    "passes": 2,
+    "exe": "45da972a879606f99aee1e3c3085ab829cbf9aeab8b3eb53014f1c091b60a187",
+    "plan": "021691bf21b5ce131b18609d47ac30b24acc1f733592d62a215581629c9a6637",
+    "raw": "2223463191636608aac26d9dfc7d4b41ec411e8149140eaa8e47b033cddfede8"
+  },
+  "parity": {
+    "split": "train",
+    "arms": [
+      "N",
+      "Q",
+      "C",
+      "T"
+    ],
+    "passes": 1,
+    "exe": "e854313c696975d24a9c8c24e610e4493da69ef4efed666f21d58f0fdc609c97",
+    "plan": "da8c429bf972d5c1346fe21fc28b8072c988ac7360b2733f202f8e0573f0b832",
+    "raw": "145b9778c231f8eae988a1117e18099a748af064c58dbe7f583bf5630b99fdad"
+  },
+  "reprice": {
+    "split": "train",
+    "arms": [
+      "A",
+      "WA",
+      "G",
+      "WG",
+      "Q",
+      "WQ",
+      "WC"
+    ],
+    "passes": 1,
+    "exe": "866b0e87e8c96734b8a1ecb94f7aac6c7984f4d5da83c758ed7c4236bfd103ac",
+    "plan": "d329fdcf02c9418efb8401500ca30df7fb31504608888a89b8009b96eb71e2f7",
+    "raw": "976ffd99dc2310eafb52c1666580c81ab4877b5ad896fe27be8a316faa8ef67b"
+  },
+  "scores19": {
+    "split": "train",
+    "arms": [
+      "FU"
+    ],
+    "passes": 1,
+    "exe": "45da972a879606f99aee1e3c3085ab829cbf9aeab8b3eb53014f1c091b60a187",
+    "plan": "52513a1504f1f89327ed52d0acecf221d2f8778c1da3062b6a7c29e8f8244af1",
+    "raw": "40d10522991121e08da965c4ce05f79c160f51a28849f789ed74b64a7a427066"
+  },
+  "smoke": {
+    "split": "train",
+    "arms": [
+      "A",
+      "X3",
+      "V",
+      "P1",
+      "P3",
+      "B3"
+    ],
+    "passes": 1,
+    "exe": "491afa73c96c9740d07295b3b034910d4ef762e603ea23ba97647da4ce2a1284",
+    "plan": "e1129178661aadc4cceac820df2c0d2e6df4b7eb4c9658f0e2a4b54d5f20fa98",
+    "raw": "14c376bc2fb6690df38b889b86ab0c9c62cfc237d6e0c91373186540e548959e"
+  },
+  "supply": {
+    "split": "train",
+    "arms": [
+      "A",
+      "G",
+      "V",
+      "P3",
+      "B3"
+    ],
+    "passes": 1,
+    "exe": "491afa73c96c9740d07295b3b034910d4ef762e603ea23ba97647da4ce2a1284",
+    "plan": "9d1265cef63046aaedf7ba756fe9709bef2aba09ba089e72a6cf7051da0db816",
+    "raw": "894c7c32b121de661d07d5e8875c10fb7220652b99caee8cfa4c2405f4982e52"
+  },
+  "target": {
+    "split": "train",
+    "arms": [
+      "V",
+      "P3"
+    ],
+    "passes": 2,
+    "exe": "491afa73c96c9740d07295b3b034910d4ef762e603ea23ba97647da4ce2a1284",
+    "plan": "bf9dce0c5645ac4f2bf57d2666796a5ec10f27f3194a52c481d68a83ce88c933",
+    "raw": "7e0726aba207031fbeb9ba59bae9a4f068d25a5af24f5ccfe123dbd8edb956fb"
+  },
+  "versions19": {
+    "split": "val",
+    "arms": [
+      "A",
+      "FG",
+      "FH",
+      "FU",
+      "FX",
+      "FC",
+      "FQ",
+      "FM"
+    ],
+    "passes": 2,
+    "exe": "45da972a879606f99aee1e3c3085ab829cbf9aeab8b3eb53014f1c091b60a187",
+    "plan": "40b8a80f37d22ff29ececda2086cc85390f7fcea2043ec5383ec17d68ba4b70c",
+    "raw": "d447d91476ac7b52a08a757b838194fc3513d6280158a3b8ba0be5f9b932630d"
+  },
+  "fresh": {
+    "split": "pilot",
+    "arms": [
+      "A",
+      "FA",
+      "G",
+      "FG",
+      "V",
+      "FQ",
+      "FL",
+      "FH",
+      "FU"
+    ],
+    "passes": 2,
+    "exe": "45da972a879606f99aee1e3c3085ab829cbf9aeab8b3eb53014f1c091b60a187",
+    "lock": "759ad60149ed8b9f9fb1bcde134d07597e5e4d4ceec1a0fd2e4571488ad11ffa",
+    "raw": "05511bdaf8bc2823e2c840fdbad325915c842157696a40454f53bcc2fc1c45f5"
+  },
+  "supplement": {
+    "split": "repeat_pilot",
+    "arms": [
+      "A",
+      "FC",
+      "FQ",
+      "FY",
+      "FH",
+      "FU"
+    ],
+    "passes": 2,
+    "exe": "45da972a879606f99aee1e3c3085ab829cbf9aeab8b3eb53014f1c091b60a187",
+    "lock": "68a30524d283e2c38f2dbee8b26474119283b900d14f047757ffaf3cd5917c56",
+    "raw": "9eb186e6820915125dd3470984a4da6c828310a28be39d833d48b4f4f8a172ae"
+  }
+}
