@@ -1,0 +1,35 @@
+{
+  "inner": [
+    "c105",
+    "c205",
+    "r105",
+    "r205",
+    "rc105",
+    "rc205"
+  ],
+  "epoch": 84,
+  "held": [
+    {
+      "groups": 183,
+      "loss": 1.242200966089801,
+      "learn": 0.8469945355191257,
+      "rule": 0.9180327868852459
+    }
+  ],
+  "device": "cuda",
+  "torch": "2.6.0+cu124",
+  "seed": 2412,
+  "paired": true,
+  "target": "dual",
+  "teacher_manifest": "322924334a30279a7fecd7a8eb6b3d3df4700a1dceef132163aaf8e3e4e8d467",
+  "features": "2c44929c035ff05f606c4ae297d89652c5527984520ae82d41032369c99bbbc5",
+  "model": "e1b0dfc875ac4f8580a43ffd588033e18f9d0c569a90b3e05966ef4a32ff9d0b",
+  "native": "738b22a257355b236296daf1ca202202739ae69b29f4c529feebc0b5ad1e0110",
+  "source": "0155f5d63b58b561367ff38eddface5b4c19bf1a3d0bdfe0775f1a246fac190f",
+  "training": "4a157186619e9b9f0cd66b28ff3d3ce1c08d11fa3cd983e7570a49a5dd9469d3",
+  "examples": "506a4c4181eecc761cd69337ff3a1b2b2f9b3ffc28fca87dc707cd368faf3a33",
+  "counts": {
+    "starter": 503,
+    "starter_labeled": 503
+  }
+}

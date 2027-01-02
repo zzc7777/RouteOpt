@@ -1,6 +1,6 @@
 # DVRP 实现说明
 
-> 状态：已确认 · 最后更新：2026-12-30
+> 状态：已确认 · 最后更新：2027-01-01
 
 [文档地图](../README.md) · [研究计划](../计划/README.md) · [实验结果](../结果/README.md) · [RouteOpt 组件差距](../计划/RouteOpt组件补全计划.md)
 
@@ -19,7 +19,12 @@
 | 跨阶段历史路线选择 | [学习选择与提前精确定价](DVRP历史路线选择与提前精确定价隔离实验.md) · [第 19 轮结果](../结果/DVRP跨阶段定价第19轮验证.md) · [评测入口](../../benchmark-reference/dvrp-history-v3/README.md) |
 | 连续动态求解 | [状态、历史交接与计时](DVRP连续动态实例与跨阶段启发式定价.md) · [第 20 轮结果](../结果/DVRP跨阶段定价第20轮连续求解.md) · [运行入口](../../benchmark-reference/dvrp-history-v4/README.md) |
 | 夜间分组验证 | [第 21 轮实例交错与配对](DVRP跨阶段定价夜间运行与配对.md) · [运行与停止](../../benchmark-reference/dvrp-history-v5/README.md) |
-| 跨阶段图定价 | [第 22 轮图评分、路线生成及筛列边界](DVRP跨阶段定价图与成组路线生成.md) · [固定与连续验证](../结果/DVRP跨阶段定价第22轮整阶段验证.md) |
+| 历史列保序调整 | [第 28 轮图网络在旧列内为新客腾位](DVRP历史列保序调整与新客接入.md) · [同输入与连续验证](../结果/DVRP跨阶段定价第28轮结构化修复验证.md) · [复算与夜间验证](../../benchmark-reference/dvrp-history-v11/README.md) |
+| 上期路线修复 | [第 27 轮网络直接修改旧列](DVRP历史路线的图网络直接修复.md) · [代码与复算](../../benchmark-reference/dvrp-history-v10/README.md) |
+| 上期路线修复 | [第 26 轮保序修复](DVRP上期路线保序修复与报价.md) · [研究入口](../../benchmark-reference/dvrp-history-v9/README.md) |
+| 上期列编辑 | [第 25 轮启发式定价](DVRP上期列编辑启发式定价.md) · [验证结果](../结果/DVRP跨阶段定价第25轮列编辑验证.md) · [运行入口](../../benchmark-reference/dvrp-history-v8/README.md) |
+| 上期路线修复 | [第 24 轮启发式定价与两车修复](DVRP上期路线修复与启发式定价.md) · [验证结果](../结果/DVRP跨阶段定价第24轮路线修复验证.md) · [运行入口](../../benchmark-reference/dvrp-history-v7/README.md) |
+| 跨阶段图定价 | [第 22 轮图评分、路线生成及筛列边界](DVRP跨阶段定价图与成组路线生成.md) · [固定与连续验证](../结果/DVRP跨阶段定价第22轮整阶段验证.md) · [第 23 轮数量对照及旧版 CMD](DVRP跨阶段定价CMD运行与核验.md) · [AI 定价交互演示](DVRP跨阶段AI启发式定价交互演示.html) |
 | 松弛与剪枝 | [ng-route](DVRP动态ng-route流程与方法导读.md) · [缩减与回滚](DVRP动态ng记忆缩减与回滚.md) · [安全消弧与 jump arcs](DVRP安全消弧与jump-arcs模块与方法导读.md) |
 | 割平面 | [混合 R1C、纯混合选割与三组速度对照](DVRP混合R1C实现与使用.md) · [通用分离的阶段回放](DVRP混合R1C实现与使用.md#9-通用分离的阶段回放) · [RCC 系数](DVRP手工RCC流程与方法导读.md) · [RCC 分离](DVRP自动RCC分离流程与方法导读.md) · [普通 lm-SRC 的共享及分起点记忆](DVRP当前SRC实现说明.md) · [节点记忆](DVRP节点记忆lm-SRC流程与方法导读.md) · [弧记忆](DVRP弧记忆Rank1与记忆缩减模块与方法导读.md) · [割调度](DVRP生产割调度流程与方法导读.md) · [活动割管理](DVRP活动割管理.md) |
 | 搜索树 | [BP 树与整数恢复](DVRP共同BP搜索树与整数恢复流程与方法导读.md) · [RF 与受限 LP](DVRP双策略分支流程与方法导读.md) · [四种弧分支](DVRP四种弧分支流程与方法导读.md) · [试探、历史与 BKF](DVRP强分支历史评分与BKF模块与方法导读.md) |

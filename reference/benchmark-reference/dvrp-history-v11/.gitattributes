@@ -1,0 +1,2 @@
+# Preserve exact round 28 source bytes, including mixed newlines.
+* -text whitespace=cr-at-eol

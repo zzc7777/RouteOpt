@@ -1,0 +1,41 @@
+{
+  "inner": [
+    "c105",
+    "c205",
+    "r105",
+    "r205",
+    "rc105",
+    "rc205"
+  ],
+  "epoch": 41,
+  "held": [
+    {
+      "groups": 135,
+      "loss": 0.4135078368363557,
+      "learn": 0.9037037037037037,
+      "rule": 0.9703703703703703
+    },
+    {
+      "groups": 15,
+      "loss": 0.2589632352193197,
+      "learn": 0.8666666666666667,
+      "rule": 0.9333333333333333
+    }
+  ],
+  "device": "cuda",
+  "torch": "2.6.0+cu124",
+  "seed": 2412,
+  "teacher_manifest": "322924334a30279a7fecd7a8eb6b3d3df4700a1dceef132163aaf8e3e4e8d467",
+  "features": "44ea3f30082a9bd545d66c8c955604404acbad09d9bea1aeb1017deec346d143",
+  "model": "8448aee0389081d169674c022677a271bffec94424903b173adb8c3e2c67debc",
+  "native": "f6fa125fde84d16c4843404fa846e6e907074ea1fe1c581973032c56e88d48d7",
+  "source": "5ce428ee0824414b0f5955c70f02595ae738d4e82b3ddccd2bc5ddfdc1821058",
+  "training": "e2a189b7d870da69120822cd756ba3967b71f2d69252ed2801f459e13b7984c2",
+  "examples": "506a4c4181eecc761cd69337ff3a1b2b2f9b3ffc28fca87dc707cd368faf3a33",
+  "counts": {
+    "starter": 470,
+    "starter_labeled": 355,
+    "receiver": 4787,
+    "receiver_labeled": 44
+  }
+}

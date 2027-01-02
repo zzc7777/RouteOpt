@@ -1,0 +1,47 @@
+{
+  "loss": 6.129159450531006,
+  "epoch": 33,
+  "device": "cuda",
+  "torch": "2.6.0+cu124",
+  "seed": 2517,
+  "inner": [
+    "c105",
+    "c205",
+    "r105",
+    "r205",
+    "rc105",
+    "rc205"
+  ],
+  "train_n": 319,
+  "valid_n": 183,
+  "survival_teacher": "3198519e186e4801bdd46bbdf78df684569fd807ee5046ff87dbaa029d14bc90",
+  "model": "56e2185457288a2490e9a7567ac69e2698b80fe6c22e4781e115767eb93a853f",
+  "name": "repeatp",
+  "target": "persist",
+  "manifest": {
+    "binary": "d274d34f24ec453eb8753f1ab3ba33bd8ad1179a3f13ed8f99d284c069cfaf8f",
+    "where": "82698246",
+    "inputs": "506a4c4181eecc761cd69337ff3a1b2b2f9b3ffc28fca87dc707cd368faf3a33",
+    "features": "9b72992b8cb3c959a9c1334974db2b00660f12889ffe6d1e62c6b9813973b0f2",
+    "edits": "fdba3449908e7e421d67a6f4480663b587edd37e6bc4333887850bc27b443afb"
+  },
+  "max_epochs": 70,
+  "event": false,
+  "family": false,
+  "conditional": false,
+  "graph": true,
+  "balanced": true,
+  "twin": true,
+  "release": false,
+  "stats": {
+    "with_persistent": 494,
+    "pairs": 7063,
+    "states": 502,
+    "actions": 1110871,
+    "close": 12878,
+    "new": 435540,
+    "fallback": 8
+  },
+  "source": "6c179bc16e871a1747d0e44e50c938a9ab5a7b00ea4154d205965a34b4c5165e",
+  "teacher_index": "322924334a30279a7fecd7a8eb6b3d3df4700a1dceef132163aaf8e3e4e8d467"
+}

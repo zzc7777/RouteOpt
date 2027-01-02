@@ -1,0 +1,6 @@
+*.py text eol=lf
+*.inc text eol=lf
+*.cmd text eol=crlf
+*.zip binary
+models/*/*.txt text eol=lf
+models/*/*.json text eol=lf
